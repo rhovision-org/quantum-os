@@ -56,6 +56,30 @@ async function waitForTranscript(page, needle, label, timeout = 20_000) {
   check(label, true);
 }
 
+function parseLifecycleSnapshot(lines, name, expected) {
+  // The work branch exposes two layers: orchestration "terminated" maps
+  // to canonical kernel "exited". Verify both rather than accepting either.
+  const expectedKernel = expected === "terminated" ? "exited" : expected;
+  const fields = lines.map((line) => line.trim());
+  const prefix = name + " — kernel: ";
+  const status = fields.filter((line) => line.startsWith(prefix));
+  if (status.length !== 1 ||
+      !status[0].startsWith(prefix + expectedKernel + " · orchestration: " + expected + "/")) {
+    throw new Error("unexpected fresh lifecycle state: expected " + expectedKernel + "/" + expected);
+  }
+  function field(pattern, label) {
+    const matches = fields.map((line) => pattern.exec(line)).filter(Boolean);
+    if (matches.length !== 1) throw new Error("missing or duplicate fresh " + label);
+    return matches[0][1];
+  }
+  return {
+    pid: field(/^process:\s*(qos:proc:\S+)$/, "process ID"),
+    count: Number(field(/^events:\s*(\d+)\s*·/, "event count")),
+    digest: field(/^state digest:\s*([0-9a-f]{64})$/i, "orchestration digest"),
+    kernelDigest: field(/^kernel digest:\s*([0-9a-f]{64})$/i, "kernel digest"),
+  };
+}
+
 async function sendCommand(page, command) {
   const input = page.locator("#msg-input");
   await input.fill(command);
@@ -257,33 +281,42 @@ try {
   async function snapshot(page, expected) {
     const offset = await rows(page).count();
     await sendCommand(page, "/qos status " + processName);
+    // The kernel digest is rendered asynchronously after the orchestration
+    // digest. Wait for the subsequent canonical-syscalls row, not an old
+    // status line or the first digest.
     await page.waitForFunction(
       (offset) => [...document.querySelectorAll("#messages .msg")]
-        .slice(offset).some((el) => /state digest:\s*[0-9a-f]{64}\b/i.test(el.textContent ?? "")),
+        .slice(offset).some((el) => /^canonical syscalls:\s*\d+$/.test((el.textContent ?? "").trim())),
       offset, { timeout: 20_000 },
     );
     const fresh = (await rows(page).allTextContents()).slice(offset);
-    const stateLine = fresh.find((line) => line.includes(processName) && line.includes("— " + expected + " ·"));
-    const count = fresh.map((line) => /events:\s*(\d+)\s*·/.exec(line)).find(Boolean);
-    const digest = fresh.map((line) => /state digest:\s*([0-9a-f]{64})\b/i.exec(line)).find(Boolean);
-    if (!stateLine || !count || !digest) throw new Error("unexpected fresh process status");
-    return { count: Number(count[1]), digest: digest[1] };
+    try {
+      return parseLifecycleSnapshot(fresh, processName, expected);
+    } catch (error) {
+      safeDetail = error.message;
+      throw error;
+    }
   }
   async function sameState(expected, label) {
     const owner = await snapshot(a, expected);
     const peer = await snapshot(b, expected);
-    check(label, owner.count === peer.count && owner.digest === peer.digest);
+    check(label, owner.pid === peer.pid && owner.count === peer.count &&
+      owner.digest === peer.digest && owner.kernelDigest === peer.kernelDigest);
     return owner;
   }
   function unchanged(before, after, label) {
-    check(label, before.count === after.count && before.digest === after.digest);
+    check(label, before.pid === after.pid && before.count === after.count &&
+      before.digest === after.digest && before.kernelDigest === after.kernelDigest);
   }
   function advanced(before, after, label) {
-    check(label, after.count === before.count + 1 && after.digest !== before.digest);
+    check(label, before.pid === after.pid && after.count === before.count + 1 &&
+      after.digest !== before.digest && after.kernelDigest !== before.kernelDigest);
   }
   stage = "qos-peer-observes-start";
   await waitForTranscript(b, "started " + processName, "second browser received signed process start");
-  const running = await sameState("running", "both browsers agree on running process digest");
+  stage = "qos-initial-snapshot";
+  const running = await sameState("running", "both browsers agree on running process digests");
+  check("initial process contains exactly one event", running.count === 1);
   stage = "qos-non-owner-kill";
   await freshCommand(b, "/kill " + processName, "only the process owner can terminate",
     "non-owner /kill rejected");
@@ -319,18 +352,20 @@ try {
   const tableOffset = await rows(b).count();
   await freshCommand(b, "/ps", "QOS process table (", "browser /ps alias rendered table");
   await b.waitForFunction(
-    ({ offset, name }) => [...document.querySelectorAll("#messages .msg")]
+    ({ offset, name, eventCount }) => [...document.querySelectorAll("#messages .msg")]
       .slice(offset).some((el) => {
         const line = el.textContent ?? "";
-        return line.includes(name) && line.includes("| terminated |");
+        const fields = line.split("|").map((part) => part.trim());
+        return fields.length === 5 && fields[1] === name && fields[2] === "exited" &&
+          fields[3] === String(eventCount);
       }),
-    { offset: tableOffset, name: processName }, { timeout: 20_000 },
+    { offset: tableOffset, name: processName, eventCount: terminated.count }, { timeout: 20_000 },
   );
-  check("fresh /ps row reports the terminated process", true);
+  check("fresh /ps row reports the exited kernel process and exact event count", true);
 
   console.log("QOS #601 browser acceptance: PASS");
   for (const item of checks) console.log(`PASS: ${item.label}`);
-  console.log("Coverage: 2 Chromium contexts; signaling membership; direct WebRTC data channels; chat; /rholang status+eval; /goal add+list+done, identity privacy, explicit share; deterministic /facil ask FAQ; /qos start+status+ps+suspend+resume; /kill; owner rejection; two-peer digest and event-count convergence.");
+  console.log("Coverage: 2 Chromium contexts; signaling membership; direct WebRTC data channels; chat; /rholang status+eval; /goal add+list+done, identity privacy, explicit share; deterministic /facil ask FAQ; /qos start+status+ps+suspend+resume; /kill; owner rejection; two-peer orchestration/kernel digest and event-count convergence.");
 } catch (error) {
   // Playwright diagnostics can embed the full navigation URL, including the
   // bearer room capability. Redact them rather than risking a CI log leak.

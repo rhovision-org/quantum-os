@@ -84,3 +84,16 @@ new checks. This is a test protocol pending hosted execution, not a PASS
 claim. No application lifecycle implementation, chain API or node
 configuration changes are introduced. Current-dev provenance and signed
 deploy result/finality remain open.
+
+### Follow-up: work-branch status contract
+
+[Run 46196384540](https://github.com/rhovision-org/quantum-os/actions/runs/46196384540)
+failed in the new lifecycle assertion after the second browser received
+the process-start event. The test expected the older single-layer status
+format. The integration base reports kernel state and orchestration state
+separately, and /ps reports canonical kernel state (exited after termination).
+The corrected test requires both expected states, both full digests,
+process ID and exact event counts from fresh rows on both browsers. It
+waits until the asynchronous kernel digest has rendered. No application
+behavior is changed or assertion removed. The corrected hosted run is
+pending; the failed run is not a lifecycle acceptance witness.
