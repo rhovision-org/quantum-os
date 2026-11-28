@@ -240,9 +240,97 @@ try {
   await sendCommand(a, "/qos ps");
   await waitForTranscript(a, "QOS process table (", "browser /qos ps rendered the process table");
 
+  // Exercise the actual browser lifecycle commands, including /ps and /kill
+  // aliases. Only inspect fresh transcript rows: a previous success line must
+  // not satisfy a later status assertion.
+  const rows = (page) => page.locator("#messages .msg");
+  async function freshCommand(page, command, needle, label) {
+    const offset = await rows(page).count();
+    await sendCommand(page, command);
+    await page.waitForFunction(
+      ({ offset, needle }) => [...document.querySelectorAll("#messages .msg")]
+        .slice(offset).some((el) => (el.textContent ?? "").includes(needle)),
+      { offset, needle }, { timeout: 20_000 },
+    );
+    check(label, true);
+  }
+  async function snapshot(page, expected) {
+    const offset = await rows(page).count();
+    await sendCommand(page, "/qos status " + processName);
+    await page.waitForFunction(
+      (offset) => [...document.querySelectorAll("#messages .msg")]
+        .slice(offset).some((el) => /state digest:\s*[0-9a-f]{64}\b/i.test(el.textContent ?? "")),
+      offset, { timeout: 20_000 },
+    );
+    const fresh = (await rows(page).allTextContents()).slice(offset);
+    const stateLine = fresh.find((line) => line.includes(processName) && line.includes("— " + expected + " ·"));
+    const count = fresh.map((line) => /events:\s*(\d+)\s*·/.exec(line)).find(Boolean);
+    const digest = fresh.map((line) => /state digest:\s*([0-9a-f]{64})\b/i.exec(line)).find(Boolean);
+    if (!stateLine || !count || !digest) throw new Error("unexpected fresh process status");
+    return { count: Number(count[1]), digest: digest[1] };
+  }
+  async function sameState(expected, label) {
+    const owner = await snapshot(a, expected);
+    const peer = await snapshot(b, expected);
+    check(label, owner.count === peer.count && owner.digest === peer.digest);
+    return owner;
+  }
+  function unchanged(before, after, label) {
+    check(label, before.count === after.count && before.digest === after.digest);
+  }
+  function advanced(before, after, label) {
+    check(label, after.count === before.count + 1 && after.digest !== before.digest);
+  }
+  stage = "qos-peer-observes-start";
+  await waitForTranscript(b, "started " + processName, "second browser received signed process start");
+  const running = await sameState("running", "both browsers agree on running process digest");
+  stage = "qos-non-owner-kill";
+  await freshCommand(b, "/kill " + processName, "only the process owner can terminate",
+    "non-owner /kill rejected");
+  unchanged(running, await sameState("running", "peers agree after rejected kill"),
+    "rejected kill leaves event count and digest unchanged");
+
+  stage = "qos-owner-suspend";
+  await freshCommand(a, "/qos suspend " + processName, "suspended", "owner suspends process");
+  await waitForTranscript(b, processName + " suspended by", "second browser received suspend event");
+  const suspended = await sameState("suspended", "both browsers agree on suspended process digest");
+  advanced(running, suspended, "suspend adds exactly one event and changes digest");
+  stage = "qos-non-owner-resume";
+  await freshCommand(b, "/qos resume " + processName, "only the process owner can resume",
+    "non-owner resume rejected");
+  unchanged(suspended, await sameState("suspended", "peers agree after rejected resume"),
+    "rejected resume leaves event count and digest unchanged");
+
+  stage = "qos-owner-resume";
+  await freshCommand(a, "/qos resume " + processName, "resumed", "owner resumes process");
+  await waitForTranscript(b, processName + " resumed by", "second browser received resume event");
+  const resumed = await sameState("running", "both browsers agree on resumed process digest");
+  advanced(suspended, resumed, "resume adds exactly one event and changes digest");
+  stage = "qos-owner-kill";
+  await freshCommand(a, "/kill " + processName, "terminated", "owner /kill terminates process");
+  await waitForTranscript(b, processName + " terminated by", "second browser received terminate event");
+  const terminated = await sameState("terminated", "both browsers agree on terminal process digest");
+  advanced(resumed, terminated, "kill adds exactly one event and changes digest");
+  stage = "qos-terminal-resume-refused";
+  await freshCommand(a, "/qos resume " + processName, "cannot resume", "terminated process cannot resume");
+  unchanged(terminated, await sameState("terminated", "peers agree after invalid resume"),
+    "invalid resume leaves terminal record unchanged");
+  stage = "qos-ps-alias";
+  const tableOffset = await rows(b).count();
+  await freshCommand(b, "/ps", "QOS process table (", "browser /ps alias rendered table");
+  await b.waitForFunction(
+    ({ offset, name }) => [...document.querySelectorAll("#messages .msg")]
+      .slice(offset).some((el) => {
+        const line = el.textContent ?? "";
+        return line.includes(name) && line.includes("| terminated |");
+      }),
+    { offset: tableOffset, name: processName }, { timeout: 20_000 },
+  );
+  check("fresh /ps row reports the terminated process", true);
+
   console.log("QOS #601 browser acceptance: PASS");
   for (const item of checks) console.log(`PASS: ${item.label}`);
-  console.log("Coverage: 2 Chromium contexts; signaling membership; direct WebRTC data channels; chat; /rholang status+eval; /goal add+list+done, identity privacy, explicit share; deterministic /facil ask FAQ; /qos start+status+ps.");
+  console.log("Coverage: 2 Chromium contexts; signaling membership; direct WebRTC data channels; chat; /rholang status+eval; /goal add+list+done, identity privacy, explicit share; deterministic /facil ask FAQ; /qos start+status+ps+suspend+resume; /kill; owner rejection; two-peer digest and event-count convergence.");
 } catch (error) {
   // Playwright diagnostics can embed the full navigation URL, including the
   // bearer room capability. Redact them rather than risking a CI log leak.

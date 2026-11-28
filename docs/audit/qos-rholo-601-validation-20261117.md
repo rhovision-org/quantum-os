@@ -64,3 +64,23 @@ The follow-up requires a recorded ownership marker and matching process birth id
 ### Runner isolation correction
 
 Run [44932818452](https://github.com/rhovision-org/quantum-os/actions/runs/44932818452) passed the bundled lifecycle and browser stages but failed at the independent witness's preflight bind (EADDRINUSE on 40403). That failure does not establish whether a listener remained or TCP state prevented reuse. The independent witness now runs in its own fresh runner job, retains strict free-port checks, verifies the process executable digest against the selected binary, and uploads separately checksummed evidence. No retry that adopts an unknown listener, port reuse workaround or forced kill is introduced. New execution pending.
+
+### Follow-up: two-browser lifecycle and owner boundary
+
+The previous head 6ba0e122 passed general CI
+[44941048625](https://github.com/rhovision-org/quantum-os/actions/runs/44941048625)
+and integration [44941048704](https://github.com/rhovision-org/quantum-os/actions/runs/44941048704),
+including the independent disposable-node lifecycle witness. This supersedes
+the pending witness status above; it is still lifecycle/routing evidence,
+not chain-state non-mutation.
+
+The expanded browser smoke exercises owner suspend, resume, and /kill;
+non-owner /kill and resume refusal; terminal resume refusal; and /ps.
+Each transition must be reflected in fresh status rows on both browser
+identities with identical full state digests and event counts. Valid
+transitions must add exactly one event and change the digest. Refused
+transitions must preserve both. Old transcript rows cannot satisfy the
+new checks. This is a test protocol pending hosted execution, not a PASS
+claim. No application lifecycle implementation, chain API or node
+configuration changes are introduced. Current-dev provenance and signed
+deploy result/finality remain open.
