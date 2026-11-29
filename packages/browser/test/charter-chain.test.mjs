@@ -89,6 +89,31 @@ try {
   await assert.rejects(readCharterIssue(fakeNode, fakeUri, hash), /snapshot|block/i);
 } finally { globalThis.fetch = originalFetch; }
 console.log("PASS: same-block absence proof, explicit Nil index check, unpinned refusal");
+// Preview binds public configuration, not the deploy private key. Refuse any
+// change in destination, signer or fee before the charged callback.
+const cfgFixture = {url:fakeNode,shard:"/root",phloLimit:500000,phloPrice:1,key:"private-fixture"};
+const refsFixture = {group:"rho:id:groupfixture",issue:fakeUri};
+const walletFixture = members[0].revAddr;
+const preview = trustBoundary.charterPreviewTarget(cfgFixture,refsFixture,walletFixture);
+assert(Object.isFrozen(preview));
+assert(!JSON.stringify(preview).includes(cfgFixture.key));
+assert.doesNotThrow(()=>trustBoundary.assertCharterPreviewTarget(preview,
+  trustBoundary.charterPreviewTarget({...cfgFixture,resultNonce:2},refsFixture,walletFixture)));
+for (const [cfgNow,refsNow,walletNow] of [
+  [{...cfgFixture,url:"https://example.invalid"},refsFixture,walletFixture],
+  [{...cfgFixture,shard:"/other"},refsFixture,walletFixture],
+  [{...cfgFixture,phloLimit:500001},refsFixture,walletFixture],
+  [{...cfgFixture,phloPrice:2},refsFixture,walletFixture],
+  [cfgFixture,{...refsFixture,group:"rho:id:othergroup"},walletFixture],
+  [cfgFixture,{...refsFixture,issue:"rho:id:otherissue"},walletFixture],
+  [cfgFixture,refsFixture,"other-wallet"],
+]) {
+  assert.throws(()=>trustBoundary.assertCharterPreviewTarget(preview,
+    trustBoundary.charterPreviewTarget(cfgNow,refsNow,walletNow)),/changed since preview/);
+}
+assert.throws(()=>trustBoundary.charterPreviewTarget(cfgFixture,{},walletFixture),/missing/);
+console.log("PASS: preview destination, wallet, shard and fee binding; no secret retained");
+
 
 // Correctly rehashed and wallet-authorized content must still respect privacy.
 const negative=JSON.parse(readFileSync(new URL("../../../contract/success-charter-1-negative-vector.json",import.meta.url),"utf8"));

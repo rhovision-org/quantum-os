@@ -127,8 +127,15 @@ The current release requires at least one authorized admin wallet signer;
 full multi-party signing/independent council tally are separate promotion gates.
 
 `handoff` requires a separate human confirmation of **exact charter hash,
-Proposal ID, node endpoint and Issue contract**. It attempts at most one
-signed deploy; uncertain outcomes are not automatically retried. If the
+Proposal ID, node endpoint, Group/4 and Issue/4 contracts, wallet and
+configured phlo parameters**. The transient preview binds these values and
+the configured shard (the node still reports the actual deploy shard).
+A changed target, wallet, room or admin context requires preparation again;
+the browser rechecks the binding after read-before-write and before invoking
+the charged deploy callback. No private key is stored in the preview.
+This is a configuration binding, not independent network identity or
+finality verification. It attempts at most one signed deploy; uncertain
+outcomes are not automatically retried. If the
 immutable Issue is already present, the exact canonical title and signers
 must match or it fails closed. A missing proposal (including explicit Nil)
 authorizes an absence claim only when both `issueOf` and the Issue/4 index

@@ -23,6 +23,23 @@ export function canonicalJson(value) {
   const keys = Object.keys(value).sort();
   return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalJson(value[k])).join(",") + "}";
 }
+// Bind the human preview to the configured destination and public signer.
+// Do not retain the deploy secret in the preview or hash it into the artifact.
+/** @param {{url:string,shard:string,phloLimit:number,phloPrice:number}} cfg
+  * @param {{group?:string,issue?:string}} refs
+  * @param {string} wallet */
+export function charterPreviewTarget(cfg, refs, wallet) {
+  if (!refs.group || !refs.issue || !wallet) throw new Error("missing charter target or wallet");
+  return Object.freeze({
+    nodeUrl: cfg.url, configuredShard: cfg.shard,
+    phloLimit: cfg.phloLimit, phloPrice: cfg.phloPrice,
+    groupUri: refs.group, issueUri: refs.issue, wallet,
+  });
+}
+export function assertCharterPreviewTarget(expected, current) {
+  if (canonicalJson(expected) !== canonicalJson(current))
+    throw new Error("charter target or wallet changed since preview; prepare again");
+}
 export function charterProposalId(hash) {
   if (!HEX64.test(hash)) throw new Error("invalid charter hash");
   return PROPOSAL_PREFIX + hash;
