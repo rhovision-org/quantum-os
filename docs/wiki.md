@@ -1,0 +1,78 @@
+# Federated Wiki pages in a room (`/wiki`)
+
+**Gate 1 of [quantum-os#358](https://github.com/rhovision-org/quantum-os/issues/358) is built:**
+the page model, lossless fedWiki import and export, forking on edit, the Voices bar, and
+item-level diff and three-way merge. Gates 2–5 are still designs: merger rules and blind
+proposals, AI co-editors, on-chain ratification, and the live federation bridge. Parent:
+[commands.md](commands.md). Code: [`wiki.ts`](../packages/browser/src/wiki.ts) (pure),
+`/wiki` and the page card in [`app.ts`](../packages/browser/src/app.ts), tests in
+[`wiki.test.mjs`](../packages/browser/test/wiki.test.mjs).
+
+## What a page is
+
+A page is [Federated Wiki](http://fed.wiki.org)'s own `{ title, story, journal }` JSON.
+It is kept **losslessly**: plugin item types, unknown fields and the whole journal ride along
+untouched. A page imported from a fedWiki site exports back deep-equal, and an exported page
+loads in an unmodified upstream wiki. The tests check this against unmodified pages from
+fedWiki's default data, including one whose journal uses every action type.
+
+Every edit appends the journal action upstream would write (`create`, `add`, `edit`, `move`,
+`remove`, `fork`), so the page's history stays readable by fedWiki itself.
+[`replayJournal`](../packages/browser/src/wiki.ts) is a port of wiki-client's
+`lib/revision.coffee` `apply`. It keeps upstream's quirks too: an `add` with no `after` goes
+to the front. Each action the room writes also carries a `qos: { by, anchor }` field naming
+who made it. Upstream ignores the field.
+
+## Voices — nobody's version is overwritten
+
+Every version of a page lives side by side under a **scope**:
+
+| Key | Whose |
+|---|---|
+| `canonical/<slug>` | The room's page. Its first writer is its steward. |
+| `<name>.<anchor8>/<slug>` | A peer's own fork. The scope carries the first 8 hex of the peer's dyncap anchor. |
+| `ext-<site>/<slug>` | A page imported from a fedWiki site, owned by whoever imported it. |
+| `synthesis/<slug>`, `dissent/<slug>` | Reserved for Gates 2 and 3 (Scribe synthesis, archived minority blocks). |
+
+Editing a page you don't own, from the card or with `/wiki edit|add|remove|move`, **forks it
+into your own scope first**. The fork's journal records a `fork` action naming its source, and
+the original is unchanged. The page card's **Voices** bar switches between every version in
+one click, and **diff** shows what a fork changes.
+
+Who may write a key is [`acceptEntry`](../packages/browser/src/wiki.ts). Only a signed
+(dyncap) envelope can write. A peer scope can be written only by the anchor its name carries,
+even the first time. Any other key belongs to its first writer, and later writes are honored
+only from that same anchor; the newer version wins. That is the "Single Steward" rule.
+**How a fork is promoted into the canonical page is a merger rule, which is Gate 2's and is
+not built.** `diff` reports whether a fork would merge cleanly. It uses the fork's own journal
+to find the ancestor, then runs `mergeStories`, but nothing merges automatically.
+
+## Merge
+
+`mergeStories(base, ours, theirs)` is a three-way merge keyed on fedWiki's stable item ids.
+A change made on only one side is taken. When both sides changed an item differently, or one
+removed what the other edited, the merge reports a **conflict** and keeps our version in the
+story. The losing version comes back in the conflict, so Gate 2 can archive it to
+`dissent/<slug>` with its author attached. A new item goes after its nearest predecessor on
+the side that added it.
+
+## Moving pages in and out
+
+- `/wiki import <url>` reads `site/slug.json`, `site/slug.html` or a `/view/…` lineup, where
+  the last page is the one meant. The page lands under `ext-<site>/<slug>`. fedWiki servers
+  send open CORS headers. If a site sends none, download the JSON and run `/wiki import` with
+  no address to pick the file. A file or pasted JSON lands in your own scope.
+- `/wiki export <page>` downloads `<slug>.json`, and `export <page> copy` puts it on the
+  clipboard. Drop the file on any fedWiki page to fork it there.
+
+## Room state
+
+Pages are public room state, the same as lemmas and polls. They are stored per room under
+`qos-wiki-<room>`, broadcast as a signed `wiki-page`, and handed to a joiner as `sync-wiki`
+batches sized to stay inside one relay frame. A page is capped at 120 KB (`MAX_PAGE_BYTES`),
+because it travels in a single room message. Peer text is rendered through the room's
+XSS-safe Markdown renderer plus fedWiki's `[[Page]]` and `[url label]` links. An `html` item
+from an imported page is shown as text, never as HTML.
+
+Not yet built: removing a page (a `/forget wiki` tombstone), sidebar listing, and everything
+in Gates 2–5 of the issue.
