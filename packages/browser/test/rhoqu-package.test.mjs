@@ -50,6 +50,17 @@ tampered.process.steps[0].command = "/poll new tampered";
 let tamperRejected = false;
 try { await importRhoProcessPackage(tampered); } catch (error) { tamperRejected = String(error).includes("hash mismatch"); }
 ok("import rejects content tampering", tamperRejected);
+// A valid hash authenticates bytes, not the author: anyone can repackage
+// content with a syntactically valid claimed anchor. This is intentional
+// evidence of the v1 trust boundary, not proof of dyncap seed possession.
+const alternateProcess = {kind:"sequence",steps:[{kind:"command",command:"/poll new different"}]};
+const reattributed = await createRhoProcessPackage(alternateProcess, provenance);
+const reattributedImport = await importRhoProcessPackage(reattributed);
+ok("rehashed alternate content may carry the same claimed anchor",
+  reattributedImport.provenance.authorAnchor === provenance.authorAnchor &&
+  reattributedImport.contentHash !== packageOne.contentHash &&
+  isDeepStrictEqual(reattributedImport.process, alternateProcess));
+
 let schemaRejected = false;
 try { await importRhoProcessPackage(JSON.stringify({ format: "rho-process-package", version: 99 })); } catch (error) { schemaRejected = String(error).includes("schema validation"); }
 ok("import rejects unsupported schema", schemaRejected);

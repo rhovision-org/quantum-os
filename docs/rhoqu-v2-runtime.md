@@ -30,6 +30,17 @@ lemma names, note balances, declared currencies, peer count, connection state,
 and the current dyncap sequence. It is an observation of live state. Replay
 against an immutable room event log remains future work.
 
+A controlled regression in the process test exercises the same parallel IR
+with two interleavings: a synthetic peer-count write completes either
+before or after the other branch evaluates its condition. The two runs
+have identical final synthetic write logs and final state, but choose
+different branches (2 peers versus 1). Repeating each fixed interleaving
+reproduces its result. This demonstrates the limit of the current live
+snapshot semantics, not a failure of the evaluator for a supplied
+snapshot. Replay would need branch-point observations or an explicit
+ordering/snapshot contract; source-order result display is not enough.
+This witness does not replay a production room event log.
+
 ## Binding
 
 Use bind name /command to capture a receipt. The browser supports exact IDs
@@ -54,7 +65,11 @@ registrations are rejected in handler bodies.
 Use /rhoqu package to preview and export source or import a validated JSON file.
 An import checks schema, limits, and the canonical content hash. The author
 anchor is a claim supplied with the package. Import and export are preview
-operations. Channel handler registrations require an interactive RhoQu
+operations. The package regression also shows that an alternate program
+can be rehashed with the same claimed anchor and pass import validation.
+This is content integrity, not author authentication or custody. An
+authenticated lineage protocol remains a separate design decision.
+Channel handler registrations require an interactive RhoQu
 program because package v1 has no representation for them.
 
 ## Approval and agent-message audit

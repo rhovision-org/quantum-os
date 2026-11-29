@@ -231,5 +231,48 @@ for (const [name, compile, source] of [
 const stagedHandlers = [];
 transpileProcess("on feedback(msg) { /qucalc ^v; }", {...compileContext, registerOnHandler: h => stagedHandlers.push(h)});
 ok("successful lowering registers exactly once", stagedHandlers.length === 1 && stagedHandlers[0].trigger("x")[0] === "/qucalc ^v");
+// Controlled interleavings: source-order result presentation is not
+// event-log replay determinism. No timers, network or real room mutations.
+const scheduleIR = { kind: "parallel", branches: [
+  { kind: "command", command: "/write" },
+  runtimeIR,
+]};
+async function runSchedule(writeFirst) {
+  let peerCount = 1;
+  const writes = [], observed = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const results = await executeRhoProcessAsync(scheduleIR, async command => {
+    if (command === "/write") {
+      if (!writeFirst) await gate;
+      peerCount = 2;
+      writes.push("peer-count=2");
+    }
+    return [command];
+  }, { evaluateWhen: (condition, env) => {
+    const snapshot = {lemmaNames: [], balances: {}, declaredCurrencies: [],
+      peerCount, connected: true, currentSeq: 0};
+    observed.push(snapshot.peerCount);
+    const verdict = evaluateRhoQuRuntimeCondition(condition, env, snapshot);
+    release();
+    return verdict;
+  }});
+  return {commands: results.map(r => r.command), observed, writes,
+    finalPeerCount: peerCount, allOk: results.every(r => r.ok)};
+}
+const earlyWrite = await runSchedule(true);
+const lateWrite = await runSchedule(false);
+ok("controlled early write selects the many-peer branch", earlyWrite.allOk &&
+  earlyWrite.commands.join("|") === "/write|/branch-many" && earlyWrite.observed.join() === "2");
+ok("controlled late write selects the few-peer branch", lateWrite.allOk &&
+  lateWrite.commands.join("|") === "/write|/branch-few" && lateWrite.observed.join() === "1");
+ok("same source and final synthetic write log do not determine live branch",
+  earlyWrite.finalPeerCount === lateWrite.finalPeerCount &&
+  earlyWrite.writes.join() === lateWrite.writes.join() &&
+  earlyWrite.commands.join() !== lateWrite.commands.join());
+ok("fixed controlled schedules reproduce the same observations and results",
+  JSON.stringify(earlyWrite) === JSON.stringify(await runSchedule(true)) &&
+  JSON.stringify(lateWrite) === JSON.stringify(await runSchedule(false)));
+
 console.log("\n" + (fail === 0 ? "PASS" : "FAIL") + ": rhoqu-process.test.mjs — " + pass + " passed, " + fail + " failed");
 process.exit(fail === 0 ? 0 : 1);
