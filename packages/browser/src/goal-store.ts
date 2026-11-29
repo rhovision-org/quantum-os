@@ -251,7 +251,8 @@ export class GoalStore {
             if (typeof r.id !== "string" || !/^r-\d+$/.test(r.id)
               || typeof r.text !== "string" || r.text.length > 2000
               || ![r.at, r.open, r.done, r.habitsChecked].every(v =>
-                typeof v === "number" && Number.isFinite(v) && v >= 0)) return [];
+                typeof v === "number" && Number.isFinite(v) && v >= 0)
+              || !Number.isFinite(new Date(r.at as number).getTime())) return [];
             return [{
               id: r.id, text: r.text, at: r.at as number, open: r.open as number,
               done: r.done as number, habitsChecked: r.habitsChecked as number,

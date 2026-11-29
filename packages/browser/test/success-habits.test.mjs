@@ -60,4 +60,23 @@ assert.equal(reloaded.removeHabit(h.id),false);
 for(let i=0;i<105;i++)reloaded.recordReview("log "+i);
 assert.equal(reloaded.listReviews().length,100,"journal storage is bounded");
 assert.throws(()=>reloaded.recordReview("x".repeat(2001)));
+// A finite number is not necessarily a representable JS Date. The review
+// renderer and /goal review history both call toISOString on stored dates.
+const corruptStorage = new Storage();
+const ownerKey = GoalStore.keyFor(alice);
+const validReview = {id:"r-1",at:day,text:"valid",open:1,done:0,habitsChecked:0};
+corruptStorage.setItem(ownerKey, JSON.stringify({v:2,
+  goals:[{id:"g-1",text:"keep me",priority:"important",status:"open",createdAt:day}],
+  habits:[{id:"h-1",text:"keep habit",cadence:"daily",createdAt:day,checkIns:[]}],
+  reviews:[validReview,{...validReview,id:"r-2",at:1e100,text:"invalid date"},
+    {...validReview,id:"r-3",at:8640000000000001,text:"out of range"},
+    {...validReview,id:"r-4",at:-1,text:"negative"}]
+}));
+const recovered = new GoalStore(corruptStorage,alice,()=>day);
+assert.deepEqual(recovered.listReviews(),[validReview],"unrenderable review dates skipped");
+assert.equal(recovered.list()[0].text,"keep me");
+assert.equal(recovered.listHabits()[0].text,"keep habit");
+assert.doesNotThrow(()=>recovered.listReviews().map(r=>new Date(r.at).toISOString()));
+assert.equal(corruptStorage.writes.length,1,"load does not overwrite stored data");
+assert.equal(new GoalStore(corruptStorage,bob,()=>day).listReviews().length,0);
 console.log("PASS: #289 v1->v2 migration, identity isolation, habits, idempotent UTC check-ins, bounded private review log");
