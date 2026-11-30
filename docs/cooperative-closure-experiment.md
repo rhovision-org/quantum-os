@@ -129,3 +129,57 @@ it does not touch the frozen design.
 `--ai` takes any [provider plugin](../scripts/qos-cli/ai-providers/README.md): `claude-code`,
 `anthropic` or `deepseek`. A real run makes about six model calls per item. Record the model and
 version with the result.
+
+## 9. Result: run 1 (2026-11-29)
+
+**Setup.** Model: `claude-code` provider, the Claude Code CLI 2.1.332 at its configured default
+model. The provider does not report the model version, so it is not recorded here. Bank digest
+`e81cfbc7…` (frozen). Raw report: [`cooperative-closure-run-1.json`](../scripts/qos-cli/data/cooperative-closure-run-1.json).
+The run was split across four usage-limit windows with `--cache`.
+
+| Arm | Accuracy | False commitments |
+|---|---|---|
+| A best individual (oracle) | 50.0% | 0% |
+| B discussion | **100%** | 0% |
+| C B + flat verifier | 62.5% | 0% |
+| D distributed listening | 93.75% | 0% |
+
+| Contrast | Mean | 95% CI |
+|---|---|---|
+| C−B | −37.5 pts | [−52.1, −22.9] |
+| D−C | +31.3 pts | [+18.8, +45.8] |
+| D−A | +43.8 pts | [+27.1, +60.4] |
+| D−A, synthesis classes | +83.3 pts | [+66.7, +100] |
+
+**By the frozen rule (§5), D is supported over C**: D−C is at least +5 points, its interval
+excludes zero, and D's false-commitment rate (0%) is no higher than C's (0%).
+
+**What the result does and does not show.** It is reported here in full because the rule's pass
+is not the whole story.
+
+- **The matched control lost to the uncontrolled arm.** Plain discussion (B) scored 100% with no
+  false commitments. C's provenance-blind checker settles conflicts by count, so it vetoed
+  B's correct answers on every `false-analogy`, `common-source` and `majority-vs-minority` item.
+  D−C therefore measures, above all, that a count-based checker is harmful. It does not show that
+  distributed listening beats a model reading the flat transcript: **D−B is −6.25 points.**
+- **No false consensus was there to catch.** The model was never fooled by the flat transcript.
+  B's false-commitment rate on the three trap classes was 0, the same as D's, so the
+  "false consensus caught" report (§5) is 0 against 0. The transcript labels each line as
+  observed or asserted, and that was enough for this model.
+- **D's three misses are the model's, not the listener's.** On `majority-vs-minority` 1–3 the
+  listener settled the variable correctly ("Settled: z = 1 (observed by Dee)"), and the model
+  still answered ABSTAIN, so D abstained. It answered correctly on items 4–6, where the settled
+  value is 0.
+- **The cache reduced sampling.** `--cache` keys on the prompt, and some items present identical
+  prompts to an arm (the bank varies the world, not always the wording). Those items share one
+  model answer, so the run made 143 distinct calls rather than about six per item, and the bootstrap
+  treats correlated answers as independent. Of the three D misses, items 1 and 3 had the same prompt and share one answer. The
+  intervals above are narrower than a run with independent calls would give.
+- **The kill condition in §6 ("no advantage over matched controls") is not triggered as
+  pre-registered**, because C is the matched control. Against B it would be: listening showed no
+  advantage over plain discussion here.
+
+**What would make the next run informative** (a new pre-registration, not a change to this one):
+harder trap items where the transcript does not label provenance, an arm C′ whose checker is the
+model itself rather than a count, the flat-transcript ablation of D from §7, and a cache keyed per
+item so every item gets its own call.
