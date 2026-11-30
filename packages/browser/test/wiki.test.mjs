@@ -198,5 +198,91 @@ store.delete("canonical/lunch-plan");
 ok("resolve: no canonical → my fork", m.resolveRef(store, "lunch-plan", sA).key === `${sA}/lunch-plan`);
 ok("resolve: no canonical, not mine, two voices → error, not a guess", "error" in m.resolveRef(store, "lunch-plan"));
 
+
+// --- applyStory: a target story as journaled edits ---------------------------
+{
+  const from = m.createPage("T", ["a", "b", "c"], opts(7000));
+  const [ia, ib, ic] = from.story.map((i) => i.id);
+  const target = [{ ...from.story[2], text: "C!" }, P("new1", "n"), from.story[0]];
+  const out = m.applyStory(from, target, opts(7001));
+  ok("applyStory: reaches the target story", eq(out.story, target), out.story.map((i) => i.id).join());
+  ok("applyStory: journal still replays", m.journalConsistent(out));
+  ok("applyStory: identical target appends nothing", m.applyStory(from, from.story).journal.length === from.journal.length);
+  const front = m.applyStory(from, [P("z", "first"), ...from.story], opts(7002));
+  ok("applyStory: an add at the front replays at the front", m.journalConsistent(front) && front.story[0].id === "z");
+  void ia; void ib; void ic;
+}
+
+// --- Proposals: the approval rule -------------------------------------------
+{
+  const owner = "aa".repeat(32), prop = "77aa00bb" + "1".repeat(56), c = "cc".repeat(32), d = "dd".repeat(32), e = "ee".repeat(32);
+  const forkKey = `${m.peerScope("Bob", prop)}/lunch-plan`;
+  const mk = () => ({ id: m.proposalId(forkKey, 9000), slug: "lunch-plan", forkKey, page: m.createPage("Lunch Plan", ["x"]),
+    by: "pb", byLabel: "Bob", anchor: prop, at: 9000, votes: {}, status: "open" });
+  let p = mk();
+  ok("tally: fresh proposal waits for the owner", m.tallyProposal(p, owner, 1).state === "open" && /owner/.test(m.tallyProposal(p, owner, 1).why));
+  m.castVote(p, owner, "approve", 1, "Ann");
+  ok("tally: owner alone approves at the default", m.tallyProposal(p, owner, 1).state === "accepted");
+  ok("tally: owner waits for a second approval", m.tallyProposal(p, owner, 2).state === "open" && /1 more approval/.test(m.tallyProposal(p, owner, 2).why));
+  m.castVote(p, c, "approve", 2, "Cy");
+  ok("tally: second approval accepts at 2", m.tallyProposal(p, owner, 2).state === "accepted");
+  ok("tally: at 3 still needs one", m.tallyProposal(p, owner, 3).state === "open");
+  p = mk(); m.castVote(p, c, "approve", 1, "Cy"); m.castVote(p, d, "approve", 1, "Di");
+  ok("tally: others' approvals alone never accept", m.tallyProposal(p, owner, 2).state === "open" && /owner/.test(m.tallyProposal(p, owner, 2).why));
+  m.castVote(p, owner, "approve", 2, "Ann");
+  ok("tally: …until the owner approves", m.tallyProposal(p, owner, 3).state === "accepted");
+  p = mk(); m.castVote(p, c, "approve", 1, "Cy"); m.castVote(p, owner, "reject", 1, "Ann");
+  ok("tally: the owner rejecting drops it", m.tallyProposal(p, owner, 1).state === "dropped");
+  p = mk(); m.castVote(p, c, "reject", 1, "Cy");
+  ok("tally: one rejection does not drop", m.tallyProposal(p, owner, 1).state === "open");
+  m.castVote(p, d, "reject", 1, "Di");
+  ok("tally: two rejections over approvals drop it", m.tallyProposal(p, owner, 1).state === "dropped");
+  m.castVote(p, e, "approve", 1, "Ed");
+  ok("tally: an approval brings it back within the margin", m.tallyProposal(p, owner, 1).state === "open");
+  m.castVote(p, owner, "approve", 2, "Ann");
+  ok("tally: then the owner can accept it", m.tallyProposal(p, owner, 1).state === "accepted");
+  p = mk(); m.castVote(p, prop, "approve", 1, "Bob"); m.castVote(p, owner, "approve", 1, "Ann");
+  ok("tally: the proposer's own vote never counts", m.tallyProposal(p, owner, 2).approvals === 1 && m.tallyProposal(p, owner, 2).state === "open");
+  p = mk(); m.castVote(p, owner, "reject", 5, "Ann");
+  ok("vote: an older vote does not override a newer one", !m.castVote(p, owner, "approve", 3, "Ann") && p.votes[owner].vote === "reject");
+  ok("vote: a newer vote changes it", m.castVote(p, owner, "approve", 6, "Ann") && m.tallyProposal(p, owner, 1).state === "accepted");
+  p.status = "withdrawn";
+  ok("tally: withdrawn is final", m.tallyProposal(p, owner, 1).state === "withdrawn");
+
+  const w = m.proposalFromWire(mk());
+  ok("wire: a valid proposal", !!w);
+  ok("wire: id must match fork and time", m.proposalFromWire({ ...mk(), id: "x" }) === null);
+  ok("wire: proposer must own the fork scope", m.proposalFromWire({ ...mk(), anchor: c }) === null);
+  ok("wire: only a peer fork can be proposed", m.proposalFromWire({ ...mk(), forkKey: "canonical/lunch-plan", id: m.proposalId("canonical/lunch-plan", 9000) }) === null);
+  const a1 = mk(), a2 = mk();
+  m.castVote(a2, c, "approve", 4, "Cy"); a2.status = "merged";
+  ok("mergeProposal: votes and a closed status carry over", m.mergeProposal(a1, a2) && a1.votes[c] && a1.status === "merged");
+
+  ok("required: default 1", m.requiredApprovals(undefined) === 1 && m.requiredApprovals({ approvals: 3 }) === 3 && m.requiredApprovals({ approvals: 99 }) === 1);
+}
+
+// --- Merging an accepted proposal into canonical -------------------------------
+{
+  counter = 100;
+  let canon = m.createPage("Lunch Plan", ["Pizza", "Burgers"], opts(8000));
+  const [pz, bg] = canon.story.map((i) => i.id);
+  let fork = m.forkPage(canon, { key: "canonical/lunch-plan" }, opts(8001));
+  fork = m.editItem(fork, pz, "Thin-crust pizza", opts(8002));
+  fork = m.addItem(fork, m.paragraph("Salad", rand), undefined, opts(8003));
+  canon = m.editItem(canon, bg, "Veggie burgers", opts(8004));          // the owner kept editing meanwhile
+  const prop = { id: "x", slug: "lunch-plan", forkKey: "bob.77aa00bb/lunch-plan", page: fork, by: "", byLabel: "Bob",
+    anchor: "77aa00bb" + "1".repeat(56), at: 1, votes: {}, status: "open" };
+  const r = m.mergeProposalInto(canon, "canonical/lunch-plan", prop, opts(8005));
+  ok("merge in: both sides' changes land", eq(r.page.story.map((i) => i.text), ["Thin-crust pizza", "Veggie burgers", "Salad"]), r.page.story.map((i) => i.text).join("|"));
+  ok("merge in: clean", r.conflicts.length === 0);
+  ok("merge in: canonical journal replays", m.journalConsistent(r.page));
+  ok("merge in: actions name the proposal", r.page.journal.slice(canon.journal.length).every((a) => a.qos?.merged === "x"));
+  // conflict: both edited Pizza
+  const canon2 = m.editItem(canon, pz, "Deep-dish pizza", opts(8006));
+  const r2 = m.mergeProposalInto(canon2, "canonical/lunch-plan", prop, opts(8007));
+  ok("merge in: an edit-edit conflict keeps the owner's text", r2.conflicts.length === 1 && r2.page.story[0].text === "Deep-dish pizza");
+  ok("merge in: the proposed text is in the conflict", r2.conflicts[0].theirs.text === "Thin-crust pizza");
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -217,7 +217,7 @@ jobs:
 
       # `/wiki`: real fedWiki pages round-trip losslessly and their journals
       # replay; forks, diff, three-way merge and who may write each key.
-      - name: Federated Wiki pages (lossless fedWiki round trip, journal replay, forks, merge)
+      - name: Federated Wiki pages (lossless fedWiki round trip, journal replay, forks, merge, proposals)
         run: node packages/browser/test/wiki.test.mjs
 
       # `/goal` is identity-scoped and local-only; corrupt storage is tolerated,

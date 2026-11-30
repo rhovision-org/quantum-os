@@ -2,8 +2,9 @@
 
 **Gate 1 of [quantum-os#358](https://github.com/rhovision-org/quantum-os/issues/358) is built:**
 the page model, lossless fedWiki import and export, forking on edit, the Voices bar, and
-item-level diff and three-way merge. Gates 2–5 are still designs: merger rules and blind
-proposals, AI co-editors, on-chain ratification, and the live federation bridge. Parent:
+item-level diff and three-way merge, plus proposals with an owner-approval rule. The rest is
+still design: configurable merger rules and blind proposals (Gate 2), AI co-editors,
+on-chain ratification, and the live federation bridge. Parent:
 [commands.md](commands.md). Code: [`wiki.ts`](../packages/browser/src/wiki.ts) (pure),
 `/wiki` and the page card in [`app.ts`](../packages/browser/src/app.ts), tests in
 [`wiki.test.mjs`](../packages/browser/test/wiki.test.mjs).
@@ -43,16 +44,42 @@ Who may write a key is [`acceptEntry`](../packages/browser/src/wiki.ts). Only a 
 (dyncap) envelope can write. A peer scope can be written only by the anchor its name carries,
 even the first time. Any other key belongs to its first writer, and later writes are honored
 only from that same anchor; the newer version wins. That is the "Single Steward" rule.
-**How a fork is promoted into the canonical page is a merger rule, which is Gate 2's and is
-not built.** `diff` reports whether a fork would merge cleanly. It uses the fork's own journal
-to find the ancestor, then runs `mergeStories`, but nothing merges automatically.
+`diff` reports whether a fork would merge cleanly. It uses the fork's own journal to find the
+ancestor, then runs `mergeStories`.
+
+## Proposals — how a fork becomes the page
+
+You propose your own fork with the card's **propose** button or `/wiki propose <page>`. The
+proposal is a snapshot of that version: editing the fork again and re-proposing replaces it.
+Anyone in the room can **approve** or **reject** it from the card or with `/wiki approve|reject
+<page>`. A voter's latest vote counts, and the proposer's own vote never does. The rule is
+[`tallyProposal`](../packages/browser/src/wiki.ts):
+
+- The page's **owner** can approve a change on their own. That is the default, `approvals 1`.
+- The owner can choose to wait for a second approval, or for more, with `/wiki rule <page> <n>`.
+  The owner's approval is always one of the `n` that count.
+- The owner **rejecting** a change drops it. So does getting **two more rejections than
+  approvals** (`DROP_MARGIN`).
+- The proposer can **withdraw** it.
+
+Only the owner can write the canonical page, so the owner's browser does the merge. It runs
+when the owner approves, or when the vote that tips the proposal arrives. The merge is the
+three-way `mergeProposalInto`, appended to the canonical page as ordinary journal actions
+(`applyStory`) that each name the proposal. Where both sides changed the same paragraph, the
+owner's text stays. The proposed text, with who wrote it, is saved in `dissent/<slug>` so
+nothing is lost. The owner's browser then announces the proposal as merged. Wire:
+`wiki-propose`, `wiki-vote` and `wiki-proposal-status` are all signed. `sync-wiki-proposals`
+carries proposals and their votes to a joiner. A synced vote is relayed by whoever sends the
+sync, as with `sync-polls` ballots. The owner's own approval is still required, so relayed
+approvals alone never merge anything. Jim set this rule on 2026-11-30 as a starting point;
+flexible rules come later.
 
 ## Merge
 
 `mergeStories(base, ours, theirs)` is a three-way merge keyed on fedWiki's stable item ids.
 A change made on only one side is taken. When both sides changed an item differently, or one
 removed what the other edited, the merge reports a **conflict** and keeps our version in the
-story. The losing version comes back in the conflict, so Gate 2 can archive it to
+story. The losing version comes back in the conflict, and an accepted proposal archives it to
 `dissent/<slug>` with its author attached. A new item goes after its nearest predecessor on
 the side that added it.
 

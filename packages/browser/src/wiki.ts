@@ -175,7 +175,7 @@ export function journalConsistent(page: WikiPage): boolean {
 // ---------------------------------------------------------------------------
 
 /** Who made an edit, recorded on the journal action (upstream ignores the field). */
-export interface Author { by: string; anchor?: string; agent?: string }
+export interface Author { by: string; anchor?: string; agent?: string; merged?: string }
 
 export interface EditOpts { date?: number; author?: Author; rand?: (n: number) => Uint8Array }
 
@@ -470,6 +470,7 @@ export interface WikiEntry {
   anchor: string;       // the dyncap anchor that owns this key
   at: number;           // when this version was written (epoch ms)
   source?: string;      // the URL an `ext-` page was imported from
+  approvals?: number;   // canonical only: approvals a proposal needs, the owner's included (default 1)
 }
 
 /** Validate an entry that arrived from a peer. Null if anything is off. */
@@ -489,6 +490,7 @@ export function entryFromWire(raw: unknown): WikiEntry | null {
     by: String(raw.by ?? ""), byLabel: String(raw.byLabel ?? "").slice(0, 80),
   };
   if (typeof raw.source === "string" && raw.source.length < 500) e.source = raw.source;
+  if (typeof raw.approvals === "number" && Number.isInteger(raw.approvals) && raw.approvals >= 1 && raw.approvals <= 20) e.approvals = raw.approvals;
   return e;
 }
 
@@ -511,7 +513,7 @@ export function acceptEntry(existing: WikiEntry | undefined, incoming: WikiEntry
   if (!existing) return "added";
   if (existing.anchor !== incoming.anchor) return "refused";
   if (incoming.at < existing.at) return "stale";
-  if (incoming.at === existing.at || canonicalJson(existing.page) === canonicalJson(incoming.page)) return "same";
+  if (incoming.at === existing.at || (canonicalJson(existing.page) === canonicalJson(incoming.page) && existing.approvals === incoming.approvals)) return "same";
   return "updated";
 }
 
@@ -567,4 +569,164 @@ export function resolveRef(entries: Map<string, WikiEntry>, ref: string, myScope
   if (myScope && entries.has(wikiKey(myScope, r.slug))) return { key: wikiKey(myScope, r.slug) };
   if (voices.length === 1) return { key: voices[0].key };
   return { error: `${r.slug} has ${voices.length} voices and no canonical page — name one: ${voices.map((e) => refOf(e.key)).join(", ")}` };
+}
+
+// ---------------------------------------------------------------------------
+// Rewriting a story as journaled edits (what a merge appends to canonical)
+// ---------------------------------------------------------------------------
+
+/**
+ * Turn `page`'s story into `target` by appending ordinary journal actions —
+ * `remove`, `edit`, `add`, then `move` — so the merged page's journal still
+ * replays to its story and fedWiki can read its history.
+ */
+export function applyStory(page: WikiPage, target: WikiItem[], opts: EditOpts = {}): WikiPage {
+  let p = page;
+  const want = new Map(target.map((it) => [it.id, it]));
+  for (const it of [...p.story]) if (!want.has(it.id)) p = removeItem(p, it.id, opts);
+  for (const it of [...p.story]) {
+    const t = want.get(it.id)!;
+    if (!itemsEqual(it, t)) p = journaled(p, { type: "edit", id: it.id, item: clone(t) }, opts);
+  }
+  target.forEach((it, i) => {
+    if (p.story.some((s) => s.id === it.id)) return;
+    const action: WikiAction = { type: "add", id: it.id, item: clone(it) };
+    const prev = i > 0 ? target[i - 1].id : undefined;
+    if (prev !== undefined) action.after = prev; // none → front, as upstream replays it
+    p = journaled(p, action, opts);
+  });
+  target.forEach((it, i) => {
+    if (p.story[i]?.id !== it.id) p = moveItem(p, it.id, i, opts);
+  });
+  return p;
+}
+
+// ---------------------------------------------------------------------------
+// Proposals — how a fork becomes the canonical page
+//
+// The rule (Jim, 2026-11-30): the page's owner can approve a proposed version
+// on their own, or wait for a second approval, or for some number of them.
+// The owner rejecting it, or rejections outnumbering approvals by two, drops
+// it from consideration. The owner's approval is always one of the approvals
+// that count; the proposer's own vote never counts. More flexible rules later.
+// ---------------------------------------------------------------------------
+
+export type Vote = "approve" | "reject";
+export interface VoteEntry { vote: Vote; at: number; label: string }
+
+export interface WikiProposal {
+  id: string;
+  slug: string;
+  forkKey: string;              // the proposer's own fork
+  page: WikiPage;               // the fork as proposed (a later edit to the fork is a new proposal)
+  by: string;                   // proposer peerId
+  byLabel: string;
+  anchor: string;               // proposer anchor
+  at: number;
+  votes: Record<string, VoteEntry>;   // voter anchor → latest vote
+  status: "open" | "merged" | "withdrawn";
+  closedAt?: number;
+}
+
+export const DEFAULT_APPROVALS = 1;
+export const MAX_APPROVALS = 20;
+/** Rejections this many more than approvals drop a proposal. */
+export const DROP_MARGIN = 2;
+
+export function proposalId(forkKey: string, at: number): string {
+  return `${forkKey}@${at.toString(36)}`;
+}
+
+export function requiredApprovals(canonical: WikiEntry | undefined): number {
+  const n = canonical?.approvals;
+  return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= MAX_APPROVALS ? n : DEFAULT_APPROVALS;
+}
+
+export interface Tally {
+  approvals: number;
+  rejections: number;
+  ownerVote: Vote | null;
+  required: number;
+  state: "open" | "accepted" | "dropped" | "merged" | "withdrawn";
+  why: string;
+}
+
+export function tallyProposal(p: WikiProposal, ownerAnchor: string, required: number): Tally {
+  let approvals = 0, rejections = 0;
+  for (const [anchor, v] of Object.entries(p.votes)) {
+    if (anchor === p.anchor) continue;              // a proposer cannot approve their own change
+    if (v.vote === "approve") approvals++; else rejections++;
+  }
+  const ownerVote = p.votes[ownerAnchor]?.vote ?? null;
+  const base = { approvals, rejections, ownerVote, required };
+  if (p.status === "merged") return { ...base, state: "merged", why: "merged into the page" };
+  if (p.status === "withdrawn") return { ...base, state: "withdrawn", why: "withdrawn by its author" };
+  if (ownerVote === "reject") return { ...base, state: "dropped", why: "the page's owner rejected it" };
+  if (rejections >= approvals + DROP_MARGIN) return { ...base, state: "dropped", why: `${rejections} rejections to ${approvals} approvals` };
+  if (ownerVote === "approve" && approvals >= required) return { ...base, state: "accepted", why: "approved" };
+  const owned = ownerVote === "approve";
+  const others = Math.max(0, required - approvals - (owned ? 0 : 1));   // approvals still needed besides the owner's
+  const parts: string[] = [];
+  if (!owned) parts.push("the owner's approval");
+  if (others) parts.push(`${others} more approval${others === 1 ? "" : "s"}`);
+  return { ...base, state: "open", why: `waiting for ${parts.join(" and ")}` };
+}
+
+export function proposalFromWire(raw: unknown): WikiProposal | null {
+  if (!isObj(raw)) return null;
+  const forkKey = typeof raw.forkKey === "string" ? raw.forkKey : "";
+  const k = splitKey(forkKey);
+  if (!k || scopeKind(k.scope) !== "peer") return null;
+  const anchor = typeof raw.anchor === "string" && /^[0-9a-f]{64}$/.test(raw.anchor) ? raw.anchor : "";
+  if (!anchor || !anchor.startsWith(scopeAnchor(k.scope)!)) return null;
+  const at = typeof raw.at === "number" && Number.isFinite(raw.at) && raw.at > 0 ? raw.at : 0;
+  if (!at || raw.id !== proposalId(forkKey, at) || raw.slug !== k.slug) return null;
+  const parsed = parsePage(raw.page);
+  if (!parsed.ok || serializePage(parsed.page).length > MAX_PAGE_BYTES) return null;
+  const votes: Record<string, VoteEntry> = {};
+  if (isObj(raw.votes)) {
+    for (const [a, v] of Object.entries(raw.votes)) {
+      if (!/^[0-9a-f]{64}$/.test(a) || !isObj(v) || (v.vote !== "approve" && v.vote !== "reject")) continue;
+      votes[a] = { vote: v.vote, at: typeof v.at === "number" ? v.at : 0, label: String(v.label ?? "").slice(0, 80) };
+    }
+  }
+  const status = raw.status === "merged" || raw.status === "withdrawn" ? raw.status : "open";
+  const p: WikiProposal = {
+    id: raw.id as string, slug: k.slug, forkKey, page: parsed.page, anchor, at, votes, status,
+    by: String(raw.by ?? ""), byLabel: String(raw.byLabel ?? "").slice(0, 80),
+  };
+  if (typeof raw.closedAt === "number") p.closedAt = raw.closedAt;
+  return p;
+}
+
+/** Record a vote; the voter's latest vote wins. Returns whether anything changed. */
+export function castVote(p: WikiProposal, voterAnchor: string, vote: Vote, at: number, label: string): boolean {
+  const cur = p.votes[voterAnchor];
+  if (cur && (cur.at > at || (cur.at === at && cur.vote === vote))) return false;
+  p.votes[voterAnchor] = { vote, at, label };
+  return true;
+}
+
+/** Fold a copy of a proposal (from a join handshake) into ours: votes by latest, a closed status sticks. */
+export function mergeProposal(ours: WikiProposal, theirs: WikiProposal): boolean {
+  let changed = false;
+  for (const [a, v] of Object.entries(theirs.votes)) changed = castVote(ours, a, v.vote, v.at, v.label) || changed;
+  if (ours.status === "open" && theirs.status !== "open") {
+    ours.status = theirs.status; ours.closedAt = theirs.closedAt; changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Merge a proposal into the canonical page: three-way, with the ancestor read
+ * from the fork's own journal (what it held when it forked from canonical).
+ * Returns the new canonical page plus any conflicts, whose losing (proposed)
+ * versions belong in `dissent/<slug>`.
+ */
+export function mergeProposalInto(canonical: WikiPage, canonicalKey: string, p: WikiProposal, opts: EditOpts = {}): { page: WikiPage; conflicts: MergeConflict[] } {
+  const fi = p.page.journal.findIndex((j) => j.type === "fork" && isObj(j.qos) && j.qos.from === canonicalKey);
+  const base = fi === -1 ? canonical.story : replayJournal(p.page.journal, fi + 1).story;
+  const m = mergeStories(base, canonical.story, p.page.story);
+  const author = { ...(opts.author ?? { by: "" }), merged: p.id } as Author;
+  return { page: applyStory(canonical, m.story, { ...opts, author }), conflicts: m.conflicts };
 }
