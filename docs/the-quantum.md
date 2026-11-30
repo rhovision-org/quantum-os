@@ -66,8 +66,8 @@ carry, extracted exactly when it is fair and decisively resolved
 **In quantum-os.**
 - Every capability token, lemma cap and room id is a closure, checked by `achieves_zfa` in
   `crates/zfa-core` and `zfa.ts`.
-- The exact Bayesian step is proposed as `crates/mre-core` ([#260](https://github.com/rhovision-org/quantum-os/issues/260);
-  first slice in PR #318), with a native `rho:mre:*` in rholo
+- A maximum-relative-entropy (MrE) update, in exact rational arithmetic, is proposed as `crates/mre-core` ([#260](https://github.com/rhovision-org/quantum-os/issues/260);
+  first slice in PR #318), with a scoped native `rho:mre:update` in rholo
   ([rholo#562](https://github.com/rhovision-org/rholo/issues/562)) and opt-in calibrated trust weights in rhogov
   ([rhogov#119](https://github.com/rhovision-org/rhogov/issues/119)). None of these is shipped yet.
 - A room is one distributed synthesis whose peers are Markov-blanket sub-agents
