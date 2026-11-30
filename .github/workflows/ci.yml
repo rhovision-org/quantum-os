@@ -103,9 +103,19 @@ jobs:
       # The exec-worker relay's qos-relay/1 / qos.worker/1 contract. Its dry-run
       # mode lazy-imports qospeer.mjs only when joining a room, so this needs
       # neither ws/werift nor a network: it drives a fake worker through
-      # hello → render → verify → shutdown over real pipes.
+      # hello → render → verify → shutdown over real pipes, plus the isolation,
+      # correlation, framing, output-bound and never-reading-worker cases.
       - name: External worker relay selftest
         run: node scripts/qos-cli/exec-worker.selftest.mjs
+
+      # The reviewer ran these by hand; make the parse check permanent (and
+      # keep the e2e itself parseable for the integration job below).
+      - name: External worker scripts parse
+        run: |
+          node --check scripts/qos-cli/exec-worker-protocol.mjs
+          node --check scripts/qos-cli/exec-worker.mjs
+          node --check scripts/qos-cli/exec-worker.selftest.mjs
+          node --check scripts/qos-cli/exec-worker.e2e.mjs
 
       # The faucet's HTTP face (faucet-http.mjs) against a stub send — the
       # per-address cooldown, the per-client hourly cap, X-Forwarded-For as
@@ -287,6 +297,33 @@ jobs:
       # apart from one that answered (classifyDeployStatus).
       - name: Render expr test
         run: node packages/browser/test/render-expr.test.mjs
+
+  # The real room boundary needs ws + werift, so it is a separate job rather
+  # than part of the dependency-free wasm job. It joins an in-process relay
+  # (mini-relay.mjs) as both the external worker relay and a QOSPeer driver:
+  # announce, tagged verify, tagged challenge, QOS_ROOM isolation, clean
+  # shutdown, and the no-peer exit 2.
+  exec-worker-integration:
+    name: Exec-worker room integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: scripts/qos-cli/package-lock.json
+
+      - name: Install qos-cli dependencies
+        working-directory: scripts/qos-cli
+        run: npm ci --no-audit --no-fund
+
+      - name: Exec-worker room e2e
+        working-directory: scripts/qos-cli
+        run: node exec-worker.e2e.mjs
 
   docs:
     name: Document network

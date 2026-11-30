@@ -15,11 +15,16 @@
 //
 //   [<packet> <msg> <kind>] <text> qos-relay/1 {"schema":"qos-relay/1", …}
 //
-// A chat line containing the marker `qos-relay/1 ` is parsed (fail closed on an
-// unknown schema, bad JSON, over-size, or a `cap:` token). When it asks for a
-// response (`requires_response: true`) the envelope after the marker is written
-// VERBATIM to the worker's stdin as one JSONL line; informational announce /
-// claim / result lines are not forwarded, so two relays cannot echo each other.
+// A chat line containing exactly one `qos-relay/1 ` marker is parsed (fail
+// closed on an unknown schema, bad JSON, an ambiguous/missing marker, an
+// over-size line, a capability token — including one that only appears after
+// JSON decoding — or a malformed envelope). When it asks for a response
+// (`requires_response: true`) the decoded, validated envelope is forwarded to
+// the worker's stdin as one JSONL line. This is SEMANTIC JSON forwarding: the
+// relay re-serializes the object it validated rather than passing the raw
+// source bytes (duplicate keys cannot be smuggled past validation that way).
+// Informational announce / claim / result lines are not forwarded, so two
+// relays cannot echo each other.
 //
 // ── Optional taxonomy (`meta`) ────────────────────────────────────────────
 //
@@ -32,27 +37,49 @@
 // Categories: announce, task, claim, challenge, sign-off, verify-request,
 // verify-result, decision. The taxonomy is optional and advisory — untagged
 // lines remain ordinary chat — but an opted-in `meta` is validated and a
-// malformed one is dropped (fail closed). It is NOT a `qos.event/1` type.
+// malformed one is dropped (fail closed; a present `null` is malformed).
+// It is NOT a `qos.event/1` type.
 //
 // ── Worker side: qos.worker/1 ─────────────────────────────────────────────
 //
-//   stdin   {"schema":"qos.worker/1","id":"hello","op":"hello","args":{}}
+//   stdin   {"schema":"qos.worker/1","id":"ctl:1","op":"hello","args":{}}
 //           …plus the forwarded qos-relay/1 objects above (dispatch on schema)
-//   stdout  {"schema":"qos.worker/1","id":"hello","ok":true,"result":{…}}
+//   stdout  {"schema":"qos.worker/1","id":"ctl:1","ok":true,"result":{…}}
 //   stderr  diagnostics, never posted to the room
 //
 // The relay drives hello at startup; with --packet it also drives render (posts
 // the packet's announce/claims) and verify (posts one verify-result) once a
 // peer is present; and shutdown on exit. A worker response to a room message is
 // rendered back as qos-relay/1 chat using the request's packet, hash, msg and
-// refs — a verify-request/challenge becomes a verify-result.
+// refs — a verify-request/challenge becomes a verify-result. A worker-supplied
+// complete envelope is validated and posted terminal (requires_response:false).
+//
+// Correlation: control requests use `ctl:<n>` ids; room requests are keyed by
+// their message id (`msg`), which the worker echoes as `id`. One request per
+// message id may be in flight across peers/packets; a duplicate is rejected,
+// and a completed id is retired for a few minutes so a late/duplicate response
+// cannot resolve a reused id.
 //
 // ── Safety ────────────────────────────────────────────────────────────────
 //
-// Chat is untrusted: JSON parse + size/cap checks only, never eval, never a
-// shell. --command is split into argv and spawned with shell:false. The worker
-// receives no room capability, peer id, dyncap secret or grant; `cap:` is
-// scrubbed in both directions. The room cap is never logged.
+// Chat is untrusted: JSON parse + validation + size/cap checks only, never
+// eval, never a shell. --command is split into argv and spawned with
+// shell:false.
+//
+// The child receives a MINIMAL environment from an allowlist. QOS_* variables
+// (which can carry capabilities — QOS_ROOM is the room itself) are never
+// inherited; --pass-env can opt other variables in, but refuses QOS_* and any
+// value that contains `cap:`. This is capability hygiene, not a sandbox: the
+// worker runs as the invoking user with the same filesystem and network access
+// and can read the parent process. Run only trusted local commands. hello's
+// `network:false` is self-reported; the carrier does not enforce issue #364's
+// read-only / root / network rules.
+//
+// Input is bounded: at most 256 KiB / 256 queued lines, then drops; a worker
+// that stops draining stdin for ~15 s ends the relay rather than growing
+// without bound. Shutdown never waits for stdin drainage: it sends a
+// best-effort shutdown line, ends stdin, and starts the kill deadline at once.
+// The room capability is never logged.
 //
 // This directory is outside the pnpm workspace. --dry-run (and the selftest)
 // need NO dependencies: qospeer.mjs is imported lazily only when joining a room.
@@ -60,7 +87,8 @@
 // Usage:
 //   node exec-worker.mjs --room <cap:room:… | room-URL> [--packet <dir>] \
 //     [--rgen id=path]… [--command "python -m azoth.qos worker --stdio"] \
-//     [--name <label>] [--signal <wss url>] [--max-bytes <n>] [--wait <ms>]
+//     [--name <label>] [--signal <wss url>] [--max-bytes <n>] [--wait <ms>] \
+//     [--pass-env NAME]…
 //   node exec-worker.mjs --dry-run [--packet <dir>] --command "<worker>"  # stdin→worker→stdout
 //
 // Exit codes: 0 clean shutdown, 1 config/spawn/protocol error, 2 no peer reached.
@@ -72,12 +100,11 @@ import process from "node:process";
 import { generateCapability, validateCapability } from "./zfa.mjs";
 import {
   DEFAULT_MAX_BYTES,
-  WORKER_SCHEMA,
   LIMITS,
   RELAY_SCHEMA,
+  CONTROL_ID_PREFIX,
   parseRelayText,
   textFromDryLine,
-  chatLine,
   relayEnvelope,
   workerRequest,
   deriveResultKind,
@@ -90,12 +117,34 @@ import {
   parsePairs,
   clampMaxBytes,
   utf8Length,
+  validateRelayEnvelope,
+  validateRelayMeta,
+  validateWorkerResponse,
+  fitTextToLine,
+  isValidRelayRef,
+  workerEnv,
 } from "./exec-worker-protocol.mjs";
 
 const DEFAULT_SIGNAL = "wss://quantum-os-signaling.onrender.com";
 const DEFAULT_COMMAND = "python -m azoth.qos worker --stdio";
 const RECENT_TTL_MS = 8000;
 const RECENT_MAX = 500;
+const ROOM_PENDING_MAX = 512;
+const ROOM_TOMBSTONE_TTL_MS = 5 * 60 * 1000;
+const ROOM_TOMBSTONE_MAX = 1024;
+const CONTROL_TIMEOUT_MS = 60000;
+const STDIN_QUEUE_MAX_BYTES = 256 * 1024;
+const STDIN_QUEUE_MAX_LINES = 256;
+const STDIN_STALL_MS = 15000;
+const SHUTDOWN_GRACE_MS = 2000;
+const SHUTDOWN_TERM_MS = 500;
+
+const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+const isHash = (value) => typeof value === "string" && /^[0-9a-fA-F]{64}$/.test(value);
+const delay = (ms) => new Promise((resolve) => {
+  const timer = setTimeout(resolve, ms);
+  timer.unref?.();
+});
 
 const USAGE = `exec-worker.mjs — relay room chat to an external stdio worker (issue #364)
 
@@ -112,6 +161,11 @@ Options:
   --rgen <id=path>     An r-gen bundle for verify (repeatable).
   --command <string>   Worker command, run WITHOUT a shell
                        (default "${DEFAULT_COMMAND}").
+  --pass-env <NAME>    Pass one parent variable to the worker (repeatable).
+                       The worker otherwise gets only a minimal allowlist;
+                       QOS_* variables are always refused, and a value that
+                       contains "cap:" is refused. A virtualenv may need
+                       --pass-env PYTHONPATH (or VIRTUAL_ENV).
   --signal <url>       Signaling server (default ${DEFAULT_SIGNAL}).
   --max-bytes <n>      Max chat-line bytes relayed each way (default ${DEFAULT_MAX_BYTES},
                        clamped ${LIMITS.MIN_MAX_BYTES}..${LIMITS.WORKER_LINE_MAX}).
@@ -127,7 +181,9 @@ Untagged lines remain plain chat; a malformed meta is dropped.
 
 The worker contract is qos.worker/1; the chat carrier is qos-relay/1. The relay
 sends only name and chat envelopes, publishes no lemma or anchor, writes no chain
-state, and gives the worker no capability. Rooms are p2p: someone must be present.`;
+state, and gives the worker no capability. The worker is trusted local code: it
+runs with this user's filesystem and network access, and hello's network:false
+is self-reported, not enforced. Rooms are p2p: someone must be present.`;
 
 function parseArgs(argv) {
   const args = {
@@ -137,6 +193,7 @@ function parseArgs(argv) {
     maxBytes: DEFAULT_MAX_BYTES,
     waitMs: 15000,
     rgenValues: [],
+    passEnv: [],
     dryRun: false,
     help: false,
   };
@@ -147,6 +204,7 @@ function parseArgs(argv) {
     else if (arg === "--packet") args.packet = argv[++i];
     else if (arg === "--rgen") args.rgenValues.push(argv[++i]);
     else if (arg === "--command") args.command = argv[++i];
+    else if (arg === "--pass-env") args.passEnv.push(argv[++i]);
     else if (arg === "--signal") args.signal = argv[++i];
     else if (arg === "--max-bytes") args.maxBytes = Number(argv[++i]);
     else if (arg === "--wait") args.waitMs = Number(argv[++i]);
@@ -190,6 +248,15 @@ async function main() {
     process.exit(1);
   }
 
+  let workerEnvironment;
+  try {
+    workerEnvironment = workerEnv(process.env, args.passEnv);
+  } catch (error) {
+    // workerEnv never echoes a capability value.
+    console.error(`[exec-worker] ${error.message}`);
+    process.exit(1);
+  }
+
   let roomId = null;
   if (!args.dryRun) {
     const roomArg = args.room || process.env.QOS_ROOM;
@@ -209,19 +276,24 @@ async function main() {
   }
 
   // ── state ────────────────────────────────────────────────────────────────
-  const pending = new Map();         // worker request id → control resolver or room request
+  const controlPending = new Map();  // ctl:<n> → {op, resolve}
+  const roomPending = new Map();     // envelope.msg → room request entry
+  const roomTombstones = new Map();  // completed envelope.msg → completed-at
   const recent = new Map();          // chat line → emitted-at
-  let knownPacketId = "";
-  let knownPacketHash = "";
+  let packetId = "";                 // render's identity; never overwritten by a reply
+  let packetHash = "";
   let peer = null;
   let peerReady = false;
   let waitTimer = null;
   let child = null;
   let childExited = false;
   let writeChain = Promise.resolve();
+  let queuedBytes = 0;
+  let queuedLines = 0;
+  let stallTimer = null;
+  let controlSeq = 0;
   let finishing = false;
   let announced = false;
-  let roomMessageSeq = 0;
   let untaggedRequests = 0;
   let hintedUntagged = false;
 
@@ -236,8 +308,21 @@ async function main() {
     recent.set(line, Date.now());
   }
 
+  function sweepTombstones(now = Date.now()) {
+    for (const [id, at] of roomTombstones) {
+      if (now - at > ROOM_TOMBSTONE_TTL_MS) roomTombstones.delete(id);
+    }
+    while (roomTombstones.size > ROOM_TOMBSTONE_MAX) {
+      roomTombstones.delete(roomTombstones.keys().next().value);
+    }
+  }
+
   // ── worker process ───────────────────────────────────────────────────────
-  child = spawn(argv[0], argv.slice(1), { shell: false, stdio: ["pipe", "pipe", "pipe"] });
+  child = spawn(argv[0], argv.slice(1), {
+    shell: false,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: workerEnvironment,
+  });
   child.stdin.on("error", (error) => console.error(`[exec-worker] worker stdin: ${error.message}`));
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
@@ -263,41 +348,26 @@ async function main() {
     finish(1);
   });
 
-  function send(obj) {
-    let encoded;
-    try {
-      encoded = JSON.stringify(obj);
-    } catch (error) {
-      console.error(`[exec-worker] could not serialize a worker line: ${error.message}`);
-      return writeChain;
-    }
-    const line = `${encoded}\n`;
-    if (utf8Length(line) > LIMITS.WORKER_LINE_MAX) {
-      console.error(`[exec-worker] dropped a ${utf8Length(line)}-byte worker line (limit ${LIMITS.WORKER_LINE_MAX}).`);
-      return writeChain;
-    }
-    writeChain = writeChain
-      .then(() => new Promise((resolve) => {
-        if (!child.stdin.writable) return resolve();
-        child.stdin.write(line, () => resolve());
-      }))
-      .catch(() => {});
-    return writeChain;
-  }
-
+  // One JSON object per stdout line. Every completed line is size-checked
+  // before it is parsed, including a line whose newline arrives in the same
+  // chunk; a partial line that exceeds the cap is dropped until its newline.
   let outputBuffer = "";
   let discarding = false;
   child.stdout.on("data", (chunk) => {
     outputBuffer += chunk;
     let newline;
     while ((newline = outputBuffer.indexOf("\n")) >= 0) {
-      const line = outputBuffer.slice(0, newline);
+      const raw = outputBuffer.slice(0, newline);
       outputBuffer = outputBuffer.slice(newline + 1);
       if (discarding) {
         discarding = false;
         continue;
       }
-      handleWorkerLine(line);
+      if (utf8Length(raw) > LIMITS.WORKER_RESPONSE_MAX) {
+        console.error(`[exec-worker] discarded a worker line over ${LIMITS.WORKER_RESPONSE_MAX} bytes.`);
+        continue;
+      }
+      handleWorkerLine(raw);
     }
     if (utf8Length(outputBuffer) > LIMITS.WORKER_RESPONSE_MAX) {
       outputBuffer = "";
@@ -306,21 +376,118 @@ async function main() {
     }
   });
 
-  function request(op, requestArgs, id = op) {
-    return new Promise((resolve) => {
-      pending.set(String(id), { origin: "control", op, resolve });
-      send(workerRequest(id, op, requestArgs));
-    });
+  function clearStall() {
+    if (stallTimer) {
+      clearTimeout(stallTimer);
+      stallTimer = null;
+    }
   }
 
-  function withTimeout(promise, ms, label) {
-    return Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
-        timer.unref?.();
-      }),
-    ]);
+  function armStall() {
+    if (stallTimer || finishing || childExited) return;
+    stallTimer = setTimeout(() => {
+      stallTimer = null;
+      if (finishing || childExited) return;
+      if (queuedBytes > 0 || queuedLines > 0) {
+        console.error(`[exec-worker] the worker stopped reading stdin (${queuedLines} lines, ${queuedBytes} bytes queued); giving up.`);
+        queuedBytes = 0;
+        queuedLines = 0;
+        finish(1);
+      }
+    }, STDIN_STALL_MS);
+    stallTimer.unref?.();
+  }
+
+  function encodeWorkerLine(obj) {
+    let encoded;
+    try {
+      encoded = JSON.stringify(obj);
+    } catch (error) {
+      console.error(`[exec-worker] could not serialize a worker line: ${error.message}`);
+      return null;
+    }
+    if (typeof encoded !== "string") {
+      console.error("[exec-worker] could not serialize a worker line.");
+      return null;
+    }
+    const line = `${encoded}\n`;
+    const bytes = utf8Length(line);
+    if (bytes > LIMITS.WORKER_LINE_MAX) {
+      console.error(`[exec-worker] dropped a ${bytes}-byte worker line (limit ${LIMITS.WORKER_LINE_MAX}).`);
+      return null;
+    }
+    return { line, bytes };
+  }
+
+  /**
+   * Queue one JSONL line for the worker. Returns false when the line was
+   * refused (queue full, worker gone, or too large). The queue is bounded in
+   * both bytes and lines; a stalled reader ends the relay after a timeout.
+   */
+  function send(obj, { bypassQueue = false } = {}) {
+    if (finishing || childExited) return false;
+    const encoded = encodeWorkerLine(obj);
+    if (!encoded) return false;
+    const { line, bytes } = encoded;
+    if (!bypassQueue &&
+      (queuedBytes + bytes > STDIN_QUEUE_MAX_BYTES || queuedLines >= STDIN_QUEUE_MAX_LINES)) {
+      console.error(`[exec-worker] worker input queue is full (${queuedLines} lines, ${queuedBytes} bytes); dropped a ${bytes}-byte line.`);
+      return false;
+    }
+    queuedBytes += bytes;
+    queuedLines++;
+    armStall();
+    writeChain = writeChain.then(() => new Promise((resolve) => {
+      let settled = false;
+      const settle = (ok) => {
+        if (settled) return;
+        settled = true;
+        queuedBytes = Math.max(0, queuedBytes - bytes);
+        queuedLines = Math.max(0, queuedLines - 1);
+        if (queuedBytes === 0 && queuedLines === 0) clearStall();
+        resolve(ok);
+      };
+      if (childExited || !child.stdin.writable) {
+        settle(false);
+        return;
+      }
+      try {
+        child.stdin.write(line, () => settle(true));
+      } catch {
+        settle(false);
+      }
+    })).catch(() => {
+      // settle() already adjusted the accounting in every normal path.
+    });
+    return true;
+  }
+
+  /**
+   * A relay-initiated control request. The id is in the reserved `ctl:` space,
+   * never colliding with a room message id, and the entry is removed on
+   * timeout so a late reply cannot accumulate.
+   */
+  function request(op, requestArgs = {}, { timeoutMs = CONTROL_TIMEOUT_MS, label = op } = {}) {
+    const id = `${CONTROL_ID_PREFIX}${++controlSeq}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        controlPending.delete(id);
+        reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      controlPending.set(id, {
+        op,
+        resolve: (response) => {
+          clearTimeout(timer);
+          resolve(response);
+        },
+      });
+      if (!send(workerRequest(id, op, requestArgs))) {
+        controlPending.delete(id);
+        clearTimeout(timer);
+        reject(new Error(`${label} could not be sent (worker input queue full or worker gone)`));
+      }
+    });
   }
 
   function handleWorkerLine(line) {
@@ -333,21 +500,36 @@ async function main() {
       console.error("[exec-worker] worker wrote a non-JSON stdout line (ignored).");
       return;
     }
-    if (!response || response.schema !== WORKER_SCHEMA) {
-      console.error("[exec-worker] worker response has an unknown schema (ignored).");
+    const checked = validateWorkerResponse(response);
+    if (!checked.ok) {
+      console.error(`[exec-worker] ignored a worker line: ${checked.reason}`);
       return;
     }
-    const entry = pending.get(String(response.id));
-    if (!entry) {
-      console.error(`[exec-worker] worker response with unknown id ${JSON.stringify(response.id)} (not posted).`);
+    const id = response.id;
+    const control = controlPending.get(id);
+    if (control) {
+      controlPending.delete(id);
+      control.resolve(response);
       return;
     }
-    pending.delete(String(response.id));
-    if (entry.origin === "control") {
-      entry.resolve(response);
+    const entry = roomPending.get(id);
+    if (entry) {
+      roomPending.delete(id);
+      roomTombstones.delete(id);
+      roomTombstones.set(id, Date.now());
+      sweepTombstones();
+      handleRoomResponse(response, entry);
       return;
     }
-    handleRoomResponse(response, entry);
+    if (id.startsWith(CONTROL_ID_PREFIX)) {
+      if (!finishing) console.error(`[exec-worker] worker response for an unknown control id ${JSON.stringify(id)} (ignored).`);
+      return;
+    }
+    if (roomTombstones.has(id)) {
+      console.error(`[exec-worker] late/duplicate response for completed id ${JSON.stringify(id)} (ignored).`);
+      return;
+    }
+    console.error(`[exec-worker] worker response with unknown id ${JSON.stringify(id)} (not posted).`);
   }
 
   function logHello(response) {
@@ -359,37 +541,56 @@ async function main() {
     const ops = Array.isArray(result.ops) ? result.ops.join(",") : "?";
     console.log(`[exec-worker] worker ${result.worker ?? "?"}  ops=${ops}  max_line_bytes=${result.max_line_bytes ?? "?"}`);
     if (result.network !== false) {
-      console.error("[exec-worker] WARNING: the worker does not report network:false; the relay cannot enforce its sandbox.");
+      console.error("[exec-worker] WARNING: the worker does not report network:false. This is self-reported; the relay cannot enforce the worker's sandbox.");
     }
   }
 
-  const helloPromise = withTimeout(request("hello", {}), 10000, "hello");
+  const helloPromise = request("hello", {}, { timeoutMs: 10000 });
   helloPromise.then(logHello).catch((error) => console.error(`[exec-worker] ${error.message}`));
 
   // ── posting to the room (or stdout in --dry-run) ─────────────────────────
   function postEnvelope(envelope) {
-    const line = chatLine(envelope, { maxBytes });
+    if (finishing || childExited) return false;
+    let line = fitTextToLine(envelope, { maxBytes });
     if (!line.ok) {
       console.error(`[exec-worker] dropped an outbound line: ${line.reason}`);
-      return false;
+      if (line.code !== "too-large") return false;
+      // Explicit signal instead of silently losing a result: a minimal reply
+      // with the same identity, no refs/meta, and a short reason.
+      const fallback = relayEnvelope({
+        packet: envelope.packet,
+        packet_hash: envelope.packet_hash,
+        msg: envelope.msg,
+        kind: envelope.kind,
+        refs: [],
+        requires_response: false,
+        text: "result too large to render",
+      });
+      const fallbackLine = fitTextToLine(fallback, { maxBytes });
+      if (!fallbackLine.ok) {
+        console.error(`[exec-worker] could not render a fallback line either: ${fallbackLine.reason}`);
+        return false;
+      }
+      line = fallbackLine;
     }
-    if (isRecent(line.text)) return false;
-    remember(line.text);
-    if (envelope.packet) knownPacketId = envelope.packet;
-    if (envelope.packet_hash) knownPacketHash = envelope.packet_hash;
+    const text = line.text;
+    if (isRecent(text)) return false;
+    remember(text);
     if (args.dryRun) {
-      process.stdout.write(`${line.text}\n`);
+      process.stdout.write(`${text}\n`);
     } else if (peer) {
-      peer.broadcast({ kind: "chat", text: line.text });
+      peer.broadcast({ kind: "chat", text });
     }
     return true;
   }
 
   function postRenderMessages(result) {
     const messages = Array.isArray(result?.messages) ? result.messages : [];
-    if (result?.packet_hash) knownPacketHash = String(result.packet_hash);
+    if (isHash(result?.packet_hash)) packetHash = result.packet_hash;
     const posted = [];
     const accept = (envelope) => {
+      if (!packetId && typeof envelope.packet === "string" && envelope.packet) packetId = envelope.packet;
+      if (!packetHash && isHash(envelope.packet_hash)) packetHash = envelope.packet_hash;
       if (postEnvelope(envelope)) posted.push(envelope);
     };
     let count = 0;
@@ -409,8 +610,8 @@ async function main() {
           accept(message);
         } else {
           accept(relayEnvelope({
-            packet: message.packet ?? knownPacketId ?? "packet",
-            packet_hash: message.packet_hash ?? knownPacketHash ?? "",
+            packet: message.packet ?? packetId ?? "packet",
+            packet_hash: message.packet_hash ?? packetHash ?? "",
             msg: message.msg ?? message.id ?? `M${count + 1}`,
             kind: message.kind ?? "announce",
             refs: Array.isArray(message.refs) ? message.refs : [],
@@ -430,10 +631,14 @@ async function main() {
   }
 
   function verifyResultEnvelope(result) {
-    const about = knownPacketId || "packet";
+    const about = packetId || "packet";
+    const resultHash = isHash(result?.packet_hash) ? result.packet_hash : "";
+    if (packetHash && resultHash && resultHash.toLowerCase() !== packetHash.toLowerCase()) {
+      console.error(`[exec-worker] verify reported packet_hash ${resultHash.slice(0, 16)}… but render reported ${packetHash.slice(0, 16)}…; the verify-result carries the verify hash.`);
+    }
     return relayEnvelope({
       packet: about,
-      packet_hash: result?.packet_hash ?? knownPacketHash ?? "",
+      packet_hash: resultHash || packetHash || "",
       msg: "verify",
       kind: "verify-result",
       refs: [],
@@ -444,15 +649,17 @@ async function main() {
   }
 
   async function announcePacket() {
-    if (announced || !args.packet) return;
+    if (announced || !args.packet || finishing) return;
     announced = true;
     try {
       await helloPromise;
     } catch {
       // hello already reported; the worker may still answer render/verify.
     }
+    if (finishing) return;
     try {
-      const rendered = await withTimeout(request("render", { packet: args.packet }), 30000, "render");
+      const rendered = await request("render", { packet: args.packet }, { timeoutMs: 30000 });
+      if (finishing) return;
       if (!rendered.ok) {
         console.error(`[exec-worker] render failed: ${summaryText(rendered.result, 300)}`);
       } else {
@@ -461,12 +668,10 @@ async function main() {
     } catch (error) {
       console.error(`[exec-worker] render: ${error.message}`);
     }
+    if (finishing) return;
     try {
-      const verified = await withTimeout(
-        request("verify", { packet: args.packet, rgen }),
-        30000,
-        "verify",
-      );
+      const verified = await request("verify", { packet: args.packet, rgen }, { timeoutMs: 30000 });
+      if (finishing) return;
       if (!verified.ok) {
         console.error(`[exec-worker] verify failed: ${summaryText(verified.result, 300)}`);
         return;
@@ -479,6 +684,7 @@ async function main() {
 
   // ── room input → worker stdin ────────────────────────────────────────────
   function handleChatText(text) {
+    if (finishing || childExited) return;
     // A peer (or a bridge) may echo a line this relay just emitted; do not
     // ask the worker to answer its own output.
     if (isRecent(text)) return;
@@ -491,7 +697,7 @@ async function main() {
     // Informational announce/claim/result lines are not requests. Forwarding
     // only requests keeps two relays in one room from echoing each other.
     if (envelope.requires_response !== true) return;
-    const hasMeta = Object.prototype.hasOwnProperty.call(envelope, "meta");
+    const hasMeta = hasOwn(envelope, "meta");
     if (!hasMeta) {
       untaggedRequests++;
       if (untaggedRequests === 10 && !hintedUntagged) {
@@ -499,101 +705,148 @@ async function main() {
         console.error("[exec-worker] hint: 10 relay requests carried no meta taxonomy; it is optional but recommended so Q-OS can organise tasks, claims and sign-offs (see scripts/qos-cli/README.md).");
       }
     }
-    const id = typeof envelope.msg === "string" && envelope.msg ? envelope.msg : `relay-${++roomMessageSeq}`;
-    const cutoff = Date.now() - 5 * 60 * 1000;
-    for (const [key, entry] of pending) {
-      if (entry.origin === "room" && entry.at < cutoff) pending.delete(key);
-    }
-    if (pending.has(id)) {
-      console.error(`[exec-worker] duplicate in-flight message id ${JSON.stringify(id)}; ignored.`);
+    const id = envelope.msg;
+    sweepTombstones();
+    if (roomPending.has(id)) {
+      const other = roomPending.get(id);
+      console.error(`[exec-worker] duplicate in-flight message id ${JSON.stringify(id)} (packet ${JSON.stringify(envelope.packet)}; already in flight for packet ${JSON.stringify(other.packet)}); ignored.`);
       return;
     }
-    if (pending.size >= 512) {
+    if (roomTombstones.has(id)) {
+      console.error(`[exec-worker] message id ${JSON.stringify(id)} was completed recently; ignored (duplicate/late-response guard).`);
+      return;
+    }
+    if (roomPending.size >= ROOM_PENDING_MAX) {
       console.error("[exec-worker] too many in-flight requests; ignored.");
       return;
     }
-    pending.set(id, {
-      origin: "room",
+    roomPending.set(id, {
       kind: envelope.kind,
       packet: envelope.packet,
       packet_hash: envelope.packet_hash,
-      msg: envelope.msg || id,
+      msg: envelope.msg,
       refs: Array.isArray(envelope.refs) ? envelope.refs : [],
       meta: hasMeta ? envelope.meta : null,
-      at: Date.now(),
     });
-    // Forward the JSON after the marker verbatim, as the issue specifies.
-    send(envelope);
+    // Semantic JSON forwarding: this is the decoded, validated object.
+    if (!send(envelope)) {
+      roomPending.delete(id);
+      console.error(`[exec-worker] the request ${JSON.stringify(id)} was not forwarded (worker input queue full or worker gone).`);
+    }
+  }
+
+  function postErrorReply(entry, text) {
+    postEnvelope(relayEnvelope({
+      packet: entry.packet,
+      packet_hash: entry.packet_hash,
+      msg: `${entry.msg}-reply`,
+      kind: "error",
+      refs: entry.refs,
+      requires_response: false,
+      text,
+    }));
   }
 
   function handleRoomResponse(response, entry) {
-    const replyMsg = entry.msg ? `${entry.msg}-reply` : "reply";
+    if (finishing) return;
+    const replyMsg = `${entry.msg}-reply`;
     if (!response.ok) {
-      postEnvelope(relayEnvelope({
-        packet: entry.packet || knownPacketId || "packet",
-        packet_hash: entry.packet_hash || knownPacketHash || "",
-        msg: replyMsg,
-        kind: "error",
-        refs: Array.isArray(entry.refs) ? entry.refs : [],
-        requires_response: false,
-        text: summaryText(response.result ?? response.error ?? "worker error", maxBytes),
-      }));
+      postErrorReply(entry, summaryText(response.result ?? response.error ?? "worker error", maxBytes));
       return;
     }
     const result = response.result;
-    if (result && typeof result === "object" && result.schema === RELAY_SCHEMA) {
-      postEnvelope(result);
+    if (result && typeof result === "object" && !Array.isArray(result) && result.schema === RELAY_SCHEMA) {
+      // A complete worker-authored envelope. It is validated, and as a REPLY to
+      // a forwarded request it is always terminal, so it cannot start an echo
+      // loop between two relays.
+      const checked = validateRelayEnvelope(result);
+      if (!checked.ok) {
+        console.error(`[exec-worker] worker returned an invalid relay envelope: ${checked.reason}`);
+        postErrorReply(entry, "worker returned an invalid relay envelope");
+        return;
+      }
+      if (result.requires_response === true) {
+        console.error(`[exec-worker] worker response ${JSON.stringify(entry.msg)} asked for a response; posting it terminal.`);
+      }
+      if (result.packet !== entry.packet) {
+        console.error(`[exec-worker] worker-authored envelope names packet ${JSON.stringify(result.packet)} (request was ${JSON.stringify(entry.packet)}); posting it as authored.`);
+      }
+      postEnvelope({ ...result, requires_response: false });
       return;
     }
-    const derived = entry.meta && deriveResultKind(entry.kind) === "verify-result"
+
+    // Bind the reply's identity to the request. A worker that reports a
+    // different packet/hash must not relabel the verification evidence.
+    const workerPacket = typeof result?.packet === "string" ? result.packet : "";
+    const workerHash = typeof result?.packet_hash === "string" ? result.packet_hash : "";
+    const packetMismatch = workerPacket !== "" && workerPacket !== entry.packet;
+    const hashMismatch = workerHash !== "" && entry.packet_hash !== "" &&
+      workerHash.toLowerCase() !== entry.packet_hash.toLowerCase();
+    if (packetMismatch || hashMismatch) {
+      console.error(`[exec-worker] worker answered ${JSON.stringify(entry.msg)} with evidence for a different packet; reply withheld.`);
+      postErrorReply(entry, "worker returned evidence for a different packet; reply withheld");
+      return;
+    }
+    const packetHashForReply = entry.packet_hash || (isHash(workerHash) ? workerHash : "");
+
+    let meta = entry.meta && deriveResultKind(entry.kind) === "verify-result"
       ? resultMetaFor(entry.meta, result, entry.msg)
       : null;
+    if (result && typeof result === "object" && hasOwn(result, "meta")) {
+      const metaCheck = validateRelayMeta(result.meta);
+      if (metaCheck.ok) meta = result.meta;
+      else console.error(`[exec-worker] worker meta rejected (${metaCheck.reason}); using ${meta ? "the derived" : "no"} taxonomy.`);
+    }
+    const refs = Array.isArray(result?.refs) && result.refs.length <= LIMITS.MAX_REFS &&
+      result.refs.every(isValidRelayRef) ? result.refs : entry.refs;
+
     postEnvelope(relayEnvelope({
-      packet: result?.packet ?? entry.packet ?? knownPacketId ?? "packet",
-      packet_hash: result?.packet_hash ?? entry.packet_hash ?? knownPacketHash ?? "",
+      packet: entry.packet,
+      packet_hash: packetHashForReply,
       msg: replyMsg,
       kind: deriveResultKind(entry.kind),
-      refs: Array.isArray(result?.refs) ? result.refs : (Array.isArray(entry.refs) ? entry.refs : []),
+      refs,
       requires_response: false,
       text: summaryText(result, maxBytes),
-      meta: result?.meta ?? derived,
+      meta,
     }));
   }
 
   // ── shutdown ─────────────────────────────────────────────────────────────
   async function shutdownWorker() {
-    if (childExited) return;
+    if (!child || childExited) return;
+    clearStall();
+    queuedBytes = 0;
+    queuedLines = 0;
+    // Best-effort shutdown line, bypassing the queue (a stalled queue must not
+    // delay the deadline). EOF is the real signal; the exit race is next.
     try {
-      // Register the id so the worker's reply is not reported as unsolicited;
-      // the exit below is what the relay actually waits on.
-      request("shutdown", {});
-      await writeChain;
+      const line = `${JSON.stringify(workerRequest(`${CONTROL_ID_PREFIX}${++controlSeq}`, "shutdown", {}))}\n`;
+      if (child.stdin.writable) child.stdin.write(line);
     } catch {
-      // Fall through to the wait/kill below.
+      // Fall through to the deadline.
+    }
+    try {
+      child.stdin.end();
+    } catch {
+      // Already gone.
     }
     await Promise.race([
       new Promise((resolve) => child.once("exit", resolve)),
-      new Promise((resolve) => {
-        const timer = setTimeout(resolve, 2000);
-        timer.unref?.();
-      }),
+      delay(SHUTDOWN_GRACE_MS),
     ]);
+    if (childExited) return;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // Already gone.
+    }
+    await delay(SHUTDOWN_TERM_MS);
     if (!childExited) {
       try {
-        child.kill("SIGTERM");
+        child.kill("SIGKILL");
       } catch {
         // Already gone.
-      }
-      await new Promise((resolve) => {
-        const timer = setTimeout(resolve, 500);
-        timer.unref?.();
-      });
-      if (!childExited) {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Already gone.
-        }
       }
     }
   }
@@ -602,6 +855,11 @@ async function main() {
     if (finishing) return;
     finishing = true;
     if (waitTimer) clearTimeout(waitTimer);
+    clearStall();
+    roomPending.clear();
+    controlPending.clear();
+    queuedBytes = 0;
+    queuedLines = 0;
     try {
       await shutdownWorker();
     } catch {
@@ -623,15 +881,17 @@ async function main() {
     console.log(`[exec-worker] dry run: ${args.packet ? `packet ${args.packet}; ` : ""}stdin → worker → stdout`);
     const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
     reader.on("line", (line) => {
-      if (!line.trim()) return;
+      if (!line.trim() || finishing) return;
       handleChatText(textFromDryLine(line));
     });
-    const startupDone = helloPromise
+    helloPromise
       .catch(() => {})
-      .then(() => (args.packet ? announcePacket() : undefined));
-    reader.on("close", () => {
-      startupDone.finally(() => finish(0));
-    });
+      .then(() => {
+        if (!finishing && args.packet) announcePacket();
+      });
+    // EOF means the operator is done. Do not wait for a non-reading worker's
+    // hello timeout; shutdown has its own deadline.
+    reader.on("close", () => finish(0));
     return;
   }
 
@@ -647,6 +907,7 @@ async function main() {
     onSignalingClose: () => console.log("[exec-worker] signaling closed"),
     onSignalingError: (message) => console.error(`[exec-worker] signaling: ${message}`),
     onPeerReady: (id) => {
+      if (finishing) return;
       if (!peerReady) {
         peerReady = true;
         if (waitTimer) clearTimeout(waitTimer);
@@ -657,7 +918,7 @@ async function main() {
       announcePacket();
     },
     onMessage: (from, data) => {
-      if (from === peer.peerId) return;
+      if (finishing || from === peer.peerId) return;
       if (data && data.kind === "chat" && typeof data.text === "string") {
         handleChatText(data.text);
       }
@@ -666,7 +927,7 @@ async function main() {
   });
 
   waitTimer = setTimeout(() => {
-    if (peerReady) return;
+    if (peerReady || finishing) return;
     console.error(`[exec-worker] no peer reached within ${args.waitMs}ms — the relay is idle (rooms are p2p; someone must be present).`);
     finish(2);
   }, args.waitMs);

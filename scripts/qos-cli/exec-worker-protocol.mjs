@@ -15,8 +15,9 @@
 //   qos.worker/1 — the external command's stdio contract: one JSON object per
 //                  line on stdout, `{schema, id, ok, result}`, diagnostics on
 //                  stderr. The relay also writes control requests in this
-//                  schema on stdin; application input is forwarded verbatim as
-//                  a qos-relay/1 line (the worker dispatches on `schema`).
+//                  schema on stdin; application input is forwarded as a JSON
+//                  line carrying the decoded, validated envelope (semantic
+//                  JSON forwarding — never the raw source bytes).
 //
 // The hash convention is azoth's: canonical JSON (sorted keys, compact
 // separators, UTF-8) and BLAKE2b-256. q-os event hashes are SHA-256; the relay
@@ -25,6 +26,8 @@
 export const RELAY_SCHEMA = "qos-relay/1";
 export const RELAY_MARKER = "qos-relay/1 ";
 export const WORKER_SCHEMA = "qos.worker/1";
+/** Relay-generated control ids use this prefix; room message ids may not. */
+export const CONTROL_ID_PREFIX = "ctl:";
 
 /**
  * The optional classification an external tool may attach as `meta`. It lets
@@ -45,11 +48,22 @@ export const TAXONOMY_CATEGORIES = Object.freeze([
 ]);
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/** A packet id may be a path-like slug (azoth's packet directory/id). */
+const PACKET_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const KIND_PATTERN = /^[A-Za-z][A-Za-z0-9._:-]{0,63}$/;
+const HASH_PATTERN = /^(?:[0-9a-fA-F]{64})?$/;
 const ATTR_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_META_BYTES = 2048;
 
 const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+
+/** Inbound message ids leave room for the relay's `-reply` suffix. */
+const MAX_INBOUND_MSG = 120;
+/** Inbound kinds leave room for `-result`. */
+const MAX_INBOUND_KIND = 56;
+const MAX_REFS = 64;
 
 /** The deepest container nesting in a parsed JSON value (bounded walk). */
 function jsonDepth(value, depth = 0) {
@@ -67,6 +81,7 @@ function jsonDepth(value, depth = 0) {
   return depth;
 }
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const LINE_BREAKS = /[\r\n\u0000]/;
 const MAX_TEXT = 256;
 const MAX_ATTRS = 16;
 const MAX_JSON_DEPTH = 8;
@@ -89,6 +104,79 @@ export function capTokenPresent(text) {
   return /cap:/i.test(String(text));
 }
 
+/** Number of times the carrier marker appears in a string. */
+export function markerCount(text) {
+  const s = String(text);
+  let count = 0;
+  let at = 0;
+  while ((at = s.indexOf(RELAY_MARKER, at)) >= 0) {
+    count++;
+    at += RELAY_MARKER.length;
+  }
+  return count;
+}
+
+/**
+ * Does a decoded JSON value (keys or string values, at any depth) contain a
+ * capability token? This is the check that closes `cap:`-style escapes:
+ * the raw chat text does not spell `cap:`, but the decoded object does.
+ */
+export function containsCapToken(value) {
+  const stack = [{ value, depth: 0 }];
+  while (stack.length) {
+    const { value: item, depth } = stack.pop();
+    if (depth > MAX_JSON_DEPTH) continue;
+    if (typeof item === "string") {
+      if (capTokenPresent(item)) return true;
+      continue;
+    }
+    if (Array.isArray(item)) {
+      for (const child of item) stack.push({ value: child, depth: depth + 1 });
+      continue;
+    }
+    if (item && typeof item === "object") {
+      for (const key of Object.keys(item)) {
+        if (capTokenPresent(key)) return true;
+        stack.push({ value: item[key], depth: depth + 1 });
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The first unsafe thing in a decoded JSON value: a capability token or a
+ * prototype-poisoning key at any depth. Unknown extension keys are preserved,
+ * so this walk (not just the top-level check) is what keeps forwarding them
+ * safe.
+ */
+function scanForUnsafe(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return "JSON nesting is too deep";
+  if (typeof value === "string") {
+    return capTokenPresent(value) ? "the payload contains a capability token" : null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const reason = scanForUnsafe(item, depth + 1);
+      if (reason) return reason;
+    }
+    return null;
+  }
+  if (value && typeof value === "object") {
+    for (const key of Object.keys(value)) {
+      if (DANGEROUS_KEYS.has(key)) return `the payload contains the forbidden key ${JSON.stringify(key)}`;
+      if (capTokenPresent(key)) return "a payload key contains a capability token";
+      const reason = scanForUnsafe(value[key], depth + 1);
+      if (reason) return reason;
+    }
+  }
+  return null;
+}
+
+/**
+ * Truncate a string to at most maxBytes of UTF-8, without splitting a
+ * surrogate pair. Appends `…` when truncation happens.
+ */
 function truncateBytes(text, maxBytes) {
   const s = String(text);
   if (utf8Length(s) <= maxBytes) return s;
@@ -101,7 +189,19 @@ function truncateBytes(text, maxBytes) {
     if (utf8Length(s.slice(0, mid)) + 3 <= maxBytes) lo = mid;
     else hi = mid - 1;
   }
+  if (lo > 0 && lo < s.length && isHighSurrogate(s.charCodeAt(lo - 1))) lo--;
   return `${s.slice(0, lo)}…`;
+}
+
+function isHighSurrogate(code) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+/** A prefix of at most n UTF-16 code units, never split through a surrogate. */
+function prefixUnits(text, n) {
+  let end = Math.max(0, Math.min(n, text.length));
+  if (end > 0 && end < text.length && isHighSurrogate(text.charCodeAt(end - 1))) end--;
+  return text.slice(0, end);
 }
 
 function sortValue(value, depth = 0) {
@@ -124,14 +224,21 @@ function sortValue(value, depth = 0) {
   return value;
 }
 
+/** Sorted keys, compact separators, UTF-8 — azoth's canonical.dumps. */
+export function canonicalJson(value) {
+  return JSON.stringify(sortValue(value));
+}
+
 /**
- * Validate an optional `meta` taxonomy object. Absent is always fine (a tool
- * that does not opt in still works); a present one must be well-formed.
+ * Validate an optional `meta` taxonomy object. Absent (`undefined`) is always
+ * fine — a tool that does not opt in still works. A present value must be
+ * well-formed: a present `null` is malformed, not "absent".
  *
  * @returns {{ok: true, meta: object|null} | {ok: false, reason: string}}
  */
 export function validateRelayMeta(meta) {
-  if (meta === undefined || meta === null) return { ok: true, meta: null };
+  if (meta === undefined) return { ok: true, meta: null };
+  if (meta === null) return { ok: false, reason: "meta is null (omit it entirely, or send an object)" };
   if (typeof meta !== "object" || Array.isArray(meta)) {
     return { ok: false, reason: "meta is not an object" };
   }
@@ -188,60 +295,120 @@ export function validateRelayMeta(meta) {
       }
     }
   }
+  let canonical;
   try {
-    const bytes = utf8Length(canonicalJson(meta));
-    if (bytes > MAX_META_BYTES) {
-      return { ok: false, reason: `meta is ${bytes} bytes (limit ${MAX_META_BYTES})` };
-    }
+    canonical = canonicalJson(meta);
   } catch (error) {
     return { ok: false, reason: `meta is not canonical JSON: ${error.message}` };
+  }
+  const bytes = utf8Length(canonical);
+  if (bytes > MAX_META_BYTES) {
+    return { ok: false, reason: `meta is ${bytes} bytes (limit ${MAX_META_BYTES})` };
+  }
+  if (canonical.includes(RELAY_MARKER)) {
+    return { ok: false, reason: "meta may not contain the carrier marker" };
   }
   return { ok: true, meta };
 }
 
-/** Sorted keys, compact separators, UTF-8 — azoth's canonical.dumps. */
-export function canonicalJson(value) {
-  return JSON.stringify(sortValue(value));
+const fail = (code, reason) => ({ ok: false, code, reason });
+
+/**
+ * Validate a qos-relay/1 envelope's decoded shape. Used inbound by
+ * `parseRelayText` (with `inbound: true`, whose tighter length limits leave
+ * room for the relay's derived reply ids) and outbound by `chatLine`.
+ *
+ * Unknown top-level keys are allowed and preserved (forward compatibility);
+ * they are still scanned for capability tokens and prototype keys, and the
+ * final rendered line must contain exactly one carrier marker.
+ *
+ * @returns {{ok: true, envelope: object} | {ok: false, code: string, reason: string}}
+ */
+export function validateRelayEnvelope(envelope, { inbound = false } = {}) {
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
+    return fail("schema", "relay payload is not an object");
+  }
+  if (hasOwn(envelope, "__proto__")) return fail("schema", "relay payload has a __proto__ key");
+  if (!hasOwn(envelope, "schema") || envelope.schema !== RELAY_SCHEMA) {
+    return fail("schema", `unknown relay schema ${JSON.stringify(envelope.schema)}`);
+  }
+  if (jsonDepth(envelope) > MAX_JSON_DEPTH) return fail("schema", "relay payload is nested too deeply");
+
+  if (!hasOwn(envelope, "packet") || typeof envelope.packet !== "string" ||
+    !PACKET_PATTERN.test(envelope.packet)) {
+    return fail("schema", "packet must be a non-empty id (alphanumeric, then [A-Za-z0-9._:/-])");
+  }
+  if (!hasOwn(envelope, "packet_hash") || typeof envelope.packet_hash !== "string" ||
+    !HASH_PATTERN.test(envelope.packet_hash)) {
+    return fail("schema", "packet_hash must be empty or 64 hex digits");
+  }
+  if (!hasOwn(envelope, "msg") || typeof envelope.msg !== "string" || !ID_PATTERN.test(envelope.msg) ||
+    envelope.msg.startsWith(CONTROL_ID_PREFIX) || (inbound && envelope.msg.length > MAX_INBOUND_MSG)) {
+    return fail("schema", "msg must be a non-empty message id that does not use the reserved ctl: prefix");
+  }
+  if (!hasOwn(envelope, "kind") || typeof envelope.kind !== "string" || !KIND_PATTERN.test(envelope.kind) ||
+    (inbound && envelope.kind.length > MAX_INBOUND_KIND)) {
+    return fail("schema", "kind must be a short non-empty word ([A-Za-z][A-Za-z0-9._:-]*)");
+  }
+  if (!hasOwn(envelope, "refs") || !Array.isArray(envelope.refs) || envelope.refs.length > MAX_REFS ||
+    !envelope.refs.every((ref) => typeof ref === "string" && ID_PATTERN.test(ref))) {
+    return fail("schema", `refs must be an array of at most ${MAX_REFS} ids`);
+  }
+  if (!hasOwn(envelope, "requires_response") || typeof envelope.requires_response !== "boolean") {
+    return fail("schema", "requires_response must be a boolean");
+  }
+  if (!hasOwn(envelope, "text") || typeof envelope.text !== "string") {
+    return fail("schema", "text must be a string");
+  }
+  if (LINE_BREAKS.test(envelope.text)) {
+    return fail("schema", "text must be a single line (no CR, LF or NUL)");
+  }
+  if (envelope.text.includes(RELAY_MARKER)) {
+    return fail("marker", `text may not contain the carrier marker ${JSON.stringify(RELAY_MARKER)}`);
+  }
+  if (hasOwn(envelope, "meta")) {
+    const checked = validateRelayMeta(envelope.meta);
+    if (!checked.ok) return fail("meta", `meta: ${checked.reason}`);
+  }
+  const unsafe = scanForUnsafe(envelope);
+  if (unsafe) return fail("cap", unsafe);
+  return { ok: true, envelope };
+}
+
+/** Is this string usable as a `refs` entry? (exported for reply sanitising) */
+export function isValidRelayRef(value) {
+  return typeof value === "string" && ID_PATTERN.test(value);
 }
 
 /**
- * Parse a chat line that carries `qos-relay/1`. Fails closed: no marker, bad
- * JSON, an unknown schema, an over-size line or a `cap:` token is a drop.
+ * Parse a chat line that carries `qos-relay/1`. Fails closed: no marker, more
+ * than one marker (ambiguous framing), bad JSON, an unknown or malformed
+ * envelope, an over-size line or a capability token is a drop.
  *
- * @returns {{ok: true, envelope: object} | {ok: false, reason: string}}
+ * @returns {{ok: true, envelope: object} | {ok: false, code: string, reason: string}}
  */
 export function parseRelayText(text, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
-  if (typeof text !== "string") return { ok: false, reason: "chat text is not a string" };
+  if (typeof text !== "string") return fail("schema", "chat text is not a string");
   const bytes = utf8Length(text);
   if (bytes > maxBytes) {
-    return { ok: false, reason: `chat line is ${bytes} bytes (limit ${maxBytes})` };
+    return fail("too-large", `chat line is ${bytes} bytes (limit ${maxBytes})`);
   }
   if (capTokenPresent(text)) {
-    return { ok: false, reason: "chat line contains a capability token" };
+    return fail("cap", "chat line contains a capability token");
+  }
+  const markers = markerCount(text);
+  if (markers === 0) return fail("marker", "no qos-relay/1 marker");
+  if (markers > 1) {
+    return fail("marker", `chat line contains ${markers} relay markers; the framing is ambiguous`);
   }
   const at = text.indexOf(RELAY_MARKER);
-  if (at < 0) return { ok: false, reason: "no qos-relay/1 marker" };
   let envelope;
   try {
     envelope = JSON.parse(text.slice(at + RELAY_MARKER.length));
   } catch {
-    return { ok: false, reason: "relay payload is not JSON" };
+    return fail("schema", "relay payload is not JSON");
   }
-  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
-    return { ok: false, reason: "relay payload is not an object" };
-  }
-  if (hasOwn(envelope, "__proto__")) {
-    return { ok: false, reason: "relay payload has a __proto__ key" };
-  }
-  if (!hasOwn(envelope, "schema") || envelope.schema !== RELAY_SCHEMA) {
-    return { ok: false, reason: `unknown relay schema ${JSON.stringify(envelope.schema)}` };
-  }
-  if (jsonDepth(envelope) > MAX_JSON_DEPTH) {
-    return { ok: false, reason: "relay payload is nested too deeply" };
-  }
-  const checked = validateRelayMeta(hasOwn(envelope, "meta") ? envelope.meta : null);
-  if (!checked.ok) return { ok: false, reason: `meta: ${checked.reason}` };
-  return { ok: true, envelope };
+  return validateRelayEnvelope(envelope, { inbound: true });
 }
 
 /** Build a qos-relay/1 envelope with the fields the wire names. */
@@ -273,36 +440,99 @@ export function relayEnvelope({
  * The one chat line the room receives for an envelope. Mirrors azoth's
  * message_text: a human sentence, then the marker, then canonical JSON.
  *
- * @returns {{ok: true, text: string} | {ok: false, reason: string}}
+ * @returns {{ok: true, text: string} | {ok: false, code: string, reason: string}}
  */
 export function chatLine(envelope, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
-  if (capTokenPresent(envelope?.text ?? "")) {
-    return { ok: false, reason: "outbound text contains a capability token" };
-  }
-  const meta = envelope && typeof envelope === "object" && hasOwn(envelope, "meta") ? envelope.meta : null;
-  const checked = validateRelayMeta(meta);
-  if (!checked.ok) return { ok: false, reason: `meta: ${checked.reason}` };
+  const checked = validateRelayEnvelope(envelope);
+  if (!checked.ok) return checked;
   let json;
   try {
     json = canonicalJson(envelope);
   } catch (error) {
-    return { ok: false, reason: `not canonical JSON: ${error.message}` };
+    return fail("schema", `not canonical JSON: ${error.message}`);
   }
   if (capTokenPresent(json)) {
-    return { ok: false, reason: "outbound envelope contains a capability token" };
+    return fail("cap", "outbound envelope contains a capability token");
   }
-  const head = `[${envelope?.packet ?? "?"} ${envelope?.msg ?? "?"} ${envelope?.kind ?? "?"}] ${envelope?.text ?? ""} `;
+  const head = `[${envelope.packet} ${envelope.msg} ${envelope.kind}] ${envelope.text} `;
   const line = `${head}${RELAY_MARKER}${json}`;
+  const markers = markerCount(line);
+  if (markers !== 1) {
+    return fail("marker", `rendered line contains ${markers} relay markers (must be exactly one)`);
+  }
   const bytes = utf8Length(line);
   if (bytes > maxBytes) {
-    return { ok: false, reason: `chat line is ${bytes} bytes (limit ${maxBytes})` };
+    return fail("too-large", `chat line is ${bytes} bytes (limit ${maxBytes})`);
   }
   return { ok: true, text: line };
+}
+
+/**
+ * Fit an envelope into the chat limit by shrinking its text. The text appears
+ * twice (the human head and the JSON body), so budgeting the text alone is not
+ * enough; this measures the fully rendered UTF-8 line. Non-size failures are
+ * returned unchanged. If even the fixed parts (packet, refs, meta) do not fit,
+ * the result is an explicit `too-large` failure.
+ *
+ * @returns {{ok: true, text: string, envelope: object} | {ok: false, code: string, reason: string}}
+ */
+export function fitTextToLine(envelope, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
+  const first = chatLine(envelope, { maxBytes });
+  if (first.ok) return { ...first, envelope };
+  if (first.code !== "too-large") return first;
+
+  const text = typeof envelope?.text === "string" ? envelope.text : String(envelope?.text ?? "");
+  const empty = chatLine({ ...envelope, text: "" }, { maxBytes });
+  if (!empty.ok) {
+    return fail("too-large", `the fixed envelope exceeds ${maxBytes} bytes even with no summary text`);
+  }
+
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = chatLine({ ...envelope, text: prefixUnits(text, mid) }, { maxBytes });
+    if (candidate.ok) lo = mid;
+    else if (candidate.code === "too-large") hi = mid - 1;
+    else return candidate;
+  }
+  let fitted = prefixUnits(text, lo);
+  if (lo < text.length) {
+    const ellipsis = `${fitted}…`;
+    const withEllipsis = chatLine({ ...envelope, text: ellipsis }, { maxBytes });
+    if (withEllipsis.ok) fitted = ellipsis;
+  }
+  const result = chatLine({ ...envelope, text: fitted }, { maxBytes });
+  if (!result.ok) return result;
+  return { ok: true, text: result.text, envelope: { ...envelope, text: fitted } };
 }
 
 /** A qos.worker/1 control request. */
 export function workerRequest(id, op, args = {}) {
   return { schema: WORKER_SCHEMA, id: String(id), op: String(op), args };
+}
+
+/**
+ * Validate a worker response before it is allowed to resolve anything. The
+ * contract echoes a string `id` and reports a boolean `ok`; numeric ids or
+ * stringly booleans are a protocol error, not a coercion opportunity.
+ *
+ * @returns {{ok: true, response: object} | {ok: false, reason: string}}
+ */
+export function validateWorkerResponse(response) {
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    return { ok: false, reason: "response is not an object" };
+  }
+  if (response.schema !== WORKER_SCHEMA) {
+    return { ok: false, reason: `response schema is not ${JSON.stringify(WORKER_SCHEMA)}` };
+  }
+  if (typeof response.id !== "string" || response.id === "" || response.id.length > 128) {
+    return { ok: false, reason: "response id must be a non-empty string of at most 128 chars" };
+  }
+  if (typeof response.ok !== "boolean") {
+    return { ok: false, reason: "response ok must be a boolean" };
+  }
+  return { ok: true, response };
 }
 
 /**
@@ -513,9 +743,93 @@ export function textFromDryLine(line) {
   return line;
 }
 
+// ── worker environment ──────────────────────────────────────────────────────
+//
+// The child gets a fresh environment, never the relay's. This prevents the
+// accidental inheritance of QOS_ROOM (a capability). It is NOT a sandbox: a
+// worker runs as the same user and can still read the parent's files and
+// /proc, and use the network. Treat the worker as trusted local code.
+
+export const WORKER_ENV_ALLOWLIST = Object.freeze([
+  "PATH",
+  "HOME",
+  "TMP",
+  "TEMP",
+  "TMPDIR",
+  "LANG",
+  "LANGUAGE",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  // Windows process basics, so a worker still starts there.
+  "SystemRoot",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "ComSpec",
+  "PATHEXT",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "NUMBER_OF_PROCESSORS",
+  "PROCESSOR_ARCHITECTURE",
+]);
+
+function envValue(environment, key) {
+  if (!environment || typeof environment !== "object" || !hasOwn(environment, key)) return undefined;
+  const value = environment[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * Build the worker's environment from an explicit allowlist plus deliberate
+ * `--pass-env` opt-ins. `QOS_*` variables are capability/identity-bearing and
+ * are never passed — not even by name — and an opt-in whose value contains
+ * `cap:` is refused rather than copied.
+ *
+ * @param {Record<string, string>} parentEnv
+ * @param {string[]} passKeys
+ * @returns {Record<string, string>}
+ */
+export function workerEnv(parentEnv = {}, passKeys = []) {
+  const out = Object.create(null);
+  for (const key of WORKER_ENV_ALLOWLIST) {
+    const value = envValue(parentEnv, key);
+    if (value !== undefined) out[key] = value;
+  }
+  // Locale categories beyond the common two (LC_* is a family, not a list).
+  for (const key of Object.keys(parentEnv ?? {})) {
+    if (!/^LC_[A-Z]+$/.test(key)) continue;
+    const value = envValue(parentEnv, key);
+    if (value !== undefined) out[key] = value;
+  }
+  for (const key of passKeys) {
+    if (typeof key !== "string" || !ENV_KEY_PATTERN.test(key)) {
+      throw new Error("--pass-env expects an environment variable name");
+    }
+    if (/^QOS_/i.test(key)) {
+      throw new Error(`--pass-env ${key} is not allowed: QOS_* variables can carry capabilities (QOS_ROOM)`);
+    }
+    const value = envValue(parentEnv, key);
+    if (value === undefined) continue;
+    if (capTokenPresent(value)) {
+      // Never echo the value: it is (or contains) a capability.
+      throw new Error(`--pass-env ${key} is not allowed: its value looks like a capability token`);
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
 export const LIMITS = Object.freeze({
   DEFAULT_MAX_BYTES,
   MIN_MAX_BYTES,
   WORKER_LINE_MAX,
   WORKER_RESPONSE_MAX,
+  MAX_INBOUND_MSG,
+  MAX_INBOUND_KIND,
+  MAX_REFS,
+  MAX_META_BYTES,
 });
