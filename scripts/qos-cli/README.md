@@ -190,11 +190,92 @@ Like the daemon, it only relays what is live — run it long-lived for a standin
 link (it auto-reconnects), and pair it with a memory daemon per room for
 durable cross-room state. See [`../../Room_Bridges.md`](../../Room_Bridges.md).
 
+## Relay chat to an external stdio worker (`exec-worker.mjs`)
+
+Some tools should be able to announce a verifiable artifact and collect a
+verification result without q-os learning a new event type. `exec-worker.mjs`
+(issue [#364](https://github.com/rhovision-org/quantum-os/issues/364)) is a
+generic carrier for that: it joins a room as an ordinary peer, sends only
+`{kind:"name"}` and `{kind:"chat"}`, and relays a small JSONL protocol between
+chat and an external command over stdin/stdout. It publishes no lemma or anchor,
+writes no chain state, and gives the command no capability. It does not depend
+on any particular tool — azoth, the motivating producer, is only the default
+suggestion.
+
+```bash
+# Publish a packet's messages and an independent verify-result, then relay any
+# qos-relay/1 request a peer posts. (The azoth worker is a follow-up in azoth.)
+node exec-worker.mjs \
+  --room "cap:room:…" \
+  --name "qos-pump" \
+  --packet artifacts/qos/qos-pump \
+  --rgen antoine=artifacts/rgen/antoine \
+  --command "python -m azoth.qos worker --stdio"
+
+# Offline: no room, no dependencies — feed chat lines on stdin, read rendered
+# lines on stdout:
+node exec-worker.mjs --dry-run --packet <dir> --command "<worker>"
+```
+
+Rooms are p2p, so the packet is published when a peer is present. If none is
+reached within `--wait` (default 15000 ms) the relay exits `2`.
+
+### The carrier (`qos-relay/1`)
+
+An application envelope inside ordinary chat, **not** a `qos.event/1` type:
+
+```
+[<packet> <msg> <kind>] <text> qos-relay/1 {"schema":"qos-relay/1","packet":…,
+  "packet_hash":…,"msg":…,"kind":…,"refs":[…],"requires_response":…,"text":…}
+```
+
+A chat line containing the marker `qos-relay/1 ` is parsed. When it asks for a
+response (`requires_response: true`), the envelope after the marker is written
+**verbatim** to the worker's stdin as one JSONL line. Informational `announce` /
+`claim` / `result` lines are not forwarded, so two relays in one room do not echo
+each other. An unknown or missing schema, bad JSON, an over-size line, or a
+`cap:` token is dropped (fail closed) and reported on stderr. `--max-bytes`
+defaults to 4096 — azoth's own chat-line contract — and clamps to 64 KiB. The
+room capability never enters the worker and is never logged.
+
+### The worker (`qos.worker/1`)
+
+One JSON object per line on stdout; diagnostics on stderr:
+
+```json
+{"schema":"qos.worker/1","id":"hello","op":"hello","args":{}}   // relay → worker (control)
+{"schema":"qos.worker/1","id":"hello","ok":true,"result":{…}}    // worker → relay
+```
+
+The relay drives `hello` at startup; with `--packet` it asks for `render`
+(posts the packet's messages) and `verify` (posts one `verify-result`) once a
+peer is present; and `shutdown` on exit. A response to a room message is
+rendered back as `qos-relay/1` using the request's packet/hash/msg/refs — a
+`verify-request` or `challenge` becomes a `verify-result`. A result may instead
+be a complete `qos-relay/1` envelope, which is validated and posted as-is.
+
+The default command is `python -m azoth.qos worker --stdio`. It is a suggestion:
+the relay never imports the tool. `--command` is split into argv **without a
+shell** — quotes group, a backslash escapes; there is no expansion, globbing,
+pipe or redirection.
+
+Options: `--room` (or `QOS_ROOM`), `--name`, `--packet <dir>`,
+`--rgen <id=path>` (repeatable), `--command <string>`, `--signal <url>`,
+`--max-bytes <n>`, `--wait <ms>`, `--dry-run`, `--help`.
+Exit codes: `0` clean shutdown, `1` config/spawn/protocol error, `2` no peer in
+time.
+
+Honest limits: chat is a stop-gap carrier until the shell/service surfaces
+exist (quantum-os#281/#284); the relay gives no history and no delivery
+guarantee, and it adds no task, assignment, result, claim or sign-off event to
+the core.
+
 ## Verify offline (no network, no deps)
 
 ```bash
 node selftest.mjs        # ZFA: 200 peer caps + closure facts + parseTwists
 node dyncap.selftest.mjs # dyncap: sign→verify chain, canonicalization, fork detection, state round-trip
+node exec-worker.selftest.mjs                # relay protocol + a dry-run hello→render→verify→shutdown against a fake worker
 node facilitator-faq.mjs --selftest          # /facil ask answers QOS/decision basics without AI
 node facilitator-advisor.selftest.mjs        # advisor failures surface (incl. a Claude session limit)
 node skills.selftest.mjs                     # activity skills parse, load by name/path, reach the advisor's prompt
@@ -217,6 +298,7 @@ which runs the real server over real sockets).
 ```bash
 npm install && node loopback.mjs            # two Node peers over a local relay: sealed chat over the control plane + a werift↔werift link for bulk
 node qos-cli.e2e.mjs                        # the one-shot CLI lands in the hashed room and exchanges sealed chat with a real QOSPeer
+node exec-worker.e2e.mjs                    # the relay posts an announce + verify-result and answers a challenge in a live room
 node media-reject.selftest.mjs              # a data-only agent rejects a call's audio/video, keeps the data channel
 node turn-relay.selftest.mjs                # the default-relay auto-fetch (GET /turn) merges, falls back, and never overrides an explicit config
 node werift-patched.selftest.mjs            # RTCCertificate.getFingerprints() is memoized (issue #125) and still returns the right value

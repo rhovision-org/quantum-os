@@ -100,6 +100,13 @@ jobs:
       - name: Agent fork grants selftest
         run: node scripts/qos-cli/fork-host.selftest.mjs
 
+      # The exec-worker relay's qos-relay/1 / qos.worker/1 contract. Its dry-run
+      # mode lazy-imports qospeer.mjs only when joining a room, so this needs
+      # neither ws/werift nor a network: it drives a fake worker through
+      # hello → render → verify → shutdown over real pipes.
+      - name: External worker relay selftest
+        run: node scripts/qos-cli/exec-worker.selftest.mjs
+
       # The faucet's HTTP face (faucet-http.mjs) against a stub send — the
       # per-address cooldown, the per-client hourly cap, X-Forwarded-For as
       # the client, the JSON/CORS shape a wallet codes against. Dependency-
