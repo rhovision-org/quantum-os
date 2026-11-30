@@ -26,6 +26,51 @@ export const RELAY_SCHEMA = "qos-relay/1";
 export const RELAY_MARKER = "qos-relay/1 ";
 export const WORKER_SCHEMA = "qos.worker/1";
 
+/**
+ * The optional classification an external tool may attach as `meta`. It lets
+ * Q-OS organise tasks, claims, sign-offs and the rest instead of receiving
+ * indistinguishable text. It is NOT a `qos.event/1` type, a new wire kind, or
+ * an authority: the room is unchanged, and a tool that omits it still works.
+ */
+export const TAXONOMY_SCHEMA = "qos-relay-taxonomy/1";
+export const TAXONOMY_CATEGORIES = Object.freeze([
+  "announce",
+  "task",          // azoth calls this a work-item
+  "claim",
+  "challenge",
+  "sign-off",
+  "verify-request",
+  "verify-result",
+  "decision",
+]);
+
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const ATTR_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_META_BYTES = 2048;
+
+const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+
+/** The deepest container nesting in a parsed JSON value (bounded walk). */
+function jsonDepth(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return depth;
+  if (Array.isArray(value)) {
+    let deepest = depth;
+    for (const item of value) deepest = Math.max(deepest, jsonDepth(item, depth + 1));
+    return deepest;
+  }
+  if (value && typeof value === "object") {
+    let deepest = depth;
+    for (const key of Object.keys(value)) deepest = Math.max(deepest, jsonDepth(value[key], depth + 1));
+    return deepest;
+  }
+  return depth;
+}
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const MAX_TEXT = 256;
+const MAX_ATTRS = 16;
+const MAX_JSON_DEPTH = 8;
+
 /** azoth's render.MAX_CHAT_BYTES — the packet's own chat-line contract. */
 export const DEFAULT_MAX_BYTES = 4096;
 /** The qos.worker/1 request-line cap. */
@@ -59,17 +104,99 @@ function truncateBytes(text, maxBytes) {
   return `${s.slice(0, lo)}…`;
 }
 
-function sortValue(value) {
-  if (Array.isArray(value)) return value.map(sortValue);
+function sortValue(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) {
+    throw new TypeError("JSON nesting is too deep to canonicalize");
+  }
+  if (Array.isArray(value)) return value.map((item) => sortValue(item, depth + 1));
   if (value && typeof value === "object") {
-    const out = {};
-    for (const key of Object.keys(value).sort()) out[key] = sortValue(value[key]);
+    // Null-prototype: a `__proto__` key stays data instead of becoming a
+    // prototype setter (and is not silently dropped by `{}`).
+    const out = Object.create(null);
+    for (const key of Object.keys(value).sort()) {
+      out[key] = sortValue(value[key], depth + 1);
+    }
     return out;
   }
   if (typeof value === "number" && !Number.isFinite(value)) {
     throw new TypeError("a non-finite number has no canonical JSON form");
   }
   return value;
+}
+
+/**
+ * Validate an optional `meta` taxonomy object. Absent is always fine (a tool
+ * that does not opt in still works); a present one must be well-formed.
+ *
+ * @returns {{ok: true, meta: object|null} | {ok: false, reason: string}}
+ */
+export function validateRelayMeta(meta) {
+  if (meta === undefined || meta === null) return { ok: true, meta: null };
+  if (typeof meta !== "object" || Array.isArray(meta)) {
+    return { ok: false, reason: "meta is not an object" };
+  }
+  for (const key of Object.keys(meta)) {
+    if (DANGEROUS_KEYS.has(key)) return { ok: false, reason: `meta.${key} is not allowed` };
+  }
+  if (!hasOwn(meta, "schema") || meta.schema !== TAXONOMY_SCHEMA) {
+    return { ok: false, reason: `meta.schema must be ${JSON.stringify(TAXONOMY_SCHEMA)}` };
+  }
+  if (!hasOwn(meta, "category") || !TAXONOMY_CATEGORIES.includes(meta.category)) {
+    return { ok: false, reason: "meta.category is not a known taxonomy category" };
+  }
+  if (!hasOwn(meta, "about") || typeof meta.about !== "string" || !ID_PATTERN.test(meta.about)) {
+    return { ok: false, reason: "meta.about must be the 1-128 char id of the object classified (e.g. C01)" };
+  }
+  if (hasOwn(meta, "in_reply_to") && (typeof meta.in_reply_to !== "string" || !ID_PATTERN.test(meta.in_reply_to))) {
+    return { ok: false, reason: "meta.in_reply_to must use the same id form as meta.about" };
+  }
+  for (const key of ["status", "title", "owner", "checker", "signer", "verdict"]) {
+    if (!hasOwn(meta, key)) continue;
+    const value = meta[key];
+    if (typeof value !== "string" || value.length > MAX_TEXT || CONTROL_CHARS.test(value)) {
+      return { ok: false, reason: `meta.${key} must be a string of at most ${MAX_TEXT} chars without control characters` };
+    }
+  }
+  if (hasOwn(meta, "attributes")) {
+    const attributes = meta.attributes;
+    if (!attributes || typeof attributes !== "object" || Array.isArray(attributes)) {
+      return { ok: false, reason: "meta.attributes must be an object" };
+    }
+    const keys = Object.keys(attributes);
+    if (keys.length > MAX_ATTRS) {
+      return { ok: false, reason: `meta.attributes has more than ${MAX_ATTRS} keys` };
+    }
+    for (const key of keys) {
+      if (!ATTR_KEY_PATTERN.test(key) || DANGEROUS_KEYS.has(key)) {
+        return { ok: false, reason: `meta.attributes.${key} is not a valid key` };
+      }
+      const value = attributes[key];
+      if (typeof value === "string") {
+        if (value.length > MAX_TEXT || CONTROL_CHARS.test(value)) {
+          return { ok: false, reason: `meta.attributes.${key} must be a string of at most ${MAX_TEXT} chars` };
+        }
+        continue;
+      }
+      if (typeof value === "number") {
+        if (!Number.isFinite(value)) {
+          return { ok: false, reason: `meta.attributes.${key} must be a finite number` };
+        }
+        continue;
+      }
+      if (typeof value !== "boolean") {
+        return { ok: false, reason: `meta.attributes.${key} must be a string, number or boolean` };
+      }
+    }
+  }
+  try {
+    const bytes = utf8Length(canonicalJson(meta));
+    if (bytes > MAX_META_BYTES) {
+      return { ok: false, reason: `meta is ${bytes} bytes (limit ${MAX_META_BYTES})` };
+    }
+  } catch (error) {
+    return { ok: false, reason: `meta is not canonical JSON: ${error.message}` };
+  }
+  return { ok: true, meta };
 }
 
 /** Sorted keys, compact separators, UTF-8 — azoth's canonical.dumps. */
@@ -103,9 +230,17 @@ export function parseRelayText(text, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
     return { ok: false, reason: "relay payload is not an object" };
   }
-  if (envelope.schema !== RELAY_SCHEMA) {
+  if (hasOwn(envelope, "__proto__")) {
+    return { ok: false, reason: "relay payload has a __proto__ key" };
+  }
+  if (!hasOwn(envelope, "schema") || envelope.schema !== RELAY_SCHEMA) {
     return { ok: false, reason: `unknown relay schema ${JSON.stringify(envelope.schema)}` };
   }
+  if (jsonDepth(envelope) > MAX_JSON_DEPTH) {
+    return { ok: false, reason: "relay payload is nested too deeply" };
+  }
+  const checked = validateRelayMeta(hasOwn(envelope, "meta") ? envelope.meta : null);
+  if (!checked.ok) return { ok: false, reason: `meta: ${checked.reason}` };
   return { ok: true, envelope };
 }
 
@@ -118,8 +253,9 @@ export function relayEnvelope({
   refs = [],
   requires_response = false,
   text = "",
+  meta = null,
 } = {}) {
-  return {
+  const envelope = {
     schema: RELAY_SCHEMA,
     packet: String(packet),
     packet_hash: String(packet_hash),
@@ -129,6 +265,8 @@ export function relayEnvelope({
     requires_response: requires_response === true,
     text: String(text),
   };
+  if (meta !== null && meta !== undefined) envelope.meta = meta;
+  return envelope;
 }
 
 /**
@@ -141,6 +279,9 @@ export function chatLine(envelope, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
   if (capTokenPresent(envelope?.text ?? "")) {
     return { ok: false, reason: "outbound text contains a capability token" };
   }
+  const meta = envelope && typeof envelope === "object" && hasOwn(envelope, "meta") ? envelope.meta : null;
+  const checked = validateRelayMeta(meta);
+  if (!checked.ok) return { ok: false, reason: `meta: ${checked.reason}` };
   let json;
   try {
     json = canonicalJson(envelope);
@@ -201,6 +342,67 @@ export function summaryText(result, maxBytes = DEFAULT_MAX_BYTES) {
     text = String(result);
   }
   return truncateBytes(text, maxBytes);
+}
+
+/**
+ * Count the taxonomy of a set of envelopes, so the relay can say what it
+ * organised. Untagged envelopes are counted, never dropped.
+ *
+ * @returns {{tagged: number, untagged: number, categories: {category: string, count: number}[]}}
+ */
+export function taxonomySummary(envelopes = []) {
+  const counts = new Map();
+  let tagged = 0;
+  let untagged = 0;
+  for (const envelope of envelopes) {
+    const category = envelope && typeof envelope === "object" ? envelope.meta?.category : undefined;
+    if (typeof category === "string") {
+      counts.set(category, (counts.get(category) || 0) + 1);
+      tagged++;
+    } else {
+      untagged++;
+    }
+  }
+  const categories = [...counts]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([category, count]) => ({ category, count }));
+  return { tagged, untagged, categories };
+}
+
+/** `announce=1 claim=3 task=2; unclassified=0` */
+export function formatTaxonomySummary(summary) {
+  const parts = summary.categories.map(({ category, count }) => `${category}=${count}`);
+  parts.push(`unclassified=${summary.untagged}`);
+  return parts.join(" ");
+}
+
+/**
+ * The taxonomy a relay-generated answer to a tagged request carries. Only
+ * verification requests have a matching category in the closed set; other
+ * request categories return null (the reply stays untagged).
+ */
+export function resultMetaFor(requestMeta, result, inReplyTo = "") {
+  if (!requestMeta || typeof requestMeta !== "object") return null;
+  const about = requestMeta.about;
+  if (typeof about !== "string" || !ID_PATTERN.test(about)) return null;
+  const verified = result?.verified ?? result?.ok;
+  const attributes = {};
+  for (const key of ["documents", "payloads", "rgen_bundles"]) {
+    const value = result?.[key];
+    if (typeof value === "number" && Number.isFinite(value)) attributes[key] = value;
+    else if (typeof value === "string") attributes[key] = value;
+  }
+  if (Array.isArray(result?.problems)) attributes.problems = result.problems.length;
+  const meta = {
+    schema: TAXONOMY_SCHEMA,
+    category: "verify-result",
+    about,
+    status: verified === true ? "verified" : "failed",
+    verdict: verified === true ? "PASS" : "FAIL",
+  };
+  if (typeof inReplyTo === "string" && ID_PATTERN.test(inReplyTo)) meta.in_reply_to = inReplyTo;
+  if (Object.keys(attributes).length) meta.attributes = attributes;
+  return meta;
 }
 
 /**

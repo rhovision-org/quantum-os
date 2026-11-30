@@ -41,7 +41,7 @@ rl.on("line", (line) => {
       result: { worker: "fake-worker/1", ops: ["hello", "render", "verify", "shutdown"], max_line_bytes: 65536, network: false } });
     else if (m.op === "render") out({ schema: "qos.worker/1", id: m.id, ok: true,
       result: { packet_hash: "${PACKET_HASH}", messages: [
-        { msg: "M01", kind: "announce", refs: ["R01"], requires_response: false, text: "Pump duty screen ready for review." }
+        { packet: "qos-pump", msg: "M01", kind: "announce", refs: ["R01"], requires_response: false, text: "Pump duty screen ready for review." }
       ] } });
     else if (m.op === "verify") out({ schema: "qos.worker/1", id: m.id, ok: true,
       result: { verified: true, documents: 8, payloads: 3, rgen_bundles: 1, levels: {}, problems: [] } });
@@ -100,8 +100,9 @@ try {
   ok(await waitFor(() => driver.channels.size > 0), "the driver reached the relay");
   ok(await waitFor(() => received.some((t) => t.includes("M01 announce") && t.includes('"schema":"qos-relay/1"'))),
     "the driver received the packet's announce", err.slice(-400));
-  ok(await waitFor(() => received.some((t) => t.includes('"msg":"verify"') && t.includes("verify-result") && t.includes("verified=true"))),
-    "the driver received one verify-result", err.slice(-400));
+  ok(await waitFor(() => received.some((t) => t.includes('"msg":"verify"') && t.includes("verify-result") &&
+    t.includes("verified=true") && t.includes('"about":"qos-pump"'))),
+  "the driver received one tagged verify-result", err.slice(-400));
 
   const challenge = relayEnvelope({
     packet: "qos-pump",
@@ -111,12 +112,14 @@ try {
     refs: ["C02"],
     requires_response: true,
     text: "Confirm the sensitivity keeps the card.",
+    meta: { schema: "qos-relay-taxonomy/1", category: "challenge", about: "C02" },
   });
   const challengeLine = chatLine(challenge);
-  ok(challengeLine.ok, "the driver built a challenge line");
+  ok(challengeLine.ok, "the driver built a tagged challenge line");
   driver.broadcast({ kind: "chat", text: challengeLine.text });
-  ok(await waitFor(() => received.some((t) => t.includes('"msg":"M03"') && t.includes("verify-result"))),
-    "the relay answered the challenge with a verify-result", err.slice(-400));
+  ok(await waitFor(() => received.some((t) => t.includes('"msg":"M03-reply"') && t.includes('"about":"C02"') &&
+    t.includes('"in_reply_to":"M03"') && t.includes('"category":"verify-result"'))),
+  "the relay answered the tagged challenge with a tagged verify-result", err.slice(-400));
 
   ok([...kinds].every((kind) => kind === "chat" || kind === "name"),
     "the relay sent only name and chat envelopes", [...kinds].join(","));

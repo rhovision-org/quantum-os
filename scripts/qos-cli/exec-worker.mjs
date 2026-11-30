@@ -21,6 +21,19 @@
 // VERBATIM to the worker's stdin as one JSONL line; informational announce /
 // claim / result lines are not forwarded, so two relays cannot echo each other.
 //
+// ── Optional taxonomy (`meta`) ────────────────────────────────────────────
+//
+// A tool SHOULD classify what it sends, so Q-OS can organise it instead of
+// receiving indistinguishable text:
+//
+//   "meta": { "schema": "qos-relay-taxonomy/1", "category": "claim",
+//             "about": "C01", "status": "supported" }
+//
+// Categories: announce, task, claim, challenge, sign-off, verify-request,
+// verify-result, decision. The taxonomy is optional and advisory — untagged
+// lines remain ordinary chat — but an opted-in `meta` is validated and a
+// malformed one is dropped (fail closed). It is NOT a `qos.event/1` type.
+//
 // ── Worker side: qos.worker/1 ─────────────────────────────────────────────
 //
 //   stdin   {"schema":"qos.worker/1","id":"hello","op":"hello","args":{}}
@@ -69,6 +82,9 @@ import {
   workerRequest,
   deriveResultKind,
   summaryText,
+  taxonomySummary,
+  formatTaxonomySummary,
+  resultMetaFor,
   splitCommand,
   extractRoomCap,
   parsePairs,
@@ -103,6 +119,11 @@ Options:
   --dry-run            Do not join a room; read chat lines from stdin, print the
                        worker's rendered lines to stdout. No dependencies needed.
   --help, -h           Show this help.
+
+Taxonomy (optional, strongly recommended): add
+  "meta":{"schema":"qos-relay-taxonomy/1","category":"task|claim|sign-off|…","about":"C01"}
+to a qos-relay/1 envelope so Q-OS can organise tasks, claims and sign-offs.
+Untagged lines remain plain chat; a malformed meta is dropped.
 
 The worker contract is qos.worker/1; the chat carrier is qos-relay/1. The relay
 sends only name and chat envelopes, publishes no lemma or anchor, writes no chain
@@ -201,6 +222,8 @@ async function main() {
   let finishing = false;
   let announced = false;
   let roomMessageSeq = 0;
+  let untaggedRequests = 0;
+  let hintedUntagged = false;
 
   function isRecent(line) {
     const now = Date.now();
@@ -241,7 +264,14 @@ async function main() {
   });
 
   function send(obj) {
-    const line = `${JSON.stringify(obj)}\n`;
+    let encoded;
+    try {
+      encoded = JSON.stringify(obj);
+    } catch (error) {
+      console.error(`[exec-worker] could not serialize a worker line: ${error.message}`);
+      return writeChain;
+    }
+    const line = `${encoded}\n`;
     if (utf8Length(line) > LIMITS.WORKER_LINE_MAX) {
       console.error(`[exec-worker] dropped a ${utf8Length(line)}-byte worker line (limit ${LIMITS.WORKER_LINE_MAX}).`);
       return writeChain;
@@ -341,9 +371,9 @@ async function main() {
     const line = chatLine(envelope, { maxBytes });
     if (!line.ok) {
       console.error(`[exec-worker] dropped an outbound line: ${line.reason}`);
-      return;
+      return false;
     }
-    if (isRecent(line.text)) return;
+    if (isRecent(line.text)) return false;
     remember(line.text);
     if (envelope.packet) knownPacketId = envelope.packet;
     if (envelope.packet_hash) knownPacketHash = envelope.packet_hash;
@@ -352,11 +382,16 @@ async function main() {
     } else if (peer) {
       peer.broadcast({ kind: "chat", text: line.text });
     }
+    return true;
   }
 
   function postRenderMessages(result) {
     const messages = Array.isArray(result?.messages) ? result.messages : [];
     if (result?.packet_hash) knownPacketHash = String(result.packet_hash);
+    const posted = [];
+    const accept = (envelope) => {
+      if (postEnvelope(envelope)) posted.push(envelope);
+    };
     let count = 0;
     for (const message of messages) {
       if (typeof message === "string") {
@@ -365,15 +400,15 @@ async function main() {
           console.error(`[exec-worker] render: skipped a message line (${parsed.reason}).`);
           continue;
         }
-        postEnvelope(parsed.envelope);
+        accept(parsed.envelope);
         count++;
         continue;
       }
       if (message && typeof message === "object") {
         if (message.schema === RELAY_SCHEMA) {
-          postEnvelope(message);
+          accept(message);
         } else {
-          postEnvelope(relayEnvelope({
+          accept(relayEnvelope({
             packet: message.packet ?? knownPacketId ?? "packet",
             packet_hash: message.packet_hash ?? knownPacketHash ?? "",
             msg: message.msg ?? message.id ?? `M${count + 1}`,
@@ -381,23 +416,30 @@ async function main() {
             refs: Array.isArray(message.refs) ? message.refs : [],
             requires_response: message.requires_response === true,
             text: message.text ?? "",
+            meta: message.meta,
           }));
         }
         count++;
       }
     }
-    if (!messages.length) console.error("[exec-worker] render returned no messages.");
+    if (!messages.length) {
+      console.error("[exec-worker] render returned no messages.");
+    } else {
+      console.error(`[exec-worker] taxonomy: ${formatTaxonomySummary(taxonomySummary(posted))}`);
+    }
   }
 
   function verifyResultEnvelope(result) {
+    const about = knownPacketId || "packet";
     return relayEnvelope({
-      packet: knownPacketId || "packet",
+      packet: about,
       packet_hash: result?.packet_hash ?? knownPacketHash ?? "",
       msg: "verify",
       kind: "verify-result",
       refs: [],
       requires_response: false,
       text: summaryText(result, maxBytes),
+      meta: resultMetaFor({ about }, result),
     });
   }
 
@@ -449,7 +491,27 @@ async function main() {
     // Informational announce/claim/result lines are not requests. Forwarding
     // only requests keeps two relays in one room from echoing each other.
     if (envelope.requires_response !== true) return;
+    const hasMeta = Object.prototype.hasOwnProperty.call(envelope, "meta");
+    if (!hasMeta) {
+      untaggedRequests++;
+      if (untaggedRequests === 10 && !hintedUntagged) {
+        hintedUntagged = true;
+        console.error("[exec-worker] hint: 10 relay requests carried no meta taxonomy; it is optional but recommended so Q-OS can organise tasks, claims and sign-offs (see scripts/qos-cli/README.md).");
+      }
+    }
     const id = typeof envelope.msg === "string" && envelope.msg ? envelope.msg : `relay-${++roomMessageSeq}`;
+    const cutoff = Date.now() - 5 * 60 * 1000;
+    for (const [key, entry] of pending) {
+      if (entry.origin === "room" && entry.at < cutoff) pending.delete(key);
+    }
+    if (pending.has(id)) {
+      console.error(`[exec-worker] duplicate in-flight message id ${JSON.stringify(id)}; ignored.`);
+      return;
+    }
+    if (pending.size >= 512) {
+      console.error("[exec-worker] too many in-flight requests; ignored.");
+      return;
+    }
     pending.set(id, {
       origin: "room",
       kind: envelope.kind,
@@ -457,17 +519,20 @@ async function main() {
       packet_hash: envelope.packet_hash,
       msg: envelope.msg || id,
       refs: Array.isArray(envelope.refs) ? envelope.refs : [],
+      meta: hasMeta ? envelope.meta : null,
+      at: Date.now(),
     });
     // Forward the JSON after the marker verbatim, as the issue specifies.
     send(envelope);
   }
 
   function handleRoomResponse(response, entry) {
+    const replyMsg = entry.msg ? `${entry.msg}-reply` : "reply";
     if (!response.ok) {
       postEnvelope(relayEnvelope({
         packet: entry.packet || knownPacketId || "packet",
         packet_hash: entry.packet_hash || knownPacketHash || "",
-        msg: entry.msg,
+        msg: replyMsg,
         kind: "error",
         refs: Array.isArray(entry.refs) ? entry.refs : [],
         requires_response: false,
@@ -480,14 +545,18 @@ async function main() {
       postEnvelope(result);
       return;
     }
+    const derived = entry.meta && deriveResultKind(entry.kind) === "verify-result"
+      ? resultMetaFor(entry.meta, result, entry.msg)
+      : null;
     postEnvelope(relayEnvelope({
       packet: result?.packet ?? entry.packet ?? knownPacketId ?? "packet",
       packet_hash: result?.packet_hash ?? entry.packet_hash ?? knownPacketHash ?? "",
-      msg: entry.msg,
+      msg: replyMsg,
       kind: deriveResultKind(entry.kind),
       refs: Array.isArray(result?.refs) ? result.refs : (Array.isArray(entry.refs) ? entry.refs : []),
       requires_response: false,
       text: summaryText(result, maxBytes),
+      meta: result?.meta ?? derived,
     }));
   }
 
