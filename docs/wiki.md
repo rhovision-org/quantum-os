@@ -57,21 +57,28 @@ Anyone in the room can **approve** or **reject** it from the card or with `/wiki
 
 - The page's **owner** can approve a change on their own. That is the default, `approvals 1`.
 - The owner can choose to wait for a second approval, or for more, with `/wiki rule <page> <n>`.
-  The owner's approval is always one of the `n` that count.
+  The owner's approval is one of the `n` that count.
+- **Two others** approving also accepts a change, without the owner (`OTHERS_APPROVE`). "Others"
+  means neither the owner nor the proposer. If the owner raised the rule to `n`, it takes `n`
+  others (`othersRequired`).
 - The owner **rejecting** a change drops it. So does getting **two more rejections than
   approvals** (`DROP_MARGIN`).
 - The proposer can **withdraw** it.
 
 Only the owner can write the canonical page, so the owner's browser does the merge. It runs
-when the owner approves, or when the vote that tips the proposal arrives. The merge is the
+when the owner approves, or when the vote that tips the proposal arrives. A change two others
+approved while the owner was away merges when the owner's browser is next in the room. The merge is the
 three-way `mergeProposalInto`, appended to the canonical page as ordinary journal actions
 (`applyStory`) that each name the proposal. Where both sides changed the same paragraph, the
 owner's text stays. The proposed text, with who wrote it, is saved in `dissent/<slug>` so
 nothing is lost. The owner's browser then announces the proposal as merged. Wire:
 `wiki-propose`, `wiki-vote` and `wiki-proposal-status` are all signed. `sync-wiki-proposals`
 carries proposals and their votes to a joiner. A synced vote is relayed by whoever sends the
-sync, as with `sync-polls` ballots. The owner's own approval is still required, so relayed
-approvals alone never merge anything. Jim set this rule on 2026-11-30 as a starting point;
+sync, as with `sync-polls` ballots, and dyncap is hash-only, so a relayer could invent voters.
+So for the without-the-owner path the owner's browser counts only approvals it heard from the
+voters themselves: a live `wiki-vote`, or the voter's own vote in a sync the voter sent
+(`VoteEntry.direct`, local only and never read from the wire). Each voter's browser sends its
+sync on every join, so the owner hears them first-hand once they are in the room together. Jim set this rule on 2026-11-30 as a starting point;
 flexible rules come later.
 
 ## Merge

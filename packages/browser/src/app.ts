@@ -10784,7 +10784,7 @@ function saveWikiProposals(): void {
 function loadWiki(): void {
   try {
     for (const v of JSON.parse(localStorage.getItem(`qos-wiki-proposals-${activeRoom.roomId}`) || "[]") as unknown[]) {
-      const p = wiki.proposalFromWire(v);
+      const p = wiki.proposalFromWire(v, true);
       if (p) wikiProposals.set(p.id, p);
     }
   } catch { /* ignore corrupt data */ }
@@ -10905,9 +10905,16 @@ function wikiProposalBatches(): wiki.WikiProposal[][] {
   return out;
 }
 
-function proposalTallyOf(p: wiki.WikiProposal): wiki.Tally | null {
+/** `directOnly`: count others' approvals only as heard from the voters themselves (what the owner merges on). */
+function proposalTallyOf(p: wiki.WikiProposal, directOnly = false): wiki.Tally | null {
   const canon = wikiStore.get(wiki.wikiKey("canonical", p.slug));
-  return canon ? wiki.tallyProposal(p, canon.anchor, wiki.requiredApprovals(canon)) : null;
+  return canon ? wiki.tallyProposal(p, canon.anchor, wiki.requiredApprovals(canon), directOnly) : null;
+}
+
+/** The page's rule in words, for the card, `/wiki rule` and the docs. */
+function wikiRuleText(need: number): string {
+  const owner = need > 1 ? `the owner's approval and ${need} approvals in all` : "the owner's approval";
+  return `${owner}, or ${wiki.othersRequired(need)} approvals from others`;
 }
 
 function openProposalsFor(slug: string): wiki.WikiProposal[] {
@@ -10928,17 +10935,19 @@ function receiveWikiProposalEnvelope(from: string, d: Record<string, unknown>): 
       if (d.kind === "wiki-propose" && p.anchor !== senderAnchor) continue;
       const cur = wikiProposals.get(p.id);
       if (!cur) {
+        const own = p.votes[senderAnchor];
+        if (own) own.direct = true;
         wikiProposals.set(p.id, p);
         touched.add(p.slug);
         if (d.kind === "wiki-propose") addMessage("", `  📄 ${p.byLabel || peerLabel(from)} proposed their version of ${p.slug} — /wiki show ${p.slug} to approve or reject`, "system");
-      } else if (wiki.mergeProposal(cur, p)) touched.add(p.slug);
+      } else if (wiki.mergeProposal(cur, p, senderAnchor)) touched.add(p.slug);
     }
   } else if (d.kind === "wiki-vote") {
     const p = wikiProposals.get(String(d.id ?? ""));
     const vote = d.vote === "approve" || d.vote === "reject" ? d.vote : null;
     const at = typeof d.at === "number" ? d.at : 0;
     if (!p || !vote || !at) return;
-    if (wiki.castVote(p, senderAnchor, vote, at, String(d.label ?? peerLabel(from)).slice(0, 80))) touched.add(p.slug);
+    if (wiki.castVote(p, senderAnchor, vote, at, String(d.label ?? peerLabel(from)).slice(0, 80), true)) touched.add(p.slug);
   } else if (d.kind === "wiki-proposal-status") {
     const p = wikiProposals.get(String(d.id ?? ""));
     if (!p || p.status !== "open") return;
@@ -10965,7 +10974,7 @@ function settleWikiProposals(slug: string): void {
   const canon = wikiStore.get(canonKey);
   if (!canon || !dyncapState || canon.anchor !== dyncapState.anchor) return;
   for (const p of openProposalsFor(slug)) {
-    if (proposalTallyOf(p)?.state !== "accepted") continue;
+    if (proposalTallyOf(p, true)?.state !== "accepted") continue;
     const cur = wikiStore.get(canonKey)!;
     const r = wiki.mergeProposalInto(cur.page, canonKey, p, { author: wikiAuthor() });
     const fail = wikiPut(canonKey, r.page);
@@ -11019,7 +11028,7 @@ function voteWikiProposal(p: wiki.WikiProposal, vote: wiki.Vote): string | null 
   if (p.status !== "open") return `that proposal is ${p.status}`;
   if (p.anchor === dyncapState.anchor) return "you can't vote on your own proposal — withdraw it instead";
   const at = Date.now();
-  wiki.castVote(p, dyncapState.anchor, vote, at, myName || "");
+  wiki.castVote(p, dyncapState.anchor, vote, at, myName || "", true);
   saveWikiProposals();
   signedBroadcast({ kind: "wiki-vote", id: p.id, vote, at, label: myName || "" });
   settleWikiProposals(p.slug);
@@ -11048,7 +11057,7 @@ function buildWikiProposals(slug: string, onChange: () => void): HTMLElement | n
   const head = document.createElement("div");
   head.className = "wiki-prop-head";
   const need = wiki.requiredApprovals(canon);
-  head.textContent = `Proposed changes · needs the owner's approval${need > 1 ? ` and ${need} approvals in all` : ""}`;
+  head.textContent = `Proposed changes · needs ${wikiRuleText(need)}`;
   box.appendChild(head);
   for (const p of open) {
     const t = proposalTallyOf(p)!;
@@ -11228,9 +11237,9 @@ function buildWikiCard(key: string, slugHint?: string, cardId = String(++wikiCar
   }
   if (canon && mine && wiki.scopeKind(wiki.splitKey(entry.key)!.scope) === "peer"
       && !openProposalsFor(slug).some((p) => p.anchor === entry.anchor && p.at === entry.at)) {
-    foot.appendChild(button("propose", "Ask the page's owner to take this version into the page", () => {
+    foot.appendChild(button("propose", "Propose this version for the page: the owner, or others, can approve it", () => {
       const fail = proposeWikiFork(entry.key);
-      say(fail ? `  ✗ wiki: ${fail}` : `  📄 proposed your version of ${slug} — the owner can approve it`);
+      say(fail ? `  ✗ wiki: ${fail}` : `  📄 proposed your version of ${slug} — it needs ${wikiRuleText(wiki.requiredApprovals(canon))}`);
       reopen(entry.key);
     }));
   }
@@ -11442,7 +11451,7 @@ function handleWikiCommand(arg: string): void {
       const key = resolve(rest ? (rest.includes("/") ? rest : `mine/${rest}`) : "");
       if (!key) { if (!rest) say("usage: /wiki propose <page>  (proposes your own fork of it)"); return; }
       const fail = proposeWikiFork(key);
-      say(fail ? `  ✗ wiki: ${fail}` : `  📄 proposed ${wiki.refOf(key)} — the owner can approve it`);
+      say(fail ? `  ✗ wiki: ${fail}` : `  📄 proposed ${wiki.refOf(key)} — it needs ${wikiRuleText(wiki.requiredApprovals(wikiStore.get(wiki.wikiKey("canonical", wiki.splitKey(key)!.slug))))}`);
       return;
     }
     case "proposals": {
@@ -11473,13 +11482,13 @@ function handleWikiCommand(arg: string): void {
       const canonKey = slug ? wiki.wikiKey("canonical", slug) : "";
       const canon = canonKey ? wikiStore.get(canonKey) : undefined;
       if (!canon) { say("usage: /wiki rule <page> [approvals]  — how many approvals (yours included) a proposed change needs"); return; }
-      if (!n) { say(`${slug}: a proposed change needs the owner's approval${wiki.requiredApprovals(canon) > 1 ? ` and ${wiki.requiredApprovals(canon)} approvals in all` : ""}; the owner rejecting it, or ${wiki.DROP_MARGIN} more rejections than approvals, drops it`); return; }
+      if (!n) { say(`${slug}: a proposed change needs ${wikiRuleText(wiki.requiredApprovals(canon))}; the owner rejecting it, or ${wiki.DROP_MARGIN} more rejections than approvals, drops it`); return; }
       const k = Number(n);
       if (!Number.isInteger(k) || k < 1 || k > wiki.MAX_APPROVALS) { say(`  ✗ wiki: approvals is a whole number 1–${wiki.MAX_APPROVALS}`); return; }
       if (!dyncapState || canon.anchor !== dyncapState.anchor) { say("  ✗ wiki: only the page's owner sets its rule"); return; }
       const fail = wikiPut(canonKey, canon.page, undefined, k);
       if (fail) { say(`  ✗ wiki: ${fail}`); return; }
-      say(`  📄 ${slug}: proposed changes now need ${k === 1 ? "only your approval" : `your approval and ${k} approvals in all`}`);
+      say(`  📄 ${slug}: proposed changes now need ${k === 1 ? "only your approval" : `your approval and ${k} approvals in all`}, or ${wiki.othersRequired(k)} approvals from others`);
       settleWikiProposals(slug!);
       return;
     }
