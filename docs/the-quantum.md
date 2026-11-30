@@ -4,10 +4,11 @@ QuantumOS, [rhogov](https://github.com/rhovision-org/rhogov) and the
 [rholo](https://github.com/rhovision-org/rholo) node do what they do because of four ideas from the
 [Quantum Logical Framework](https://github.com/rhovision-org/quantum-logical-framework) (QLF).
 Separately each one is familiar. Together they explain why a room of browsers can
-find agreement without a server, without trusting anyone, and without guessing.
+find agreement without a server, without trusting any peer to vouch for a token or a tally it can
+recompute itself, and without guessing.
 
 1. **An a priori database of the possible.** Every admissible history already exists as a possibility.
-2. **Native active inference.** Every closure is an act of inference worth exactly one bit.
+2. **Native active inference.** A fair, decisively resolved binary distinction is an inference worth exactly one bit.
 3. **Strange loops, or reflection.** A system can read its own record, and that reading returns to the record.
 4. **History selection.** Only the histories that close become events.
 
@@ -25,8 +26,8 @@ QLF is *possibilist*: "All logically admissible histories exist *a priori* as pu
 ([Philosophy.md §3](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Philosophy.md#3-possibilism-all-possible-logical-systems-exist-a-priori)).
 The eight twists generate every history, and the **census**, the exact count of which histories close
 at each length, is that database written down. Nothing is invented, because everything that can close
-is already in it. Probability is a count of ways, not a primitive: a closure's frequency is its
-multiplicity in the census ([Information_Physics.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Information_Physics.md)).
+is already in it. On a stated ensemble the census is a count measure: a closure's frequency there is
+its multiplicity. Identifying that with physical Born probability is not claimed here ([Information_Physics.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Information_Physics.md)).
 
 **In quantum-os.**
 - [`crates/zfa-core/tests/census_conformance.rs`](../crates/zfa-core/tests/census_conformance.rs) re-derives QLF's census
@@ -39,24 +40,27 @@ multiplicity in the census ([Information_Physics.md](https://github.com/rhovisio
 
 ## 2. Native active inference
 
-In QLF's reading, active inference is the substrate's own rule rather than a model added on top: every
-closure is a Markov-blanket agent resolving one binary distinction. Its two orderings, `t·t†` and `t†·t`, are
-equally many, so the prior is fair with nothing to set it. The closure realises one ordering, so the
-outcome is decisive. Two Lean results meet at that point:
+In QLF's reading, active inference is the substrate's own rule rather than a model added on top. The
+elementary case is a half-spin closure read as one binary experiment: its two orderings, `t·t†` and
+`t†·t`, are equally many, so the prior is fair, and the closure realises one ordering, so the outcome is
+decisive. Mapping a closure onto that experiment is a **reading** with that stated domain, not a theorem
+about every closure. Two Lean results meet at that case:
 
-- **The one-bit quantum (theorem).** `zfa_closure_minimizes_free_energy` gives ΔF = −log 2 per half-spin
-  closure ([`QLF_FreeEnergy.lean`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/lean/QLF_FreeEnergy.lean)).
+- **The one-bit quantum (theorem).** `zfa_closure_minimizes_free_energy` states
+  `-binary_kl 1 (1/2) = -Real.log 2`: decisive resolution from the uniform prior changes the KL term by
+  log 2 ([`QLF_FreeEnergy.lean`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/lean/QLF_FreeEnergy.lean)).
   That this log 2 *is* Friston's variational free energy is an **open bridge** (CC5): the match is in
   magnitude at the uniform point, and no identity is claimed
   ([Cooperative_Intelligence.md §5b](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Cooperative_Intelligence.md)).
 - **Bayesian inference (theorem).** One binary observation is worth at most log 2 on average (`eig_le_log_two`),
-  and exactly log 2 only when the prior is fair and the outcome decisive (`eig_eq_log_two_iff`). That is
-  the closure's case, so the closure is the *optimal* Bayesian update, not merely one of them
+  and, for a non-degenerate prior, exactly log 2 iff the prior is uniform and the observation perfectly
+  discriminating, under either labelling of the outcomes (`eig_eq_log_two_iff`). In that case the update is
+  the *optimal* binary update, not merely one of them
   ([`QLF_MrEUpdate.lean`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/lean/QLF_MrEUpdate.lean),
   [MrE_Update.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MrE_Update.md)).
 
-That one bit is *the quantum*: the closure is the unique event shape that both closes and extracts the
-most information a single distinction can carry
+Within that domain, one bit is *the quantum*: the most information a single binary distinction can
+carry, extracted exactly when it is fair and decisively resolved
 ([MRE.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MRE.md)).
 
 **In quantum-os.**
@@ -68,12 +72,15 @@ most information a single distinction can carry
   ([rhogov#119](https://github.com/rhovision-org/rhogov/issues/119)). None of these is shipped yet.
 - A room is one distributed synthesis whose peers are Markov-blanket sub-agents
   ([QLF_as_Intelligence.md §8](https://github.com/rhovision-org/quantum-logical-framework/blob/main/QLF_as_Intelligence.md)).
-- **For people, the bit is a ceiling to aim for, not a guarantee.** A yes/no question settled in a room
-  resolves at most one bit on average, and exactly one when the room was evenly split and the answer
-  decisive. A surprising answer can move belief further than one bit (`pointwise_bound_false`), but
-  the average cannot exceed the bound. So good facilitation asks the questions closest to 50/50 and
-  closes them cleanly. The chair, `/poll` and `/lemma` exist for that
-  ([Collective_Optimization.md](../Collective_Optimization.md)).
+- **For people, the bit is a ceiling to aim for, not a guarantee.** The theorem is about one binary
+  observation of a binary target under a prior, not about a vote. A room gets the full bit only when it
+  names the binary question it is uncertain about, holds a prior near 50/50 *on that question* (an
+  evenly split vote is not the same thing), and then makes an observation that settles it decisively.
+  On average it cannot learn more than one bit from one such observation; a surprising answer can move
+  belief further on a single occasion (`pointwise_bound_false`). So good facilitation states the binary
+  question, asks the ones the room is genuinely unsure of, and closes them with evidence. A `/poll` records
+  what the room decided, not an observation; the chair and `/lemma` help frame the question and record
+  the result ([Collective_Optimization.md](../Collective_Optimization.md)).
 
 ## 3. Strange loops, or reflection
 
@@ -100,7 +107,8 @@ Of everything possible, only the histories that achieve Zero Free Action become 
 remain possibility. In QLF's reading, selection is "one negation … realized *only if it closes*", a
 distinction that met its affirmation and cancelled
 ([Philosophy.md §3](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Philosophy.md#3-possibilism-all-possible-logical-systems-exist-a-priori)).
-ZFA is the sole selection principle.
+That ZFA is the sole selection principle is QLF's one conjecture (A01 in
+[Framing.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Framing.md)), not a theorem.
 
 **In quantum-os.**
 - Every token, room and lemma cap passes the ZFA gate or is not a capability at all.
@@ -121,10 +129,10 @@ ZFA is the sole selection principle.
 
 ## The four together
 
-The database holds every possibility. Selection keeps the ones that close. Each closure is an optimal
-one-bit inference. Reflection lets a room read what it selected and build on it, and every loop
+The database holds every possibility. Selection, QLF's one conjecture, keeps the ones that close. In
+the elementary fair, decisively resolved binary case, a closure is an optimal one-bit inference. Reflection lets a room read what it selected and build on it, and every loop
 returns to a record anyone can recheck. That is the whole trick, and none of it is mysterious: QLF
-calls it "the end of quantum magic", because probability becomes counting ways. For a group, the
+calls it "the end of quantum magic", because on a stated ensemble frequency becomes a count of ways. For a group, the
 substrate's guarantees become design goals: ask evenly open questions, keep each source's provenance
 (relays and copies add no origin, CC3), and put an observation in the record before calling a result
 true.
