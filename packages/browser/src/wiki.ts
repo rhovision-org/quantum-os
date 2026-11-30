@@ -606,13 +606,19 @@ export function applyStory(page: WikiPage, target: WikiItem[], opts: EditOpts = 
 //
 // The rule (Jim, 2026-11-30): the page's owner can approve a proposed version
 // on their own, or wait for a second approval, or for some number of them.
-// The owner rejecting it, or rejections outnumbering approvals by two, drops
-// it from consideration. The owner's approval is always one of the approvals
-// that count; the proposer's own vote never counts. More flexible rules later.
+// Two others (not the owner, not the proposer) approving also accepts it; if
+// the owner raised the rule to n, it takes n others. The owner rejecting it, or
+// rejections outnumbering approvals by two, drops it from consideration. The
+// proposer's own vote never counts. More flexible rules later.
 // ---------------------------------------------------------------------------
 
 export type Vote = "approve" | "reject";
-export interface VoteEntry { vote: Vote; at: number; label: string }
+export interface VoteEntry {
+  vote: Vote; at: number; label: string;
+  /** Local only, never read from the wire: this browser heard the vote from the
+   *  voter's own signed envelope rather than relayed in someone else's sync. */
+  direct?: boolean;
+}
 
 export interface WikiProposal {
   id: string;
@@ -632,6 +638,13 @@ export const DEFAULT_APPROVALS = 1;
 export const MAX_APPROVALS = 20;
 /** Rejections this many more than approvals drop a proposal. */
 export const DROP_MARGIN = 2;
+/** Approvals from others (not the owner, not the proposer) that accept a change without the owner. */
+export const OTHERS_APPROVE = 2;
+
+/** How many others' approvals accept a change without the owner: OTHERS_APPROVE, or the owner's rule if higher. */
+export function othersRequired(required: number): number {
+  return Math.max(OTHERS_APPROVE, required);
+}
 
 export function proposalId(forkKey: string, at: number): string {
   return `${forkKey}@${at.toString(36)}`;
@@ -644,6 +657,8 @@ export function requiredApprovals(canonical: WikiEntry | undefined): number {
 
 export interface Tally {
   approvals: number;
+  /** Approvals from neither the owner nor the proposer. */
+  others: number;
   rejections: number;
   ownerVote: Vote | null;
   required: number;
@@ -651,28 +666,42 @@ export interface Tally {
   why: string;
 }
 
-export function tallyProposal(p: WikiProposal, ownerAnchor: string, required: number): Tally {
-  let approvals = 0, rejections = 0;
+/**
+ * `directOnly` counts, for the without-the-owner path, only votes this browser
+ * heard from the voters themselves. A synced vote is relayed by whoever sends
+ * the sync, and dyncap is hash-only, so a relayer could invent anchors; the
+ * owner's browser, which does the merge, must not be talked into one by them.
+ */
+export function tallyProposal(p: WikiProposal, ownerAnchor: string, required: number, directOnly = false): Tally {
+  let approvals = 0, rejections = 0, others = 0;
   for (const [anchor, v] of Object.entries(p.votes)) {
     if (anchor === p.anchor) continue;              // a proposer cannot approve their own change
-    if (v.vote === "approve") approvals++; else rejections++;
+    if (v.vote === "approve") {
+      approvals++;
+      if (anchor !== ownerAnchor && (!directOnly || v.direct)) others++;
+    } else rejections++;
   }
   const ownerVote = p.votes[ownerAnchor]?.vote ?? null;
-  const base = { approvals, rejections, ownerVote, required };
+  const base = { approvals, others, rejections, ownerVote, required };
   if (p.status === "merged") return { ...base, state: "merged", why: "merged into the page" };
   if (p.status === "withdrawn") return { ...base, state: "withdrawn", why: "withdrawn by its author" };
   if (ownerVote === "reject") return { ...base, state: "dropped", why: "the page's owner rejected it" };
   if (rejections >= approvals + DROP_MARGIN) return { ...base, state: "dropped", why: `${rejections} rejections to ${approvals} approvals` };
-  if (ownerVote === "approve" && approvals >= required) return { ...base, state: "accepted", why: "approved" };
+  if (ownerVote === "approve" && approvals >= required) return { ...base, state: "accepted", why: "approved by the owner" };
+  const needOthers = othersRequired(required);
+  if (others >= needOthers) return { ...base, state: "accepted", why: `approved by ${others} others` };
   const owned = ownerVote === "approve";
-  const others = Math.max(0, required - approvals - (owned ? 0 : 1));   // approvals still needed besides the owner's
-  const parts: string[] = [];
-  if (!owned) parts.push("the owner's approval");
-  if (others) parts.push(`${others} more approval${others === 1 ? "" : "s"}`);
-  return { ...base, state: "open", why: `waiting for ${parts.join(" and ")}` };
+  if (owned) {
+    const more = required - approvals;
+    return { ...base, state: "open", why: `waiting for ${more} more approval${more === 1 ? "" : "s"}` };
+  }
+  const more = needOthers - others;
+  const viaOwner = required - approvals - 1;
+  return { ...base, state: "open", why: `waiting for the owner's approval${viaOwner > 0 ? ` and ${viaOwner} more` : ""}, or ${more} more from others` };
 }
 
-export function proposalFromWire(raw: unknown): WikiProposal | null {
+/** `local`: read back from this browser's own storage, so a vote's `direct` mark is kept. */
+export function proposalFromWire(raw: unknown, local = false): WikiProposal | null {
   if (!isObj(raw)) return null;
   const forkKey = typeof raw.forkKey === "string" ? raw.forkKey : "";
   const k = splitKey(forkKey);
@@ -688,6 +717,7 @@ export function proposalFromWire(raw: unknown): WikiProposal | null {
     for (const [a, v] of Object.entries(raw.votes)) {
       if (!/^[0-9a-f]{64}$/.test(a) || !isObj(v) || (v.vote !== "approve" && v.vote !== "reject")) continue;
       votes[a] = { vote: v.vote, at: typeof v.at === "number" ? v.at : 0, label: String(v.label ?? "").slice(0, 80) };
+      if (local && v.direct === true) votes[a].direct = true;
     }
   }
   const status = raw.status === "merged" || raw.status === "withdrawn" ? raw.status : "open";
@@ -699,18 +729,31 @@ export function proposalFromWire(raw: unknown): WikiProposal | null {
   return p;
 }
 
-/** Record a vote; the voter's latest vote wins. Returns whether anything changed. */
-export function castVote(p: WikiProposal, voterAnchor: string, vote: Vote, at: number, label: string): boolean {
+/**
+ * Record a vote; the voter's latest vote wins. `direct`: heard from the voter
+ * themselves. Hearing a vote we already hold first-hand marks it so. Returns
+ * whether anything changed.
+ */
+export function castVote(p: WikiProposal, voterAnchor: string, vote: Vote, at: number, label: string, direct = false): boolean {
   const cur = p.votes[voterAnchor];
-  if (cur && (cur.at > at || (cur.at === at && cur.vote === vote))) return false;
-  p.votes[voterAnchor] = { vote, at, label };
+  if (cur && cur.at === at && cur.vote === vote) {
+    if (!direct || cur.direct) return false;
+    cur.direct = true;
+    return true;
+  }
+  if (cur && cur.at > at) return false;
+  p.votes[voterAnchor] = direct ? { vote, at, label, direct } : { vote, at, label };
   return true;
 }
 
-/** Fold a copy of a proposal (from a join handshake) into ours: votes by latest, a closed status sticks. */
-export function mergeProposal(ours: WikiProposal, theirs: WikiProposal): boolean {
+/**
+ * Fold a copy of a proposal (from a join handshake) into ours: votes by latest,
+ * a closed status sticks. `senderAnchor` is who sent the copy; their own vote
+ * in it is first-hand.
+ */
+export function mergeProposal(ours: WikiProposal, theirs: WikiProposal, senderAnchor?: string): boolean {
   let changed = false;
-  for (const [a, v] of Object.entries(theirs.votes)) changed = castVote(ours, a, v.vote, v.at, v.label) || changed;
+  for (const [a, v] of Object.entries(theirs.votes)) changed = castVote(ours, a, v.vote, v.at, v.label, a === senderAnchor) || changed;
   if (ours.status === "open" && theirs.status !== "open") {
     ours.status = theirs.status; ours.closedAt = theirs.closedAt; changed = true;
   }
