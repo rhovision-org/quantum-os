@@ -25,6 +25,11 @@ The tier changes what is **on screen**, never what you are allowed to do: every
 command still works when typed. `/help` lists what the current level offers;
 `/help --all` lists everything. → **[Experience tiers](docs/experience-tiers.md)**
 
+**Make it yours.** **Settings → Appearance** picks a **Consumer / Standard /
+IDE** look and a **Light / Neutral / Dark** colour scheme. The style follows
+your Experience until you choose one; the scheme is independent. It is purely
+cosmetic. → **[Appearance](docs/appearance.md)**
+
 **The arc of a session:** gather → **discuss & brainstorm** → **build trust** →
 **decide** → **record**. Stop at any stage; nothing binds a peer who didn't take part.
 

@@ -11,12 +11,19 @@
 
 import { PACKS, TIERS, tierLabel, withPack, withShowAllCommands, withTier,
          type ExperienceState, type Tier } from "./tiers.js";
+import { APPEARANCE_STYLES, COLOR_SCHEMES, effectiveStyle, schemeLabel, styleLabel,
+         withFollow, withScheme, withStyle,
+         type AppearanceState, type AppearanceStyle, type ColorScheme } from "./appearance.js";
 
 export interface SettingsHost {
   button: HTMLElement | null;
   experience(): ExperienceState;
   /** Apply and persist a new state (app.ts owns the ExperienceState). */
   onChange(exp: ExperienceState): void;
+  /** Current appearance (style × scheme). */
+  appearance(): AppearanceState;
+  /** Apply and persist a new appearance (app.ts owns the AppearanceState). */
+  onAppearanceChange(a: AppearanceState): void;
   /** Run a command line as if typed (used by the identity buttons). */
   run(text: string): void;
   /** The tier this room's invite link suggested, if any. */
@@ -38,6 +45,18 @@ const TIER_COPY: Record<Tier, string> = {
   simple: "Just the room: people, chat, files, calls, polls, estimates, decisions, and the assistant when one is here.",
   advanced: "The room plus tools you can turn on: notes, groups, custom commands, AI agents, library detail, room tabs.",
   expert: "Everything, including the substrate: capabilities, signaling, QLF, chain and diagnostics.",
+};
+
+const STYLE_COPY: Record<AppearanceStyle, string> = {
+  consumer: "Friendly, rounded, more space",
+  standard: "The current monospace room",
+  ide: "Dense, square, code-like",
+};
+
+const SCHEME_COPY: Record<ColorScheme, string> = {
+  light: "White and pale surfaces, dark text",
+  neutral: "Dim gray, light text",
+  dark: "Slate and mint",
 };
 
 const DOCS_URL = "https://github.com/rhovision-org/quantum-os/blob/main/docs/experience-tiers.md";
@@ -204,6 +223,106 @@ export function mountSettings(host: SettingsHost): SettingsHandle {
     parent.appendChild(s);
   }
 
+  function renderAppearance(parent: HTMLElement): void {
+    const app = host.appearance();
+    const tier = host.experience().tier;
+    const effective = effectiveStyle(app, tier);
+    const s = section("Appearance");
+    s.appendChild(make("p", "appearance-lead",
+      "How the room looks. Nothing here changes what you can do."));
+
+    // Follow: the style is derived from Experience until the user picks one.
+    const followRow = make("label", "settings-pack" + (app.follows ? " on" : ""));
+    const follow = document.createElement("input");
+    follow.type = "checkbox";
+    follow.checked = app.follows;
+    follow.addEventListener("change", () => {
+      host.onAppearanceChange(withFollow(host.appearance(), follow.checked, host.experience().tier));
+      render();
+    });
+    const followText = make("span");
+    followText.appendChild(make("span", "t", "Follow my Experience"));
+    followText.appendChild(document.createElement("br"));
+    followText.appendChild(make("span", "d",
+      "Simple looks Consumer, Advanced Standard, Expert IDE. Choosing a style turns this off."));
+    followRow.appendChild(follow);
+    followRow.appendChild(followText);
+    s.appendChild(followRow);
+
+    s.appendChild(make("div", "appearance-label", "Style"));
+    const styles = make("div", "appearance-grid");
+    for (const style of APPEARANCE_STYLES) {
+      const on = style === effective;
+      const row = make("label", "appearance-card" + (on ? " on" : ""));
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "qos-appearance-style";
+      input.value = style;
+      input.checked = on;
+      input.addEventListener("change", () => {
+        if (!input.checked) return;
+        host.onAppearanceChange(withStyle(host.appearance(), style));
+        render();
+      });
+      // A native radio does not fire change when it is already checked; clicking
+      // the followed style is still an explicit choice, so freeze it.
+      row.addEventListener("click", (e) => {
+        const cur = host.appearance();
+        if (cur.follows && effectiveStyle(cur, host.experience().tier) === style) {
+          e.preventDefault();
+          host.onAppearanceChange(withStyle(cur, style));
+          render();
+        }
+      });
+      const type = make("span", "appearance-type",
+        style === "consumer" ? "Aa" : style === "ide" ? "=>" : ">_");
+      if (style === "consumer") type.style.fontFamily = "system-ui, sans-serif";
+      row.appendChild(input);
+      row.appendChild(make("span", "appearance-name", styleLabel(style)));
+      row.appendChild(make("span", "appearance-desc", STYLE_COPY[style]));
+      row.appendChild(type);
+      styles.appendChild(row);
+    }
+    s.appendChild(styles);
+
+    s.appendChild(make("div", "appearance-label", "Colour scheme"));
+    const schemes = make("div", "appearance-grid");
+    for (const scheme of COLOR_SCHEMES) {
+      const on = scheme === app.scheme;
+      const row = make("label", "appearance-card" + (on ? " on" : ""));
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "qos-appearance-scheme";
+      input.value = scheme;
+      input.checked = on;
+      input.addEventListener("change", () => {
+        if (!input.checked) return;
+        host.onAppearanceChange(withScheme(host.appearance(), scheme));
+        render();
+      });
+      const swatch = make("span", "appearance-swatch");
+      for (const role of ["bg", "surface", "accent"]) {
+        const chip = document.createElement("span");
+        chip.style.background = `var(--sw-${scheme}-${role})`;
+        swatch.appendChild(chip);
+      }
+      row.appendChild(input);
+      row.appendChild(make("span", "appearance-name", schemeLabel(scheme)));
+      row.appendChild(swatch);
+      row.appendChild(make("span", "appearance-desc", SCHEME_COPY[scheme]));
+      schemes.appendChild(row);
+    }
+    s.appendChild(schemes);
+
+    const sample = make("div", "appearance-sample");
+    sample.appendChild(make("span", "sample-title", "Room name"));
+    sample.appendChild(make("span", "sample-text", "A message from someone here."));
+    const sampleBtn = make("button", "sample-btn", "Decide");
+    sample.appendChild(sampleBtn);
+    s.appendChild(sample);
+    parent.appendChild(s);
+  }
+
   function render(): void {
     if (!card) return;
     card.innerHTML = "";
@@ -218,6 +337,7 @@ export function mountSettings(host: SettingsHost): SettingsHandle {
 
     renderExperience(card);
     if (!chooser) {
+      renderAppearance(card);
       renderPacks(card);
       renderCommands(card);
       renderRoom(card);

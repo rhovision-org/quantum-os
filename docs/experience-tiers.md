@@ -27,6 +27,15 @@ Simple already shows.
   joiner sees "This room suggests …" in Settings and chooses; nothing is
   applied automatically.
 
+### Appearance (how it looks)
+
+How the room looks is a separate axis: **Settings → Appearance** chooses a
+**Consumer / Standard / IDE** style and a **Light / Neutral / Dark** scheme.
+The style follows the Experience — Simple → Consumer, Advanced → Standard,
+Expert → IDE — until you pick one; the scheme is independent. It is purely
+cosmetic: nothing about capability or what is shown changes. New browsers start
+Simple + Consumer + Neutral. → **[Appearance](appearance.md)**
+
 ## Feature packs (Advanced)
 
 Advanced has five self-contained packs. Two are on by default; the rest are one
@@ -112,6 +121,10 @@ and [`settings.ts`](../packages/browser/src/settings.ts):
   and honors `data-has-content`.
 - New technical UI should carry `data-feature="…"` and `data-tier-min="advanced"`
   or `"expert"`.
+- Appearance is the orthogonal cosmetic layer (`src/appearance.ts`): it sets
+  `<html data-style>`/`data-scheme` and the token region in `index.html`, and
+  never writes `data-tier`/`data-packs`. Cosmetic UI uses the tokens; no colour
+  literal belongs outside the `qos-appearance-tokens` region.
 
 Run the checks with:
 
@@ -119,4 +132,5 @@ Run the checks with:
 corepack pnpm --filter @quantum-os/browser typecheck
 node packages/browser/test/tiers.test.mjs
 node packages/browser/test/palette.test.mjs
+node packages/browser/test/appearance.test.mjs
 ```

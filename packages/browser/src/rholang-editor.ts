@@ -121,31 +121,36 @@ export function highlightRholang(src: string, scope: readonly string[] = []): st
 }
 
 const CSS = `
-.rh-wrap { position: relative; border: 1px solid #3a3d46; border-radius: 6px;
-           background: #0f1013; overflow: hidden; }
+.rh-wrap { position: relative; border: 1px solid var(--editor-border, #3a3d46); border-radius: var(--radius-md, 6px);
+           background: var(--editor-bg, #0f1013); overflow: hidden; }
+.rh-wrap.rh-drop { border-color: var(--accent, #7fdbca); }
 .rh-wrap pre, .rh-wrap textarea {
   margin: 0; padding: 10px 12px; border: 0; box-sizing: border-box;
-  font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-code, ui-monospace, monospace);
+  font-size: var(--editor-font-size, 13px);
+  line-height: var(--editor-line-height, 1.55);
   white-space: pre-wrap; word-break: break-word; overflow-wrap: break-word;
   tab-size: 2;
 }
 .rh-wrap pre { position: absolute; inset: 0; overflow: auto; pointer-events: none;
-               color: #e8e8ea; }
+               color: var(--editor-text, #e8e8ea); }
 .rh-wrap textarea {
   position: relative; display: block; width: 100%; height: 300px; resize: vertical;
-  background: transparent; color: transparent; caret-color: #e8e8ea; outline: none;
+  background: transparent; color: transparent; caret-color: var(--editor-caret, #e8e8ea); outline: none;
 }
-.rh-wrap textarea::selection { background: #3b6ef5; color: transparent; }
-.rh-comment { color: #6b7280; font-style: italic; }
-.rh-string  { color: #a3e635; }
-.rh-uri     { color: #f0abfc; }
-.rh-num     { color: #fbbf24; }
-.rh-kw      { color: #60a5fa; font-weight: 600; }
-.rh-type    { color: #38bdf8; }
-.rh-scope   { color: #2dd4bf; }
-.rh-op      { color: #f87171; }
-.rh-sigil   { color: #f87171; }
-.rh-ident   { color: #e8e8ea; }
+.rh-wrap textarea::selection { background: var(--editor-selection, #3b6ef5); color: transparent; }
+.rh-comment { color: var(--syn-comment, #6b7280); font-style: italic; }
+.rh-string  { color: var(--syn-string, #a3e635); }
+.rh-uri     { color: var(--syn-uri, #f0abfc); }
+.rh-num     { color: var(--syn-num, #fbbf24); }
+.rh-kw      { color: var(--syn-kw, #60a5fa); font-weight: 600; }
+.rh-type    { color: var(--syn-type, #38bdf8); }
+.rh-scope   { color: var(--syn-scope, #2dd4bf); }
+.rh-op      { color: var(--syn-op, #f87171); }
+.rh-sigil   { color: var(--syn-sigil, #f87171); }
+.rh-ident   { color: var(--syn-ident, #e8e8ea); }
+.rh-status[data-status="ok"] { color: var(--success, #4ade80); }
+.rh-status[data-status="error"] { color: var(--danger, #f87171); }
 `;
 
 function ensureStyles(): void {
@@ -224,33 +229,33 @@ export function openRholangEditor(opts: RholangEditorOptions): Promise<RholangEd
   ensureStyles();
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
-    overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px";
+    overlay.className = "qos-dialog-overlay";
 
     const card = document.createElement("div");
-    card.style.cssText = "background:#1b1d23;color:#e8e8ea;border:1px solid #3a3d46;border-radius:10px;max-width:760px;width:100%;padding:18px;box-shadow:0 8px 40px rgba(0,0,0,.5);font:14px/1.5 system-ui,sans-serif";
+    card.className = "qos-dialog qos-dialog--wide";
 
     const h = document.createElement("div");
     h.textContent = "rholang";
-    h.style.cssText = "font-weight:600;font-size:15px;margin-bottom:2px";
+    h.className = "qos-dialog-title";
     card.appendChild(h);
 
     const sub = document.createElement("div");
     sub.textContent = "Explain says what it will do, Show displays what would be sent; "
       + "neither sends anything. Evaluate runs it read-only: no block, no cost. "
       + "Deploy signs and submits it: costs phlo, lands in a block.";
-    sub.style.cssText = "font-size:12px;opacity:.7;margin-bottom:6px";
+    sub.className = "qos-dialog-body";
 
     // The node, and how it is. A click re-checks: the answer goes stale while
     // the editor is open, and pressing Evaluate is the wrong way to find out.
     const nodeLine = document.createElement("div");
-    nodeLine.style.cssText = "font-size:12px;margin-bottom:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap";
+    nodeLine.style.cssText = "font-size:var(--fs-2xs);margin-bottom:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap";
     const nodeUrl = document.createElement("span");
     nodeUrl.textContent = opts.nodeUrl;
-    nodeUrl.style.cssText = "opacity:.85";
+    nodeUrl.style.opacity = "0.85";
     const nodeStat = document.createElement("button");
     nodeStat.textContent = opts.status ? "checking…" : "status";
     nodeStat.title = "click to check the node again";
-    nodeStat.style.cssText = "background:#22252c;color:#9fb4c7;border:1px solid #3a3d46;border-radius:5px;padding:2px 8px;font:inherit;font-size:11px;cursor:pointer";
+    nodeStat.style.cssText = "background:var(--dialog-secondary-bg);color:var(--muted);border:1px solid var(--dialog-border);border-radius:var(--radius-sm);padding:2px 8px;font-family:inherit;font-size:var(--fs-2xs);cursor:pointer";
     const checkNode = (): void => {
       if (!opts.status) return;
       nodeStat.textContent = "checking…";
@@ -276,15 +281,17 @@ export function openRholangEditor(opts: RholangEditorOptions): Promise<RholangEd
 
     const scopeLine = document.createElement("div");
     scopeLine.innerHTML = "in scope: " + opts.scope.map((n) => `<span class="rh-scope">${esc(n)}</span>`).join(", ");
-    scopeLine.style.cssText = "font:12px/1.5 ui-monospace,monospace;opacity:.85;margin-top:8px";
+    scopeLine.style.cssText = "font-family:var(--font-code);font-size:var(--fs-2xs);line-height:var(--lh-tight);opacity:.85;margin-top:8px";
     card.appendChild(scopeLine);
 
     const status = document.createElement("div");
-    status.style.cssText = "font:12px/1.5 ui-monospace,monospace;min-height:18px;margin-top:4px";
+    status.className = "rh-status";
+    status.style.cssText = "font-family:var(--font-code);font-size:var(--fs-2xs);line-height:var(--lh-tight);min-height:18px;margin-top:4px";
     card.appendChild(status);
 
     const btnRow = document.createElement("div");
-    btnRow.style.cssText = "display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:12px";
+    btnRow.className = "qos-dialog-row";
+    btnRow.style.alignItems = "center";
     // Insert a .rho from disk at the cursor. The file never leaves the browser,
     // and what runs is whatever the editor holds when you press the button, the
     // same as if it had been typed. Inserting rather than replacing is what lets
@@ -297,32 +304,30 @@ export function openRholangEditor(opts: RholangEditorOptions): Promise<RholangEd
     const insertBtn = document.createElement("button");
     insertBtn.textContent = "Insert .rho…";
     insertBtn.title = "Insert a rholang file from this device at the cursor";
-    insertBtn.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 12px;cursor:pointer";
+    insertBtn.className = "qos-dialog-secondary";
 
     const clearBtn = document.createElement("button");
     clearBtn.textContent = "Clear";
     clearBtn.title = "Empty the editor";
-    clearBtn.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 12px;cursor:pointer";
+    clearBtn.className = "qos-dialog-secondary";
 
     const saveBtn = document.createElement("button");
     saveBtn.textContent = "Save .rho";
     saveBtn.title = "Download what is in the editor";
-    saveBtn.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 12px;cursor:pointer";
+    saveBtn.className = "qos-dialog-secondary";
 
     const hint = document.createElement("div");
     hint.textContent = "Ctrl+Enter to evaluate · Ctrl+Shift+Enter to deploy · Esc to cancel · drop a .rho at the cursor";
-    hint.style.cssText = "margin-right:auto;font-size:12px;opacity:.6";
+    hint.style.cssText = "margin-right:auto;font-size:var(--fs-2xs);opacity:.6";
     const cancelBtn = document.createElement("button");
     cancelBtn.textContent = "Cancel";
-    cancelBtn.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 14px;cursor:pointer";
-    // Both actions, always. Which is blue follows how the editor was opened;
+    cancelBtn.className = "qos-dialog-secondary";
+    // Both actions, always. Which is primary follows how the editor was opened;
     // a deploy is never the quiet default of a keystroke.
-    const primary = "background:#3b6ef5;color:#fff;border:none;border-radius:6px;padding:7px 14px;cursor:pointer;font-weight:600";
-    const secondary = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 14px;cursor:pointer";
     const evalBtn = document.createElement("button");
     evalBtn.textContent = "Evaluate";
     evalBtn.title = "run it read-only — no block, no cost";
-    evalBtn.style.cssText = opts.mode === "eval" ? primary : secondary;
+    evalBtn.className = opts.mode === "eval" ? "qos-dialog-primary" : "qos-dialog-secondary";
     // Show answers "should I sign this": the expanded program, in the form it
     // would be sent, without sending it. It belongs next to the buttons that
     // send, not behind a separate command you have to know to type. Named for
@@ -332,15 +337,15 @@ export function openRholangEditor(opts: RholangEditorOptions): Promise<RholangEd
     const explainBtn = document.createElement("button");
     explainBtn.textContent = "Explain";
     explainBtn.title = "what this program will do, where, and what it costs — nothing run";
-    explainBtn.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 14px;cursor:pointer";
+    explainBtn.className = "qos-dialog-secondary";
     const echoBtn = document.createElement("button");
     echoBtn.textContent = "Show";
     echoBtn.title = "show the program as it would be sent — macros expanded, nothing run";
-    echoBtn.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 14px;cursor:pointer";
+    echoBtn.className = "qos-dialog-secondary";
     const deployBtn = document.createElement("button");
     deployBtn.textContent = "Sign and deploy";
     deployBtn.title = "sign with this browser's key and submit — costs phlo, lands in a block";
-    deployBtn.style.cssText = opts.mode === "deploy" ? primary : secondary;
+    deployBtn.className = opts.mode === "deploy" ? "qos-dialog-primary" : "qos-dialog-secondary";
     btnRow.appendChild(insertBtn);
     btnRow.appendChild(saveBtn);
     btnRow.appendChild(clearBtn);
@@ -374,10 +379,10 @@ export function openRholangEditor(opts: RholangEditorOptions): Promise<RholangEd
         void opts.lint!(source).then((r) => {
           if (r.ok) {
             status.textContent = "✓ well-formed";
-            status.style.color = "#4ade80";
+            status.dataset.status = "ok";
           } else {
             status.textContent = "✗ " + (r.errors[0] ?? "malformed");
-            status.style.color = "#f87171";
+            status.dataset.status = "error";
           }
         }).catch(() => { status.textContent = ""; });
       }, 300);
@@ -412,7 +417,7 @@ export function openRholangEditor(opts: RholangEditorOptions): Promise<RholangEd
         relint();
         writeDraft(opts.draftKey, ta.value);
         status.textContent = `inserted ${file.name}`;
-        status.style.color = "";
+        status.dataset.status = "";
         ta.focus();
         // Leave the caret after what was inserted, so a second insert continues
         // from there rather than landing back at the top.
@@ -421,7 +426,7 @@ export function openRholangEditor(opts: RholangEditorOptions): Promise<RholangEd
       };
       reader.onerror = () => {
         status.textContent = `✗ could not read ${file.name}`;
-        status.style.color = "#f87171";
+        status.dataset.status = "error";
       };
       reader.readAsText(file);
     };
@@ -433,7 +438,7 @@ export function openRholangEditor(opts: RholangEditorOptions): Promise<RholangEd
     // only in a modal. Round-trips the opened name so open/edit/save keeps it.
     saveBtn.addEventListener("click", () => {
       const text = ta.value;
-      if (!text.trim()) { status.textContent = "nothing to save"; status.style.color = ""; return; }
+      if (!text.trim()) { status.textContent = "nothing to save"; status.dataset.status = ""; return; }
       const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
       const a = document.createElement("a");
       a.href = url;
@@ -444,7 +449,7 @@ export function openRholangEditor(opts: RholangEditorOptions): Promise<RholangEd
       // Revoke on the next tick — revoking synchronously can cancel the download.
       setTimeout(() => URL.revokeObjectURL(url), 0);
       status.textContent = `saved ${a.download}`;
-      status.style.color = "";
+      status.dataset.status = "";
     });
     fileInput.addEventListener("change", () => {
       const f = fileInput.files?.[0];
@@ -457,11 +462,11 @@ export function openRholangEditor(opts: RholangEditorOptions): Promise<RholangEd
     // preventDefault on dragover is what tells the browser this is a drop target
     // at all; without it the page navigates to the file instead.
     const stop = (e: DragEvent): void => { e.preventDefault(); e.stopPropagation(); };
-    wrap.addEventListener("dragover", (e) => { stop(e); wrap.style.borderColor = "#3b6ef5"; });
-    wrap.addEventListener("dragleave", (e) => { stop(e); wrap.style.borderColor = "#3a3d46"; });
+    wrap.addEventListener("dragover", (e) => { stop(e); wrap.classList.add("rh-drop"); });
+    wrap.addEventListener("dragleave", (e) => { stop(e); wrap.classList.remove("rh-drop"); });
     wrap.addEventListener("drop", (e) => {
       stop(e);
-      wrap.style.borderColor = "#3a3d46";
+      wrap.classList.remove("rh-drop");
       const f = e.dataTransfer?.files?.[0];
       if (f) insertFile(f);
     });

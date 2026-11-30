@@ -227,6 +227,12 @@ jobs:
       - name: Command palette test
         run: node packages/browser/test/palette.test.mjs
 
+      # Appearance presets (style × colour scheme): state and Follow semantics,
+      # pre-paint parity with the modules, no colour literal outside the token
+      # block, WCAG AA for every palette, and the 3×3 token cascade.
+      - name: Appearance presets test
+        run: node packages/browser/test/appearance.test.mjs
+
       # `/goal` is identity-scoped and local-only; corrupt storage is tolerated,
       # and only the explicit share snapshot leaves the store.
       - name: Goal store test

@@ -44,6 +44,8 @@ import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { resolveExperience, saveExperience, applyExperienceToDocument,
          parseTier, tierLabel, commandVisible, featureVisible,
          type ExperienceState, type Tier } from "./tiers.js";
+import { resolveAppearance, saveAppearance, applyAppearanceToDocument,
+         type AppearanceState } from "./appearance.js";
 import { mountSettings, type SettingsHandle } from "./settings.js";
 import { createRecorder, type Recorder } from "./record.js";
 import { hashBlob, entryFromWire, sortEntries, findEntry, describeEntry, shortHash,
@@ -128,6 +130,8 @@ function setRoomName(roomId: string, name: string | null): void {
 // ---------------------------------------------------------------------------
 
 let experience: ExperienceState = resolveExperience();
+// Appearance is a separate, orthogonal presentation layer (appearance.ts).
+let appearance: AppearanceState = resolveAppearance();
 let settings: SettingsHandle | null = null;
 
 const ROOM_TIERS_KEY = "qos-room-tiers";
@@ -165,6 +169,9 @@ function applyExperience(exp: ExperienceState, persist = true): void {
   experience = exp;
   if (persist) saveExperience(exp);
   applyExperienceToDocument(exp);
+  // A tier change updates the effective style only while Follow is on; the
+  // user's explicit style/scheme are never mutated here.
+  applyAppearanceToDocument(appearance, exp.tier);
   const label = document.getElementById("settings-tier");
   if (label) label.textContent = tierLabel(exp.tier);
   calls?.setView(exp.tier === "simple" ? "speaker" : "grid");
@@ -172,6 +179,14 @@ function applyExperience(exp: ExperienceState, persist = true): void {
   palette?.refresh();
   settings?.refresh();
   refreshWelcome();
+}
+
+/** Apply and persist an appearance choice; the tier is only the follow source. */
+function applyAppearance(a: AppearanceState, persist = true): void {
+  appearance = a;
+  if (persist) saveAppearance(a);
+  applyAppearanceToDocument(a, experience.tier);
+  settings?.refresh();
 }
 
 /** What a tab, a list line or a message calls a room. */
@@ -1367,9 +1382,8 @@ function setStatus(state: "disconnected" | "connecting" | "connected", label: st
   if (!isUiActive()) return;
   statusDot.className = `status-dot ${state === "disconnected" ? "" : state}`;
   statusText.textContent = label;
-  statusText.style.color = state === "connected" ? "#4caf50"
-                         : state === "connecting" ? "#ff9800"
-                         : "#555";
+  // The colour comes from the scheme tokens; the state is the only thing set here.
+  statusText.dataset.state = state;
 }
 
 // "connected · N peers" — the live count lets you watch peers drop and reconnect
@@ -2771,23 +2785,23 @@ interface SecureField { label: string; type: "password" | "text" | "textarea"; p
 function confirmDialog(title: string, body: string, okLabel = "OK"): Promise<boolean> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
-    overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px";
+    overlay.className = "qos-dialog-overlay";
     const card = document.createElement("div");
-    card.style.cssText = "background:#1b1d23;color:#e8e8ea;border:1px solid #3a3d46;border-radius:10px;max-width:440px;width:100%;padding:18px 18px 14px;box-shadow:0 8px 40px rgba(0,0,0,.5);font:14px/1.5 system-ui,sans-serif";
+    card.className = "qos-dialog";
     const h = document.createElement("div");
     h.textContent = title;
-    h.style.cssText = "font-weight:600;font-size:15px;margin-bottom:8px";
+    h.className = "qos-dialog-title";
     const p = document.createElement("div");
     p.textContent = body;
-    p.style.cssText = "font-size:13px;opacity:.85;white-space:pre-wrap;margin-bottom:14px";
+    p.className = "qos-dialog-body";
     const row = document.createElement("div");
-    row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
+    row.className = "qos-dialog-row";
     const cancel = document.createElement("button");
     cancel.textContent = "Cancel";
-    cancel.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 14px;cursor:pointer";
+    cancel.className = "qos-dialog-secondary";
     const ok = document.createElement("button");
     ok.textContent = okLabel;
-    ok.style.cssText = "background:#3b6ef5;color:#fff;border:none;border-radius:6px;padding:7px 14px;cursor:pointer;font-weight:600";
+    ok.className = "qos-dialog-primary";
     row.append(cancel, ok);
     card.append(h, p, row);
     overlay.appendChild(card);
@@ -2816,37 +2830,37 @@ function confirmDialog(title: string, body: string, okLabel = "OK"): Promise<boo
 function secureDialog(title: string, fields: SecureField[], submitLabel = "OK"): Promise<string[] | null> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
-    overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px";
+    overlay.className = "qos-dialog-overlay";
     const card = document.createElement("div");
-    card.style.cssText = "background:#1b1d23;color:#e8e8ea;border:1px solid #3a3d46;border-radius:10px;max-width:440px;width:100%;padding:18px 18px 14px;box-shadow:0 8px 40px rgba(0,0,0,.5);font:14px/1.5 system-ui,sans-serif";
+    card.className = "qos-dialog";
     const h = document.createElement("div");
     h.textContent = title;
-    h.style.cssText = "font-weight:600;font-size:15px;margin-bottom:12px";
+    h.className = "qos-dialog-title";
     card.appendChild(h);
 
     const inputs: (HTMLInputElement | HTMLTextAreaElement)[] = [];
     for (const f of fields) {
       const lab = document.createElement("label");
       lab.textContent = f.label;
-      lab.style.cssText = "display:block;font-size:12px;opacity:.8;margin:8px 0 4px";
+      lab.className = "qos-dialog-label";
       card.appendChild(lab);
       const el = document.createElement(f.type === "textarea" ? "textarea" : "input") as HTMLInputElement | HTMLTextAreaElement;
       if (f.type !== "textarea") (el as HTMLInputElement).type = f.type;
       if (f.placeholder) el.placeholder = f.placeholder;
       if (f.value) el.value = f.value;
-      el.style.cssText = "width:100%;box-sizing:border-box;background:#0f1013;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:8px 10px;font:13px/1.4 ui-monospace,monospace" + (f.type === "textarea" ? ";min-height:70px;resize:vertical" : "");
+      el.className = f.type === "textarea" ? "qos-dialog-textarea" : "qos-dialog-input";
       card.appendChild(el);
       inputs.push(el);
     }
 
     const btnRow = document.createElement("div");
-    btnRow.style.cssText = "display:flex;gap:8px;justify-content:flex-end;margin-top:14px";
+    btnRow.className = "qos-dialog-row";
     const cancelBtn = document.createElement("button");
     cancelBtn.textContent = "Cancel";
-    cancelBtn.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 14px;cursor:pointer";
+    cancelBtn.className = "qos-dialog-secondary";
     const okBtn = document.createElement("button");
     okBtn.textContent = submitLabel;
-    okBtn.style.cssText = "background:#3b6ef5;color:#fff;border:none;border-radius:6px;padding:7px 14px;cursor:pointer;font-weight:600";
+    okBtn.className = "qos-dialog-primary";
     btnRow.appendChild(cancelBtn);
     btnRow.appendChild(okBtn);
     card.appendChild(btnRow);
@@ -10201,6 +10215,8 @@ function initUx(): void {
     button: document.getElementById("settings-btn"),
     experience: () => experience,
     onChange: (exp) => applyExperience(exp),
+    appearance: () => appearance,
+    onAppearanceChange: (a) => applyAppearance(a),
     run: (text) => { msgInput.value = text; send(); },
     roomSuggestion: () => suggestedTierFor(activeRoom.roomId),
     roomName: () => roomDisplayName(activeRoom.roomId),
@@ -11129,8 +11145,7 @@ function renderPolls(): void {
   for (const poll of [...pollStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
     const li = document.createElement("li");
     const nb = Object.keys(poll.ballots).length;
-    li.className = "row-item";
-    li.style.cssText = "font-size:0.7rem;color:#aaa;padding:0.3rem 0;border-bottom:1px solid #1a1a1a;";
+    li.className = "row-item list-row";
     const label = document.createElement("span");
     label.textContent = `${poll.status === "open" ? "●" : "✓"} ${poll.question.slice(0, 24)} (${poll.options.length}◦ ${nb}✓)`;
     label.style.cursor = "pointer";
@@ -11677,8 +11692,7 @@ function renderGroups(): void {
   govListEl.innerHTML = "";
   for (const g of [...groupStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
     const li = document.createElement("li");
-    li.className = "row-item";
-    li.style.cssText = "font-size:0.7rem;color:#aaa;padding:0.3rem 0;border-bottom:1px solid #1a1a1a;";
+    li.className = "row-item list-row";
     const label = document.createElement("span");
     label.style.cursor = "pointer"; label.style.flex = "1";
     const open = g.issues.filter((i) => i.status === "open" && i.pollId).length;
