@@ -215,6 +215,18 @@ jobs:
       - name: Room names test
         run: node packages/browser/test/room-names.test.mjs
 
+      # Experience tiers (Simple / Advanced / Expert): legacy migration is never
+      # silent, pack defaults, fail-closed command mapping (every SLASH_COMMANDS /
+      # CMD_HELP / handleCommand case has a tier), help filtering, and the rule
+      # that an off pack still shows content that actually arrived.
+      - name: Experience tiers test
+        run: node packages/browser/test/tiers.test.mjs
+
+      # The toolbar and command palette: argument collection, the filtered
+      # experience view, and the tier surface each action belongs to.
+      - name: Command palette test
+        run: node packages/browser/test/palette.test.mjs
+
       # `/goal` is identity-scoped and local-only; corrupt storage is tolerated,
       # and only the explicit share snapshot leaves the store.
       - name: Goal store test

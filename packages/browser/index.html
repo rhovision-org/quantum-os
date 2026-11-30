@@ -6,13 +6,24 @@
   <meta name="description" content="QuantumOS (QOS): an intelligent gateway to each other and everything — the rho ZFA peer-to-peer layer, proven secure. No server, no accounts: possessing a capability token is authorization." />
   <title>QuantumOS — P2P Room</title>
   <link rel="icon" type="image/svg+xml" href="/qos-icon.svg" />
-  <!-- Geek level (src/geek.ts), applied before first paint so a "low" page
-       never flashes the full one. -->
+  <!-- Experience tier (src/tiers.ts), applied before first paint so a Simple
+       page never flashes the full one. This mirrors the migration in
+       resolveExperience(): no qos-tier + any legacy qos-* state means an
+       existing browser, which app.ts asks about once (Expert pre-selected). -->
   <script>
     try {
-      var g = localStorage.getItem("qos-geek-level");
-      document.documentElement.dataset.geek = (g === "low" || g === "high") ? g : "medium";
-    } catch (e) { document.documentElement.dataset.geek = "medium"; }
+      var t = localStorage.getItem("qos-tier");
+      if (t !== "simple" && t !== "advanced" && t !== "expert") {
+        var g = localStorage.getItem("qos-geek-level");
+        if (g === "low") t = "simple";
+        else if (g || localStorage.getItem("qos-name")
+                 || localStorage.getItem("qos-joined-rooms")
+                 || localStorage.getItem("qos-dyncap-state")
+                 || localStorage.getItem("qos-active-room")) t = "expert";
+        else t = "simple";
+      }
+      document.documentElement.dataset.tier = t;
+    } catch (e) { document.documentElement.dataset.tier = "simple"; }
   </script>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -573,39 +584,77 @@
       content:attr(data-label); font-size:0.62rem; color:#b9c4c1; white-space:nowrap;
     }
 
-    /* ── Geek level (src/geek.ts) ─────────────────────────────────────────────
-       `.geek-med` needs medium or above; `.geek-low` is shown only at low. */
-    html[data-geek="low"] .geek-med { display:none !important; }
-    html:not([data-geek="low"]) .geek-low { display:none !important; }
+    /* ── Experience tiers (src/tiers.ts) ──────────────────────────────────────
+       A tier is a display setting, not an authorization boundary. Static
+       `data-tier-min` / `data-tier-max` rules handle first paint; tiers.ts
+       toggles `.qos-hidden` for feature packs and anything dynamic. */
+    html[data-tier="simple"] [data-tier-min="advanced"],
+    html[data-tier="simple"] [data-tier-min="expert"],
+    html[data-tier="advanced"] [data-tier-min="expert"],
+    html[data-tier="expert"] [data-tier-max="advanced"],
+    html:not([data-tier="simple"]) [data-tier-max="simple"],
+    html[data-tier="simple"] [data-label-tier="advanced"],
+    html:not([data-tier="simple"]) [data-label-tier="simple"] { display:none !important; }
+    .qos-hidden { display:none !important; }
+    /* Ask is everywhere, but only when an AI agent is actually in the room. */
+    html:not([data-agent-live="yes"]) [data-feature="assistant"] { display:none !important; }
 
-    .geek-toggle { margin-left:auto; display:flex; align-items:stretch; border:1px solid #2a2a2a; border-radius:6px; overflow:hidden; font-size:0.65rem; flex:none; }
-    .geek-cap { color:#777; padding:0.3rem 0.55rem; white-space:nowrap; }
-    .geek-opt { background:none; border:0; border-left:1px solid #2a2a2a; color:#888; font-family:inherit; font-size:inherit; padding:0.3rem 0.6rem; cursor:pointer; text-transform:capitalize; }
-    .geek-opt:hover { color:#ccc; background:#151515; }
-    .geek-opt.on { background:#1e3a3a; color:#7fdbca; }
-    @media (max-width: 640px) {
-      .geek-cap { font-size:0; padding:0.3rem 0.4rem; }
-      .geek-cap::before { content:"🤓"; font-size:0.8rem; }
-      .geek-opt { padding:0.3rem 0.45rem; }
+    .settings-btn {
+      margin-left:auto; display:flex; align-items:center; gap:0.4rem; flex:none;
+      background:#141414; border:1px solid #2a2a2a; border-radius:6px; color:#bdbdbd;
+      font-family:inherit; font-size:0.68rem; padding:0.3rem 0.55rem; cursor:pointer;
     }
+    .settings-btn:hover { border-color:#2a5a5a; color:#7fdbca; }
+    .settings-tier { text-transform:capitalize; }
+    @media (max-width: 640px) { .settings-tier { display:none; } }
 
-    /* Low: the same room with less on screen. Fonts, buttons and borders are
-       the other levels'; only the background colours differ. Nothing here
-       removes a capability — every command still works when typed. */
-    html[data-geek="low"] body { background:#1a1d21; }
-    html[data-geek="low"] header,
-    html[data-geek="low"] .tab-bar { background:#121016; }
-    html[data-geek="low"] .sidebar { background:#19171d; }
-    html[data-geek="low"] .share-row,
-    html[data-geek="low"] .actions-row { background:#1a1d21; }
-    html[data-geek="low"] .welcome,
-    html[data-geek="low"] #msg-input { background:#222529; }
-    html[data-geek="low"] .call-bar { background:#0b0c0e; }
-    /* The toolbar keeps what a conversation needs; the rest is still a `/` away. */
-    html[data-geek="low"] .action-btn[data-action="rholang"],
-    html[data-geek="low"] .action-btn[data-action="estimate"],
-    html[data-geek="low"] .action-btn[data-action="commands"],
-    html[data-geek="low"] .action-btn[data-action="other"] { display:none; }
+    /* Settings is the one place to change Experience, packs and identity. */
+    .settings-overlay {
+      position:fixed; inset:0; z-index:400; background:rgba(0,0,0,0.62);
+      display:flex; align-items:flex-start; justify-content:center; padding:1rem; overflow:auto;
+    }
+    .settings-card {
+      width:min(660px, 100%); margin:auto; background:#141414; border:1px solid #2a2a2a;
+      border-radius:10px; padding:1rem 1.1rem; color:#cfcfcf; font-size:0.78rem; line-height:1.55;
+    }
+    .settings-head { display:flex; align-items:center; gap:0.5rem; margin-bottom:0.7rem; }
+    .settings-head h2 { color:#7fdbca; font-size:0.95rem; flex:1; }
+    .settings-close {
+      background:none; border:1px solid #2a2a2a; border-radius:4px; color:#9a9a9a;
+      font-family:inherit; font-size:0.8rem; padding:0.1rem 0.45rem; cursor:pointer;
+    }
+    .settings-close:hover { color:#fff; border-color:#555; }
+    .settings-section { border-top:1px solid #222; padding:0.65rem 0 0.25rem; margin-top:0.55rem; }
+    .settings-section:first-of-type { border-top:0; margin-top:0; }
+    .settings-section h3 { color:#aae0d5; font-size:0.74rem; margin-bottom:0.35rem; text-transform:uppercase; letter-spacing:0.04em; }
+    .settings-section p { color:#888; font-size:0.7rem; margin-bottom:0.45rem; }
+    .settings-radio, .settings-pack {
+      display:flex; align-items:flex-start; gap:0.5rem; padding:0.35rem 0.45rem;
+      border:1px solid #222; border-radius:6px; margin:0.3rem 0; cursor:pointer;
+    }
+    .settings-radio:hover, .settings-pack:hover { border-color:#2a5a5a; background:#151818; }
+    .settings-radio.on, .settings-pack.on { border-color:#2a5a5a; background:#10201f; }
+    .settings-radio input, .settings-pack input { margin-top:0.2rem; accent-color:#7fdbca; }
+    .settings-radio .t { color:#e0e0e0; font-weight:600; text-transform:capitalize; }
+    .settings-radio .d { color:#888; font-size:0.68rem; }
+    .settings-row { display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; }
+    .settings-chip { border:1px solid #2a5a5a; border-radius:4px; background:#10201f; color:#7fdbca; padding:0.15rem 0.45rem; font-size:0.68rem; }
+    .settings-btn-sm { background:#141414; border:1px solid #2a2a2a; border-radius:4px; color:#bdbdbd; font-family:inherit; font-size:0.68rem; padding:0.2rem 0.5rem; cursor:pointer; }
+    .settings-btn-sm:hover { border-color:#2a5a5a; color:#7fdbca; }
+    .settings-footer { border-top:1px solid #222; margin-top:0.75rem; padding-top:0.5rem; color:#666; font-size:0.64rem; }
+    .settings-footer a { color:#7fdbca; }
+
+    /* Simple: the same room with less on screen. Fonts, buttons and borders
+       are the other tiers'; only the background colours differ. */
+    html[data-tier="simple"] body { background:#1a1d21; }
+    html[data-tier="simple"] header,
+    html[data-tier="simple"] .tab-bar { background:#121016; }
+    html[data-tier="simple"] .sidebar { background:#19171d; }
+    html[data-tier="simple"] .share-row,
+    html[data-tier="simple"] .actions-row { background:#1a1d21; }
+    html[data-tier="simple"] .welcome,
+    html[data-tier="simple"] #msg-input { background:#222529; }
+    html[data-tier="simple"] .call-bar { background:#0b0c0e; }
 
     /* Polls */
     .msg.poll-msg { display:block; }
@@ -634,6 +683,10 @@
     .poll-ctlbtn.poll-remove:hover { background:#3a1e1e; color:#ff7a7a; }
     select.poll-ctlbtn { appearance:none; -webkit-appearance:none; padding-right:0.45rem; }
     select.poll-ctlbtn option { background:#141414; color:#bdbdbd; }
+    /* A group's delegated-vote summary, under its row list. */
+    .delegation-summary { color:#888; font-size:0.66rem; line-height:1.5; margin-top:0.3rem; }
+    .delegation-summary:empty { display:none; }
+
     /* Sidebar list rows with a hover-reveal ✕ remove control. */
     .row-item { display:flex; align-items:center; gap:0.4rem; }
     .row-label { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; }
@@ -643,6 +696,15 @@
     .poll-add { display:flex; gap:0.4rem; margin:0.35rem 0 0.1rem; }
     .poll-add-input { flex:1; background:#0a0a0a; border:1px solid #2a2a2a; border-radius:4px; color:#e0e0e0; font-family:inherit; font-size:0.7rem; padding:0.25rem 0.45rem; }
     .poll-add-input:focus { outline:none; border-color:#2a5a5a; }
+
+    /* Estimate card — Simple's click-through group number. */
+    .estimate-card { border:1px solid #2a2a2a; border-radius:8px; background:#0e0e0e; padding:0.6rem 0.7rem; margin:0.4rem 0; max-width:440px; }
+    .estimate-card .estimate-q { color:#fff; font-weight:600; margin-bottom:0.4rem; font-size:0.82rem; }
+    .estimate-card .estimate-stat { color:#9a9a9a; font-size:0.72rem; margin:0.2rem 0; }
+    .estimate-card .estimate-stat b { color:#7fdbca; font-weight:600; }
+    .estimate-row { display:flex; gap:0.4rem; margin-top:0.4rem; }
+    .estimate-input { flex:1; background:#0a0a0a; border:1px solid #2a2a2a; border-radius:4px; color:#e0e0e0; font-family:inherit; font-size:0.72rem; padding:0.25rem 0.45rem; }
+    .estimate-input:focus { outline:none; border-color:#2a5a5a; }
 
     /* Onboarding / empty state */
     .welcome { color:#9a9a9a; font-size:0.78rem; line-height:1.7; border:1px dashed #262626; border-radius:8px; padding:1rem 1.1rem; margin:0.5rem 0; }
@@ -658,16 +720,19 @@
   <header>
     <button id="sidebar-toggle" aria-label="Toggle sidebar">☰</button>
     <h1><img class="logo" src="/qos-logo.svg" alt="QuantumOS" width="2200" height="500"></h1>
-    <span class="tag geek-med" title="An intelligent gateway to each other and everything — the rho ZFA p2p layer, proven secure.">gateway to each other and everything · rho ZFA p2p, proven secure</span>
-    <a href="https://github.com/rhovision-org/quantum-os#readme" class="geek-med"
+    <span class="tag" data-feature="chrome" data-tier-min="advanced" title="An intelligent gateway to each other and everything — the rho ZFA p2p layer, proven secure.">gateway to each other and everything · rho ZFA p2p, proven secure</span>
+    <a href="https://github.com/rhovision-org/quantum-os#readme" data-feature="chrome" data-tier-min="advanced"
        target="_blank" rel="noopener"
        style="font-size:0.65rem;color:#555;text-decoration:none;white-space:nowrap;"
        onmouseover="this.style.color='#7fdbca'" onmouseout="this.style.color='#555'">readme ↗</a>
-    <a href="https://github.com/rhovision-org/quantum-os/issues/new" class="geek-med"
+    <a href="https://github.com/rhovision-org/quantum-os/issues/new" data-feature="chrome" data-tier-min="advanced"
        target="_blank" rel="noopener"
        style="font-size:0.65rem;color:#555;text-decoration:none;white-space:nowrap;margin-left:0.6rem;"
        onmouseover="this.style.color='#7fdbca'" onmouseout="this.style.color='#555'">new issue ↗</a>
-    <div id="geek-toggle" class="geek-toggle"></div>
+    <button id="settings-btn" class="settings-btn" aria-haspopup="dialog" aria-controls="settings-panel"
+            title="Settings — Experience, features and identity">
+      <span aria-hidden="true">⚙</span><span id="settings-tier" class="settings-tier">Simple</span>
+    </button>
   </header>
 
   <div class="sidebar-overlay" id="sidebar-overlay"></div>
@@ -685,30 +750,30 @@
 
   <div class="layout">
     <div class="sidebar" id="sidebar">
-      <div>
+      <div data-feature="name">
         <h2>Your name</h2>
         <input id="my-name" type="text" placeholder="set a display name…"
                style="width:100%;background:#111;border:1px solid #333;border-radius:4px;
                       color:#e0e0e0;font-family:inherit;font-size:0.7rem;padding:0.4rem 0.5rem;" />
       </div>
 
-      <div class="geek-med">
+      <div data-feature="peer-id" data-tier-min="expert">
         <h2>Your ID</h2>
         <div class="id-box" id="my-id">generating…</div>
       </div>
 
-      <div class="geek-med">
+      <div data-feature="room-id" data-tier-min="expert">
         <h2>Room</h2>
         <div class="id-box" id="room-id">—</div>
       </div>
 
-      <div>
-        <h2 class="geek-med">Signaling</h2>
+      <div data-feature="connect">
+        <h2 data-feature="signaling" data-tier-min="expert">Signaling</h2>
         <div class="signal-row">
-          <input id="signal-url" class="geek-med" type="text" value="wss://quantum-os-signaling.onrender.com" />
+          <input id="signal-url" data-feature="signaling" data-tier-min="expert" type="text" value="wss://quantum-os-signaling.onrender.com" />
           <button id="connect-btn">Connect</button>
         </div>
-        <div class="geek-med" style="margin-top:0.4rem; font-size:0.65rem; display:flex; align-items:center; gap:0.4rem;">
+        <div data-feature="signaling" data-tier-min="expert" style="margin-top:0.4rem; font-size:0.65rem; display:flex; align-items:center; gap:0.4rem;">
           <span style="color:#555; white-space:nowrap;">STUN:</span>
           <input id="stun-url" type="text" value="stun:stun.l.google.com:19302"
             style="flex:1; font-size:0.65rem; background:#111; color:#ccc; border:1px solid #333; border-radius:3px; padding:2px 4px;" />
@@ -719,53 +784,54 @@
         </div>
       </div>
 
-      <div>
-        <h2><span class="geek-med">Peers</span><span class="geek-low">People here</span> (<span id="peer-count">0</span>)</h2>
+      <div data-feature="people">
+        <h2><span data-label-tier="advanced">Peers</span><span data-label-tier="simple">People here</span> (<span id="peer-count">0</span>)</h2>
         <ul id="peer-list"></ul>
       </div>
 
-      <div id="library-block">
-        <h2><span class="geek-med">Library</span><span class="geek-low">Files</span> (<span id="library-count">0</span>)</h2>
+      <div id="library-block" data-feature="files">
+        <h2><span data-label-tier="advanced">Library</span><span data-label-tier="simple">Files</span> (<span id="library-count">0</span>)</h2>
         <ul id="library-list" style="list-style:none; max-height:10rem; overflow-y:auto;"></ul>
         <div class="lib-drop" id="library-drop">drop files here to add them</div>
       </div>
 
-      <div class="geek-med">
-        <h2>Lemmas (<span id="lemma-count">0</span>)</h2>
+      <div id="lemmas-block" data-feature="decisions">
+        <h2><span data-label-tier="simple">Decisions</span><span data-label-tier="advanced">Lemmas</span> (<span id="lemma-count">0</span>)</h2>
         <ul id="lemma-list" style="list-style:none; max-height:8rem; overflow-y:auto;"></ul>
       </div>
 
-      <div class="geek-med">
+      <div data-feature="currencies" data-tier-min="advanced">
         <h2>Currencies (<span id="currency-count">0</span>)</h2>
         <ul id="currency-list" style="list-style:none; max-height:6rem; overflow-y:auto;"></ul>
       </div>
 
-      <div class="geek-med">
+      <div data-feature="notes" data-tier-min="advanced">
         <h2>Notes (<span id="note-count">0</span>)</h2>
         <ul id="note-list" style="list-style:none; max-height:8rem; overflow-y:auto;"></ul>
       </div>
 
-      <div>
+      <div data-feature="polls">
         <h2>Polls (<span id="poll-count">0</span>)</h2>
         <ul id="poll-list" style="list-style:none; max-height:8rem; overflow-y:auto;"></ul>
       </div>
 
-      <div class="geek-med">
+      <div data-feature="commands" data-tier-min="advanced">
         <h2>Commands (<span id="macro-count">0</span>)</h2>
         <ul id="macro-list" style="list-style:none; max-height:8rem; overflow-y:auto;"></ul>
       </div>
 
-      <div class="geek-med">
+      <div data-feature="governance" data-tier-min="advanced">
         <h2>Governance (<span id="gov-count">0</span>)</h2>
         <ul id="gov-list" style="list-style:none; max-height:8rem; overflow-y:auto;"></ul>
+        <div id="delegation-summary" data-feature="delegation" data-tier-min="advanced" class="delegation-summary"></div>
       </div>
 
-      <div class="geek-med">
+      <div data-feature="room-process" data-tier-min="expert">
         <h2>Room Process</h2>
         <div class="id-box" id="room-process" style="white-space:pre;">—</div>
       </div>
 
-      <div class="app-version geek-med">
+      <div class="app-version" data-feature="app-version" data-tier-min="expert">
         <a href="https://github.com/rhovision-org/quantum-os" target="_blank" rel="noopener"
            >rhovision-org/quantum-os</a><span id="app-version">—</span>
       </div>
@@ -773,12 +839,12 @@
 
     <div class="main">
       <div class="share-row">
-        <span class="geek-med">Share room:</span>
-        <a id="share-link" class="geek-med" href="#">—</a>
-        <button id="copy-btn" class="geek-med">copy</button>
-        <button id="hide-btn" class="geek-med" title="Show or hide the room capability">👁</button>
-        <span class="geek-low">Invite people:</span>
-        <button id="invite-btn" class="geek-low" title="Anyone with this link can join the room">🔗 Copy invite link</button>
+        <span data-feature="share-cap" data-tier-min="expert">Share room:</span>
+        <a id="share-link" data-feature="share-cap" data-tier-min="expert" href="#">—</a>
+        <button id="copy-btn" data-feature="share-cap" data-tier-min="expert">copy</button>
+        <button id="hide-btn" data-feature="share-cap" data-tier-min="expert" title="Show or hide the room capability">👁</button>
+        <span data-feature="invite" data-tier-max="advanced">Invite people:</span>
+        <button id="invite-btn" data-feature="invite" data-tier-max="advanced" title="Anyone with this link can join the room">🔗 Copy invite link</button>
       </div>
 
       <div id="actions-row" class="actions-row"></div>
