@@ -314,12 +314,13 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: scripts/qos-cli/package-lock.json
 
       - name: Install qos-cli dependencies
         working-directory: scripts/qos-cli
-        run: npm ci --no-audit --no-fund
+        # package-lock.json is intentionally gitignored in this directory, so a
+        # fresh checkout has no lockfile for `npm ci` (or setup-node's npm
+        # cache) to use.
+        run: npm install --no-audit --no-fund
 
       - name: Exec-worker room e2e
         working-directory: scripts/qos-cli
