@@ -74,7 +74,7 @@ carry, extracted exactly when it is fair and decisively resolved
   ([QLF_as_Intelligence.md §8](https://github.com/rhovision-org/quantum-logical-framework/blob/main/QLF_as_Intelligence.md)).
 - **For people, the bit is a ceiling to aim for, not a guarantee.** The theorem is about one binary
   observation of a binary target under a prior, not about a vote. A room gets the full bit only when it
-  names the binary question it is uncertain about, holds a prior of 1/2 *on that question* (near 1/2 approaches the bound; exactly 1/2 reaches it) (an
+  names the binary question it is uncertain about, holds a prior of exactly 1/2 *on that question* (a prior near 1/2 only approaches the bound, and an
   evenly split vote is not the same thing), and then makes an observation that settles it decisively.
   On average it cannot learn more than one bit from one such observation; a surprising answer can move
   belief further on a single occasion (`pointwise_bound_false`). So good facilitation states the binary
