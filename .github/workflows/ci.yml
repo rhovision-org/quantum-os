@@ -112,6 +112,9 @@ jobs:
       - name: Agent chat history selftest
         run: node scripts/qos-cli/chat-history.mjs --selftest
 
+      - name: Chat mention parser selftest
+        run: node scripts/qos-cli/mentions.mjs --selftest
+
       - name: Locker selftest
         run: node packages/browser/src/locker.js --selftest
 
@@ -211,6 +214,11 @@ jobs:
       # the #/slug address, and invite links that carry the name.
       - name: Room names test
         run: node packages/browser/test/room-names.test.mjs
+
+      # `/wiki`: real fedWiki pages round-trip losslessly and their journals
+      # replay; forks, diff, three-way merge and who may write each key.
+      - name: Federated Wiki pages (lossless fedWiki round trip, journal replay, forks, merge, proposals)
+        run: node packages/browser/test/wiki.test.mjs
 
       # `/goal` is identity-scoped and local-only; corrupt storage is tolerated,
       # and only the explicit share snapshot leaves the store.
