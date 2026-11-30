@@ -40,6 +40,7 @@ QLF slash commands:
   /pass <n> <peer> — transfer @n directly to a named peer
   /note [sub]      — promissory notes (declare|grant [| terms]|pass|redeem|terms|accept|split|merge|balance)
   /poll [sub]      — group vote: new <q> [| seeds] [ranked] · add · vote · status · lock · close · remove · list
+  /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · export
   /estimate [sub]  — robust group numeric estimate: new <q> · <number> · status · close (median)
   /gov [sub]       — liquid-democracy + liquid-trust groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · say · status
   /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list
@@ -68,6 +69,12 @@ and the creator closes it for a deterministic, joiner-local tally. `/estimate` a
 whale-resistant **median** group estimate (`new <q>` · `<number>` · `status` · `close`).
 See [Group_Decisions.md](../Group_Decisions.md) for the full family of decision processes the
 interface supports.
+
+**Shared pages** — `/wiki` gives a room Federated Wiki pages: `/wiki new Lunch Plan | Pizza`,
+then anyone edits from the page card. Editing a page you don't own forks it into your own
+voice instead of overwriting it, and a Voices bar switches between the canonical page and
+every fork. Pages are fedWiki's own JSON, so `/wiki import <url>` reads a page from any
+fedWiki site and `/wiki export` writes one back. See [wiki.md](wiki.md).
 
 **Portable identity** — your identity is a hash-only **dyncap** anchor (`anchor = SHA-256(seed)`)
 that peers pin on first contact; by default the 32-byte seed lives only in this browser's storage,

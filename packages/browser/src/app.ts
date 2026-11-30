@@ -64,6 +64,7 @@ import { transcriptForSync, sanitizeTranscript, mergeTranscript, needsTimeMark, 
          type TranscriptLine } from "./chat-view.js";
 import { qucalcSearch, qucalcSolve,
          type SearchDone as QucalcSearchDone } from "./qucalc-search.js";
+import * as wiki from "./wiki";
 import { checkRoomName, slugify, findRoomBySlug, parseRoomHash, buildRoomHash,
          nameFromInvite, ROOM_NAME_MAX } from "./room-names.js";
 
@@ -286,6 +287,8 @@ interface ProbeWindow {
 type ChatKind = "peer" | "self" | "system";
 interface ChatLine {
   from: string; text: string; kind: ChatKind; label?: string; media?: MediaAttachment; pollId?: string; groupId?: string; issueId?: string;
+  /** A Federated Wiki page card: the key of the voice it opened on (wiki.ts). */
+  wikiKey?: string;
   /** When this browser saw it (epoch ms). Older saved lines have none and get no time mark. */
   at?: number;
   /** A conversation line (typed chat, ours or a peer's) — what `sync-chat` hands a joiner. */
@@ -352,6 +355,10 @@ interface RoomContext {
   // actually holding the bytes for (local — nobody else's business to be told
   // until they ask).
   libraryStore: Map<string, LibraryEntry>;
+  /** Federated Wiki pages, every voice: `<scope>/<slug>` → entry (wiki.ts). Public, gossiped. */
+  wikiStore: Map<string, wiki.WikiEntry>;
+  /** Proposals to fold a fork into its canonical page, with their votes (wiki.ts). */
+  wikiProposals: Map<string, wiki.WikiProposal>;
   heldFiles: Set<string>;
   /** hash → peers here who say they hold it. Live state: never persisted, and
    *  emptied of a peer the moment it leaves. */
@@ -430,6 +437,8 @@ function createRoom(roomId: string): RoomContext {
     unreachableWarned: new Set(),
     peerSeenAt: new Map(),
     libraryStore: new Map(),
+    wikiStore: new Map(),
+    wikiProposals: new Map(),
     heldFiles: new Set(),
     fileHolders: new Map(),
     holderSeen: new Map(),
@@ -512,6 +521,8 @@ let pendingJoins: Map<string, ReturnType<typeof setTimeout>> = new Map();
 let unreachableWarned: Set<string> = new Set();
 let peerSeenAt: Map<string, number> = new Map();
 let libraryStore: Map<string, LibraryEntry> = new Map();
+let wikiStore: Map<string, wiki.WikiEntry> = new Map();
+let wikiProposals: Map<string, wiki.WikiProposal> = new Map();
 let heldFiles: Set<string> = new Set();
 let fileHolders: Map<string, Set<string>> = new Map();
 let holderSeen: Map<string, number> = new Map();
@@ -579,6 +590,8 @@ function setActiveRoom(ctx: RoomContext): void {
   unreachableWarned  = ctx.unreachableWarned;
   peerSeenAt         = ctx.peerSeenAt;
   libraryStore       = ctx.libraryStore;
+  wikiStore          = ctx.wikiStore;
+  wikiProposals      = ctx.wikiProposals;
   heldFiles          = ctx.heldFiles;
   fileHolders        = ctx.fileHolders;
   holderSeen         = ctx.holderSeen;
@@ -1553,6 +1566,12 @@ function renderChatLine(line: ChatLine): void {
     messagesEl.appendChild(div);
     return;
   }
+  if (line.wikiKey) {
+    div.className = "msg wiki-msg";
+    div.appendChild(buildWikiCard(line.wikiKey));
+    messagesEl.appendChild(div);
+    return;
+  }
   if (line.groupId && line.issueId) {
     div.className = "msg gov-msg";
     renderIssueCardInto(div, line.groupId, line.issueId);
@@ -1802,6 +1821,7 @@ function loadRoomState(ctx: RoomContext): void {
   loadLemmas();
   loadLibrary();
   renderLibrary();
+  loadWiki();
   loadNotes();
   loadPolls();
   loadGroups();
@@ -3992,6 +4012,7 @@ function handleCommand(raw: string): string[] {
         "  /note [sub]      — promissory notes (declare|grant [| terms]|pass|redeem|terms|accept|split|merge|balance)",
         "  /rdv [sub]       — n-party atomic rendezvous (swap|accept|reject|abort|list)",
         "  /poll [sub]      — group vote: new <q> [| seeds] [ranked] · add <opt> · vote · status · lock · close · remove · list",
+        "  /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · export",
         "  /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list",
         "  /gov <sub>       — liquid-democracy groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · uri · say · status",
         "  /dyncap [sub]    — hash-only dynamic capabilities (status|peers)",
@@ -7150,6 +7171,11 @@ function handleCommand(raw: string): string[] {
       break;
     }
 
+    case "wiki": {
+      handleWikiCommand(arg);
+      break;
+    }
+
     case "file":
     case "files": {
       // Verbs, not a feature. Each does one thing and answers in lines, so a
@@ -8743,6 +8769,22 @@ async function connect(): Promise<void> {
           }
           return;
         }
+        if (d.kind === "wiki-page" || d.kind === "sync-wiki") {
+          // Signed only: who may write a key is decided by the sender's anchor.
+          if (!d.dyncap) return;
+          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          const raws = d.kind === "wiki-page" ? [d.entry] : (Array.isArray(d.entries) ? d.entries as unknown[] : []);
+          receiveWikiEntries(from, raws, d.kind === "wiki-page");
+          return;
+        }
+        if (d.kind === "wiki-propose" || d.kind === "wiki-vote" || d.kind === "wiki-proposal-status" || d.kind === "sync-wiki-proposals") {
+          if (!d.dyncap) return;
+          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          receiveWikiProposalEnvelope(from, d);
+          return;
+        }
         if (d.kind === "poll-open") {
           const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
@@ -9310,6 +9352,10 @@ async function connect(): Promise<void> {
           const polls = Array.from(pollStore.values());
           signedSend(peerId, { kind: "sync-polls", polls });
         }
+        // Every voice of every wiki page, in envelopes kept well under the
+        // relay's frame cap (a page alone may be up to wiki.MAX_PAGE_BYTES).
+        for (const batch of wikiSyncBatches()) signedSend(peerId, { kind: "sync-wiki", entries: batch });
+        for (const batch of wikiProposalBatches()) signedSend(peerId, { kind: "sync-wiki-proposals", proposals: batch });
         if (libraryStore.size > 0) {
           // The index, never the bytes: a joiner learns what the room has and
           // asks for what it wants.
@@ -9547,7 +9593,7 @@ function send(): void {
     if (cmd !== "help" && cmd !== "dump") {
       sessionLog.push({ who: myName || "you", cmd, arg, summary: lines[0] ?? "" });
     }
-    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
+    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset" && cmd !== "wiki") {
       qpeer.broadcast({ kind: "qlf", cmd, arg, lines });
     }
     return;
@@ -10710,6 +10756,757 @@ function refreshPollCard(poll: Poll): void {
     if (inp) { inp.value = draft; inp.focus(); }
   }
   refreshIssueCardsForPoll(poll.id);   // keep a governance issue card's result in sync
+}
+
+// ---------------------------------------------------------------------------
+// Federated Wiki pages (`/wiki` — wiki.ts; quantum-os#358 Gate 1)
+//
+// A page is fedWiki's own JSON, kept losslessly. Every voice on a slug lives
+// side by side — the canonical page, each peer's fork, each import — and
+// editing a page you do not own forks it into your own scope first, so
+// nobody's version is ever overwritten. Who may write a key is wiki.acceptEntry:
+// a peer scope only by the anchor it names, anything else by its first writer.
+// Merger rules (how a fork is promoted to canonical) are Gate 2.
+// ---------------------------------------------------------------------------
+
+function saveWiki(): void {
+  try {
+    localStorage.setItem(`qos-wiki-${activeRoom.roomId}`, JSON.stringify(Object.fromEntries(wikiStore.entries())));
+  } catch { addMessage("", "  ⚠ wiki: this browser refused to save the room's pages (storage full?)", "system"); }
+}
+
+function saveWikiProposals(): void {
+  try {
+    localStorage.setItem(`qos-wiki-proposals-${activeRoom.roomId}`, JSON.stringify([...wikiProposals.values()]));
+  } catch { addMessage("", "  ⚠ wiki: this browser refused to save the room's proposals (storage full?)", "system"); }
+}
+
+function loadWiki(): void {
+  try {
+    for (const v of JSON.parse(localStorage.getItem(`qos-wiki-proposals-${activeRoom.roomId}`) || "[]") as unknown[]) {
+      const p = wiki.proposalFromWire(v);
+      if (p) wikiProposals.set(p.id, p);
+    }
+  } catch { /* ignore corrupt data */ }
+  const raw = localStorage.getItem(`qos-wiki-${activeRoom.roomId}`);
+  if (!raw) return;
+  try {
+    for (const v of Object.values(JSON.parse(raw) as Record<string, unknown>)) {
+      const e = wiki.entryFromWire(v);
+      if (e) wikiStore.set(e.key, e);
+    }
+  } catch { /* ignore corrupt data */ }
+}
+
+/** This browser's own wiki scope (`<name>.<anchor8>`), or null before the identity exists. */
+function myWikiScope(): string | null {
+  return dyncapState ? wiki.peerScope(myName || "peer", dyncapState.anchor) : null;
+}
+
+/** The store as sync-wiki batches, each comfortably inside one relay frame. */
+function wikiSyncBatches(): wiki.WikiEntry[][] {
+  const out: wiki.WikiEntry[][] = [];
+  let cur: wiki.WikiEntry[] = [], size = 0;
+  for (const e of wikiStore.values()) {
+    const n = JSON.stringify(e).length;
+    if (cur.length && size + n > 150_000) { out.push(cur); cur = []; size = 0; }
+    cur.push(e); size += n;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+/** Store a version of a page that this browser wrote, and tell the room. */
+function wikiPut(key: string, page: wiki.WikiPage, source?: string, approvals?: number): string | null {
+  if (!dyncapState) return "your identity is not ready yet";
+  const entry: wiki.WikiEntry = {
+    key, page, by: qpeer?.peerId ?? "", byLabel: myName || "", anchor: dyncapState.anchor,
+    at: Math.max(Date.now(), (wikiStore.get(key)?.at ?? 0) + 1),
+  };
+  if (source) entry.source = source;
+  else if (wikiStore.get(key)?.source) entry.source = wikiStore.get(key)!.source;
+  const keepApprovals = approvals ?? wikiStore.get(key)?.approvals;
+  if (keepApprovals !== undefined && keepApprovals !== wiki.DEFAULT_APPROVALS) entry.approvals = keepApprovals;
+  if (!wiki.entryFromWire(entry)) {
+    return wiki.serializePage(page).length > wiki.MAX_PAGE_BYTES
+      ? `the page is over ${Math.round(wiki.MAX_PAGE_BYTES / 1000)} KB, the most one room message carries`
+      : "that is not a page this room can hold";
+  }
+  const verdict = wiki.acceptEntry(wikiStore.get(key), entry, dyncapState.anchor);
+  if (verdict === "refused") return `${wiki.refOf(key)} belongs to someone else`;
+  wikiStore.set(key, entry);
+  saveWiki();
+  signedBroadcast({ kind: "wiki-page", entry });
+  refreshWikiCards(wiki.splitKey(key)!.slug);
+  return null;
+}
+
+function receiveWikiEntries(from: string, raws: unknown[], live: boolean): void {
+  const senderAnchor = dyncapChains.get(from)?.anchor;
+  for (const raw of raws) {
+    const e = wiki.entryFromWire(raw);
+    if (!e) continue;
+    const before = wikiStore.get(e.key);
+    const verdict = wiki.acceptEntry(before, e, senderAnchor);
+    if (verdict !== "added" && verdict !== "updated") continue;
+    wikiStore.set(e.key, e);
+    const k = wiki.splitKey(e.key)!;
+    refreshWikiCards(k.slug);
+    if (live && verdict === "added") {
+      const kind = wiki.scopeKind(k.scope);
+      if (kind === "peer") addMessage("", `  📄 ${e.byLabel || peerLabel(from)} forked ${k.slug} — /wiki show ${wiki.refOf(e.key)}`, "system");
+      else addWikiCard(e.key);
+    }
+  }
+  saveWiki();
+}
+
+/** Where an edit to `key` lands: the page itself when it is mine, else my fork of it (made now if need be). */
+function wikiEditTarget(key: string): { key: string; page: wiki.WikiPage; forked: boolean } | { error: string } {
+  const src = wikiStore.get(key);
+  if (!src) return { error: `no page ${wiki.refOf(key)}` };
+  if (!dyncapState) return { error: "your identity is not ready yet" };
+  if (src.anchor === dyncapState.anchor) return { key, page: src.page, forked: false };
+  const scope = myWikiScope()!;
+  const slug = wiki.splitKey(key)!.slug;
+  const mine = wiki.wikiKey(scope, slug);
+  const existing = wikiStore.get(mine);
+  if (existing) return { key: mine, page: existing.page, forked: false };
+  const k = wiki.splitKey(key)!;
+  const site = wiki.scopeKind(k.scope) === "ext" ? k.scope.slice(4) : undefined;
+  return { key: mine, page: wiki.forkPage(src.page, { site, key }, { author: wikiAuthor() }), forked: true };
+}
+
+function wikiAuthor(): wiki.Author {
+  return { by: myName || shortId(qpeer?.peerId ?? ""), anchor: dyncapState?.anchor };
+}
+
+/** Apply an edit to `key` (forking first if it is not mine). Returns the key written, or an error. */
+function wikiEdit(key: string, edit: (page: wiki.WikiPage) => wiki.WikiPage): { key: string; forked: boolean } | { error: string } {
+  const t = wikiEditTarget(key);
+  if ("error" in t) return t;
+  let next: wiki.WikiPage;
+  try { next = edit(t.page); } catch (err) { return { error: (err as Error).message }; }
+  const fail = wikiPut(t.key, next);
+  return fail ? { error: fail } : { key: t.key, forked: t.forked };
+}
+
+// --- Proposals: how a fork becomes the canonical page (wiki.ts tallyProposal) ---
+
+function wikiProposalBatches(): wiki.WikiProposal[][] {
+  const out: wiki.WikiProposal[][] = [];
+  let cur: wiki.WikiProposal[] = [], size = 0;
+  for (const p of wikiProposals.values()) {
+    const n = JSON.stringify(p).length;
+    if (cur.length && size + n > 150_000) { out.push(cur); cur = []; size = 0; }
+    cur.push(p); size += n;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+function proposalTallyOf(p: wiki.WikiProposal): wiki.Tally | null {
+  const canon = wikiStore.get(wiki.wikiKey("canonical", p.slug));
+  return canon ? wiki.tallyProposal(p, canon.anchor, wiki.requiredApprovals(canon)) : null;
+}
+
+function openProposalsFor(slug: string): wiki.WikiProposal[] {
+  return [...wikiProposals.values()].filter((p) => p.slug === slug && p.status === "open")
+    .sort((a, b) => a.at - b.at);
+}
+
+function receiveWikiProposalEnvelope(from: string, d: Record<string, unknown>): void {
+  const senderAnchor = dyncapChains.get(from)?.anchor;
+  if (!senderAnchor) return;
+  const touched = new Set<string>();
+  if (d.kind === "wiki-propose" || d.kind === "sync-wiki-proposals") {
+    const raws = d.kind === "wiki-propose" ? [d.proposal] : (Array.isArray(d.proposals) ? d.proposals as unknown[] : []);
+    for (const raw of raws) {
+      const p = wiki.proposalFromWire(raw);
+      if (!p) continue;
+      // A live proposal comes from its author; a synced one is relayed (like poll ballots).
+      if (d.kind === "wiki-propose" && p.anchor !== senderAnchor) continue;
+      const cur = wikiProposals.get(p.id);
+      if (!cur) {
+        wikiProposals.set(p.id, p);
+        touched.add(p.slug);
+        if (d.kind === "wiki-propose") addMessage("", `  📄 ${p.byLabel || peerLabel(from)} proposed their version of ${p.slug} — /wiki show ${p.slug} to approve or reject`, "system");
+      } else if (wiki.mergeProposal(cur, p)) touched.add(p.slug);
+    }
+  } else if (d.kind === "wiki-vote") {
+    const p = wikiProposals.get(String(d.id ?? ""));
+    const vote = d.vote === "approve" || d.vote === "reject" ? d.vote : null;
+    const at = typeof d.at === "number" ? d.at : 0;
+    if (!p || !vote || !at) return;
+    if (wiki.castVote(p, senderAnchor, vote, at, String(d.label ?? peerLabel(from)).slice(0, 80))) touched.add(p.slug);
+  } else if (d.kind === "wiki-proposal-status") {
+    const p = wikiProposals.get(String(d.id ?? ""));
+    if (!p || p.status !== "open") return;
+    const canon = wikiStore.get(wiki.wikiKey("canonical", p.slug));
+    if (d.status === "merged" && canon && canon.anchor === senderAnchor) p.status = "merged";
+    else if (d.status === "withdrawn" && p.anchor === senderAnchor) p.status = "withdrawn";
+    else return;
+    p.closedAt = typeof d.at === "number" ? d.at : Date.now();
+    addMessage("", `  📄 ${p.byLabel}'s version of ${p.slug} was ${p.status === "merged" ? "merged into the page" : "withdrawn"}`, "system");
+    touched.add(p.slug);
+  }
+  if (!touched.size) return;
+  saveWikiProposals();
+  for (const slug of touched) { settleWikiProposals(slug); refreshWikiCards(slug); }
+}
+
+/**
+ * If I own the canonical page and a proposal on it has been accepted, merge it
+ * now. Only the owner can write the canonical page, so only the owner's
+ * browser does this — on its own vote, or when the vote that tips it arrives.
+ */
+function settleWikiProposals(slug: string): void {
+  const canonKey = wiki.wikiKey("canonical", slug);
+  const canon = wikiStore.get(canonKey);
+  if (!canon || !dyncapState || canon.anchor !== dyncapState.anchor) return;
+  for (const p of openProposalsFor(slug)) {
+    if (proposalTallyOf(p)?.state !== "accepted") continue;
+    const cur = wikiStore.get(canonKey)!;
+    const r = wiki.mergeProposalInto(cur.page, canonKey, p, { author: wikiAuthor() });
+    const fail = wikiPut(canonKey, r.page);
+    if (fail) { addMessage("", `  ✗ wiki: couldn't merge ${p.byLabel}'s version: ${fail}`, "system"); continue; }
+    if (r.conflicts.length) archiveWikiDissent(slug, p, r.conflicts);
+    p.status = "merged";
+    p.closedAt = Date.now();
+    saveWikiProposals();
+    signedBroadcast({ kind: "wiki-proposal-status", id: p.id, status: "merged", at: p.closedAt });
+    addMessage("", `  📄 merged ${p.byLabel}'s version into ${wiki.refOf(canonKey)}${r.conflicts.length ? ` — ${r.conflicts.length} conflicting paragraph${r.conflicts.length === 1 ? "" : "s"} kept as they were; theirs saved in ${wiki.refOf(wiki.wikiKey("dissent", slug))}` : ""}`, "system");
+  }
+}
+
+/** Keep the proposed side of each conflict, with who wrote it, in `dissent/<slug>`. */
+function archiveWikiDissent(slug: string, p: wiki.WikiProposal, conflicts: wiki.MergeConflict[]): void {
+  const key = wiki.wikiKey("dissent", slug);
+  const existing = wikiStore.get(key);
+  let page = existing?.page ?? wiki.createPage(`${wikiStore.get(wiki.wikiKey("canonical", slug))?.page.title ?? slug} — dissent`, [], { author: wikiAuthor() });
+  for (const c of conflicts) {
+    if (!c.theirs) continue;
+    const item = { ...c.theirs, id: wiki.newItemId(), dissent: { from: p.forkKey, by: p.byLabel, proposal: p.id, item: c.id } } as wiki.WikiItem;
+    page = wiki.addItem(page, item, undefined, { author: wikiAuthor() });
+  }
+  const fail = wikiPut(key, page);
+  if (fail) addMessage("", `  ⚠ wiki: couldn't record the dissent: ${fail}`, "system");
+}
+
+function proposeWikiFork(forkKey: string): string | null {
+  const e = wikiStore.get(forkKey);
+  const k = wiki.splitKey(forkKey);
+  if (!e || !k || !dyncapState) return `no page ${wiki.refOf(forkKey)}`;
+  if (wiki.scopeKind(k.scope) !== "peer" || e.anchor !== dyncapState.anchor) return "you can propose only your own fork — edit the page to make one";
+  const canon = wikiStore.get(wiki.wikiKey("canonical", k.slug));
+  if (!canon) return `${k.slug} has no canonical page to propose to`;
+  if (canon.anchor === dyncapState.anchor) return "it's your page — edit it directly";
+  if (openProposalsFor(k.slug).some((p) => p.anchor === dyncapState!.anchor && p.at === e.at)) return "this version is already proposed";
+  for (const old of openProposalsFor(k.slug).filter((p) => p.anchor === dyncapState!.anchor)) withdrawWikiProposal(old, true);
+  const p: wiki.WikiProposal = {
+    id: wiki.proposalId(forkKey, e.at), slug: k.slug, forkKey, page: e.page,
+    by: qpeer?.peerId ?? "", byLabel: myName || "", anchor: dyncapState.anchor, at: e.at, votes: {}, status: "open",
+  };
+  wikiProposals.set(p.id, p);
+  saveWikiProposals();
+  signedBroadcast({ kind: "wiki-propose", proposal: p });
+  refreshWikiCards(k.slug);
+  return null;
+}
+
+function voteWikiProposal(p: wiki.WikiProposal, vote: wiki.Vote): string | null {
+  if (!dyncapState) return "your identity is not ready yet";
+  if (p.status !== "open") return `that proposal is ${p.status}`;
+  if (p.anchor === dyncapState.anchor) return "you can't vote on your own proposal — withdraw it instead";
+  const at = Date.now();
+  wiki.castVote(p, dyncapState.anchor, vote, at, myName || "");
+  saveWikiProposals();
+  signedBroadcast({ kind: "wiki-vote", id: p.id, vote, at, label: myName || "" });
+  settleWikiProposals(p.slug);
+  refreshWikiCards(p.slug);
+  return null;
+}
+
+function withdrawWikiProposal(p: wiki.WikiProposal, quiet = false): string | null {
+  if (!dyncapState || p.anchor !== dyncapState.anchor) return "only its author can withdraw a proposal";
+  if (p.status !== "open") return `that proposal is ${p.status}`;
+  p.status = "withdrawn";
+  p.closedAt = Date.now();
+  saveWikiProposals();
+  signedBroadcast({ kind: "wiki-proposal-status", id: p.id, status: "withdrawn", at: p.closedAt });
+  if (!quiet) refreshWikiCards(p.slug);
+  return null;
+}
+
+/** The proposals block on a page card: one row per open proposal on this slug. */
+function buildWikiProposals(slug: string, onChange: () => void): HTMLElement | null {
+  const open = openProposalsFor(slug);
+  const canon = wikiStore.get(wiki.wikiKey("canonical", slug));
+  if (!open.length || !canon) return null;
+  const box = document.createElement("div");
+  box.className = "wiki-proposals";
+  const head = document.createElement("div");
+  head.className = "wiki-prop-head";
+  const need = wiki.requiredApprovals(canon);
+  head.textContent = `Proposed changes · needs the owner's approval${need > 1 ? ` and ${need} approvals in all` : ""}`;
+  box.appendChild(head);
+  for (const p of open) {
+    const t = proposalTallyOf(p)!;
+    const row = document.createElement("div");
+    row.className = "wiki-prop";
+    const label = document.createElement("span");
+    label.className = "wiki-prop-label";
+    label.textContent = `${p.byLabel || "someone"}'s version · ✓${t.approvals} ✗${t.rejections} · ${t.state === "dropped" ? "dropped: " : ""}${t.why}`;
+    row.appendChild(label);
+    const btn = (text: string, title: string, on: () => string | null): void => {
+      const b = document.createElement("button");
+      b.className = "wiki-btn"; b.textContent = text; b.title = title;
+      b.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        const fail = on();
+        if (fail) addMessage("", `  ✗ wiki: ${fail}`, "system");
+        onChange();
+      });
+      row.appendChild(b);
+    };
+    btn("view", "Open this version", () => { addWikiCard(p.forkKey); return null; });
+    const mine = dyncapState?.anchor === p.anchor;
+    if (mine) btn("withdraw", "Withdraw your proposal", () => withdrawWikiProposal(p));
+    else if (t.state !== "dropped") {
+      const my = dyncapState ? p.votes[dyncapState.anchor]?.vote : undefined;
+      btn(my === "approve" ? "✓ approved" : "approve", "Approve this version", () => voteWikiProposal(p, "approve"));
+      btn(my === "reject" ? "✗ rejected" : "reject", "Reject this version", () => voteWikiProposal(p, "reject"));
+    }
+    box.appendChild(row);
+  }
+  return box;
+}
+
+function addWikiCard(key: string): void {
+  const line: ChatLine = { from: "", text: wiki.refOf(key), kind: "peer", wikiKey: key, at: Date.now() };
+  activeRoom.chatLog.push(line);
+  trimChatLog(activeRoom);
+  saveChat(activeRoom);
+  if (isUiActive()) { renderChatLine(line); messagesEl.scrollTop = messagesEl.scrollHeight; }
+  else markUnread(activeRoom);
+}
+
+function refreshWikiCards(slug: string): void {
+  if (!isUiActive()) return;
+  for (const node of Array.from(document.querySelectorAll<HTMLElement>(`.wiki-card[data-wiki-slug="${CSS.escape(slug)}"]`))) {
+    node.replaceWith(buildWikiCard(node.dataset.wikiKey || "", node.dataset.wikiSlug, node.dataset.wikiCard));
+  }
+}
+
+/** fedWiki markup on top of the room's Markdown: `[[Page]]` links, `[url label]` links. */
+function renderWikiText(text: string): string {
+  let h = renderMarkdown(text);
+  h = h.replace(/\[\[([^\]]+)\]\]/g, (_m, t: string) =>
+    `<a href="#" class="wiki-link" data-wiki-goto="${wiki.asSlug(t.replace(/&amp;/g, "&"))}">${t}</a>`);
+  h = h.replace(/\[(https?:\/\/[^\s\]"<]+) ([^\]]+)\]/g, (_m, u: string, label: string) =>
+    `<a href="${u}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+  return h;
+}
+
+function downloadWikiJson(e: wiki.WikiEntry): void {
+  const slug = wiki.splitKey(e.key)!.slug;
+  const blob = new Blob([wiki.serializePage(e.page)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${slug}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+}
+
+/**
+ * A page card: the title, a Voices bar (every version of this slug in the
+ * room — one click switches), the story, and per-paragraph edit/remove that
+ * fork the page into your own scope when it is not yours. `key` is the voice
+ * it opens on; if that voice is gone the card falls back to the slug's first.
+ */
+let wikiCardSeq = 0;
+function buildWikiCard(key: string, slugHint?: string, cardId = String(++wikiCardSeq)): HTMLElement {
+  const card = document.createElement("div");
+  card.className = "wiki-card";
+  // A stable id across re-renders: a write refreshes every card on its slug,
+  // so the node a click handler closed over may already have been replaced.
+  card.dataset.wikiCard = cardId;
+  const slug = wiki.splitKey(key)?.slug ?? slugHint ?? "";
+  card.dataset.wikiSlug = slug;
+  const voices = wiki.voicesOf(wikiStore.values(), slug);
+  const entry = wikiStore.get(key) ?? voices[0];
+  if (!entry) {
+    card.textContent = `📄 ${wiki.refOf(key)} is no longer in this room`;
+    card.dataset.wikiKey = key;
+    return card;
+  }
+  card.dataset.wikiKey = entry.key;
+  const mine = !!dyncapState && entry.anchor === dyncapState.anchor;
+  const button = (label: string, title: string, on: () => void, cls = "wiki-btn"): HTMLButtonElement => {
+    const b = document.createElement("button");
+    b.className = cls; b.textContent = label; b.title = title;
+    b.addEventListener("click", (ev) => { ev.preventDefault(); on(); });
+    return b;
+  };
+  const say = (t: string): void => addMessage("", t, "system");
+  const reopen = (k: string): void => {
+    const live = document.querySelector<HTMLElement>(`.wiki-card[data-wiki-card="${cardId}"]`) ?? card;
+    live.replaceWith(buildWikiCard(k, slug, cardId));
+  };
+  const doEdit = (fn: (p: wiki.WikiPage) => wiki.WikiPage): void => {
+    const r = wikiEdit(entry.key, fn);
+    if ("error" in r) { say(`  ✗ wiki: ${r.error}`); return; }
+    if (r.forked) say(`  📄 forked ${slug} into your own voice (${wiki.refOf(r.key)}) — the original is unchanged`);
+    reopen(r.key);
+  };
+
+  const head = document.createElement("div");
+  head.className = "wiki-title";
+  head.textContent = `📄 ${entry.page.title}`;
+  const ref = document.createElement("span");
+  ref.className = "wiki-ref";
+  ref.textContent = wiki.refOf(entry.key) + (entry.source ? ` · from ${entry.source}` : "");
+  head.appendChild(ref);
+  card.appendChild(head);
+
+  if (voices.length > 1) {
+    const bar = document.createElement("div");
+    bar.className = "wiki-voices";
+    for (const v of voices) {
+      const label = wiki.voiceLabel(v) + (dyncapState && v.anchor === dyncapState.anchor && wiki.scopeKind(wiki.splitKey(v.key)!.scope) === "peer" ? " (you)" : "");
+      bar.appendChild(button(label, wiki.refOf(v.key), () => reopen(v.key), v.key === entry.key ? "wiki-voice active" : "wiki-voice"));
+    }
+    card.appendChild(bar);
+  }
+
+  const body = document.createElement("div");
+  body.className = "wiki-story";
+  for (const item of entry.page.story) {
+    const row = document.createElement("div");
+    row.className = `wiki-item wiki-${item.type.replace(/[^a-z0-9-]/gi, "")}`;
+    const text = document.createElement("div");
+    text.className = "wiki-text";
+    text.innerHTML = renderWikiText(wiki.itemText(item));
+    row.appendChild(text);
+    const tools = document.createElement("span");
+    tools.className = "wiki-tools";
+    if (typeof item.text === "string") {
+      tools.appendChild(button("✎", mine ? "Edit" : "Edit (makes your own fork)", () => {
+        void secureDialog(`Edit — ${entry.page.title}`, [{ label: mine ? "Paragraph" : "Paragraph (saved to your own fork)", type: "textarea", value: item.text }], "Save").then((v) => {
+          if (v && v[0].trim() && v[0] !== item.text) doEdit((p) => wiki.editItem(p, item.id, v[0], { author: wikiAuthor() }));
+        });
+      }));
+    }
+    tools.appendChild(button("✕", mine ? "Remove" : "Remove (in your own fork)", () => doEdit((p) => wiki.removeItem(p, item.id, { author: wikiAuthor() }))));
+    row.appendChild(tools);
+    body.appendChild(row);
+  }
+  if (!entry.page.story.length) {
+    const empty = document.createElement("div");
+    empty.className = "wiki-empty";
+    empty.textContent = "(empty page)";
+    body.appendChild(empty);
+  }
+  card.appendChild(body);
+  const props = buildWikiProposals(slug, () => reopen(entry.key));
+  if (props) card.appendChild(props);
+
+  const foot = document.createElement("div");
+  foot.className = "wiki-foot";
+  foot.appendChild(button("+ paragraph", mine ? "Add a paragraph" : "Add a paragraph (makes your own fork)", () => {
+    void secureDialog(`Add to ${entry.page.title}`, [{ label: "Paragraph", type: "textarea" }], "Add").then((v) => {
+      if (v && v[0].trim()) doEdit((p) => wiki.addItem(p, wiki.paragraph(v[0]), undefined, { author: wikiAuthor() }));
+    });
+  }));
+  const canon = wikiStore.get(wiki.wikiKey("canonical", slug));
+  if (canon && canon.key !== entry.key) {
+    foot.appendChild(button("diff", "What this voice changes from the canonical page", () => {
+      for (const l of wikiDiffLines(canon.key, entry.key)) say(l);
+    }));
+  }
+  if (canon && mine && wiki.scopeKind(wiki.splitKey(entry.key)!.scope) === "peer"
+      && !openProposalsFor(slug).some((p) => p.anchor === entry.anchor && p.at === entry.at)) {
+    foot.appendChild(button("propose", "Ask the page's owner to take this version into the page", () => {
+      const fail = proposeWikiFork(entry.key);
+      say(fail ? `  ✗ wiki: ${fail}` : `  📄 proposed your version of ${slug} — the owner can approve it`);
+      reopen(entry.key);
+    }));
+  }
+  foot.appendChild(button("export", "Download as fedWiki JSON", () => downloadWikiJson(entry)));
+  foot.appendChild(button("copy", "Copy the fedWiki JSON", () => {
+    void navigator.clipboard?.writeText(wiki.serializePage(entry.page)).then(
+      () => say(`  📋 copied ${wiki.refOf(entry.key)} as fedWiki JSON`),
+      () => say("  ✗ this browser refused the clipboard — use export"));
+  }));
+  const meta = document.createElement("span");
+  meta.className = "wiki-meta";
+  meta.textContent = `${entry.page.journal.length} journal · ${entry.byLabel || shortId(entry.by)}`;
+  foot.appendChild(meta);
+  card.appendChild(foot);
+
+  card.addEventListener("click", (ev) => {
+    const a = (ev.target as HTMLElement).closest<HTMLElement>("[data-wiki-goto]");
+    if (!a) return;
+    ev.preventDefault();
+    const r = wiki.resolveRef(wikiStore, a.dataset.wikiGoto || "", myWikiScope() ?? undefined);
+    if ("key" in r) addWikiCard(r.key);
+    else say(`  · no page ${a.dataset.wikiGoto} in this room yet — /wiki new ${a.textContent}`);
+  });
+  return card;
+}
+
+/** What `b` changes relative to `a`, as chat lines — and, when `b` was forked from `a`, what merging it would do. */
+function wikiDiffLines(aKey: string, bKey: string): string[] {
+  const A = wikiStore.get(aKey), B = wikiStore.get(bKey);
+  if (!A || !B) return [`  ✗ wiki: no page ${wiki.refOf(A ? bKey : aKey)}`];
+  const d = wiki.diffStories(A.page.story, B.page.story);
+  const out = [`📄 ${wiki.refOf(bKey)} vs ${wiki.refOf(aKey)}:`];
+  if (d.same) { out.push("  identical stories"); return out; }
+  const text = (p: wiki.WikiPage, id: string): string => {
+    const it = p.story.find((i) => i.id === id);
+    const t = it ? wiki.itemText(it) : id;
+    return t.length > 70 ? t.slice(0, 67) + "…" : t;
+  };
+  for (const id of d.added) out.push(`  + ${text(B.page, id)}`);
+  for (const id of d.removed) out.push(`  − ${text(A.page, id)}`);
+  for (const id of d.edited) out.push(`  ✎ ${text(A.page, id)}  →  ${text(B.page, id)}`);
+  if (d.moved.length) out.push(`  ↕ ${d.moved.length} moved`);
+  // The ancestor is what B held when it was forked from A — its own journal says.
+  const fi = B.page.journal.findIndex((j) => j.type === "fork" && (j.qos as Record<string, unknown> | undefined)?.from === aKey);
+  if (fi !== -1) {
+    const base = wiki.replayJournal(B.page.journal, fi + 1).story;
+    const m = wiki.mergeStories(base, A.page.story, B.page.story);
+    out.push(m.clean
+      ? "  merges cleanly with the current canonical page"
+      : `  ⚠ ${m.conflicts.length} conflict${m.conflicts.length === 1 ? "" : "s"} with changes made to the canonical page since the fork`);
+  }
+  return out;
+}
+
+async function importWikiUrl(input: string): Promise<void> {
+  const say = (t: string): void => addMessage("", t, "system");
+  const target = wiki.parseFedwikiUrl(input);
+  if (!target) { say(`  ✗ wiki: ${input} is not a fedWiki page address (site/slug.json, or a /view/… lineup)`); return; }
+  let text: string;
+  try {
+    const res = await fetch(target.jsonUrl, { headers: { Accept: "application/json" } });
+    if (!res.ok) { say(`  ✗ wiki: ${target.jsonUrl} answered ${res.status}`); return; }
+    text = await res.text();
+  } catch (err) {
+    say(`  ✗ wiki: couldn't fetch ${target.jsonUrl} (${String(err)}) — a site that sends no CORS header can't be read from a browser; download the JSON and use /wiki import with no address to pick the file`);
+    return;
+  }
+  importWikiText(text, wiki.extScope(target.site), target.jsonUrl);
+}
+
+/** Import fedWiki JSON into `scope` (an `ext-` site scope, or by default your own). */
+function importWikiText(text: string, scope?: string, source?: string): void {
+  const say = (t: string): void => addMessage("", t, "system");
+  const p = wiki.parsePage(text);
+  if (!p.ok) { say(`  ✗ wiki: ${p.error}`); return; }
+  const sc = scope ?? myWikiScope();
+  if (!sc) { say("  ✗ wiki: your identity is not ready yet"); return; }
+  const key = wiki.wikiKey(sc, wiki.asSlug(p.page.title) || "untitled");
+  const fail = wikiPut(key, p.page, source);
+  if (fail) { say(`  ✗ wiki: ${fail}`); return; }
+  say(`  📄 imported "${p.page.title}" as ${wiki.refOf(key)} — ${p.page.story.length} items, ${p.page.journal.length} journal entries${wiki.journalConsistent(p.page) ? "" : " (its journal does not replay to its story — kept as it came)"}`);
+  addWikiCard(key);
+}
+
+function pickWikiFile(): void {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".json,application/json";
+  input.addEventListener("change", () => {
+    const f = input.files?.[0];
+    if (f) void f.text().then((t) => importWikiText(t));
+  });
+  input.click();
+}
+
+/** `/wiki …` — returns nothing to broadcast: pages travel in their own signed envelopes. */
+function handleWikiCommand(arg: string): void {
+  const say = (t: string): void => addMessage("", t, "system");
+  const parts = arg.trim().split(/\s+/).filter(Boolean);
+  const sub = (parts[0] ?? "list").toLowerCase();
+  const rest = arg.trim().slice(parts[0]?.length ?? 0).trim();
+  const resolve = (ref: string): string | null => {
+    const r = wiki.resolveRef(wikiStore, ref, myWikiScope() ?? undefined);
+    if ("error" in r) { say(`  ✗ wiki: ${r.error}`); return null; }
+    return r.key;
+  };
+  const nth = (key: string, n: string): string | null => {
+    const page = wikiStore.get(key)!.page;
+    const i = Number(n);
+    if (!Number.isInteger(i) || i < 1 || i > page.story.length) { say(`  ✗ wiki: ${wiki.refOf(key)} has items 1–${page.story.length}`); return null; }
+    return page.story[i - 1].id;
+  };
+  const done = (r: { key: string; forked: boolean } | { error: string }, what: string): void => {
+    if ("error" in r) { say(`  ✗ wiki: ${r.error}`); return; }
+    say(`  📄 ${what} ${wiki.refOf(r.key)}${r.forked ? " (forked into your own voice — the original is unchanged)" : ""}`);
+  };
+  switch (sub) {
+    case "list": case "ls": {
+      if (!wikiStore.size) { say("no wiki pages in this room — /wiki new <title> or /wiki import <url>"); return; }
+      const slugs = [...new Set([...wikiStore.keys()].map((k) => wiki.splitKey(k)!.slug))].sort();
+      say(`wiki pages (${slugs.length}):`);
+      for (const slug of slugs) {
+        const vs = wiki.voicesOf(wikiStore.values(), slug);
+        say(`  ${vs[0].page.title} — ${vs.map((v) => wiki.voiceLabel(v)).join(" · ")}   /wiki show ${slug}`);
+      }
+      return;
+    }
+    case "new": case "create": {
+      const [title, ...paras] = rest.split("|").map((s) => s.trim());
+      if (!title) { say("usage: /wiki new <title> [| first paragraph | second …]"); return; }
+      const slug = wiki.asSlug(title);
+      if (!slug) { say("  ✗ wiki: that title has no letters or digits to make a page name from"); return; }
+      const key = wiki.wikiKey("canonical", slug);
+      if (wikiStore.has(key)) { say(`  ✗ wiki: ${wiki.refOf(key)} already exists — open it with /wiki show ${slug}, and edit to add your voice`); return; }
+      const fail = wikiPut(key, wiki.createPage(title, paras.filter(Boolean), { author: wikiAuthor() }));
+      if (fail) { say(`  ✗ wiki: ${fail}`); return; }
+      addWikiCard(key);
+      return;
+    }
+    case "show": case "open": {
+      if (!rest) { say("usage: /wiki show <page>"); return; }
+      const key = resolve(rest);
+      if (key) addWikiCard(key);
+      return;
+    }
+    case "voices": {
+      const r = wiki.parseWikiRef(rest);
+      const vs = r ? wiki.voicesOf(wikiStore.values(), r.slug) : [];
+      if (!vs.length) { say(`  ✗ wiki: no page ${rest}`); return; }
+      say(`voices on ${r!.slug}:`);
+      for (const v of vs) say(`  ${wiki.voiceLabel(v)} — ${wiki.refOf(v.key)} · ${v.page.story.length} items · ${new Date(v.at).toLocaleString()}`);
+      return;
+    }
+    case "add": {
+      const [ref, ...words] = rest.split(/\s+/);
+      const key = ref ? resolve(ref) : null;
+      if (!key) { if (!ref) say("usage: /wiki add <page> <text>"); return; }
+      if (!words.length) { say("usage: /wiki add <page> <text>"); return; }
+      done(wikiEdit(key, (p) => wiki.addItem(p, wiki.paragraph(words.join(" ")), undefined, { author: wikiAuthor() })), "added to");
+      return;
+    }
+    case "edit": {
+      const [ref, n, ...words] = rest.split(/\s+/);
+      const key = ref ? resolve(ref) : null;
+      if (!key || !n || !words.length) { if (!ref || !n || !words.length) say("usage: /wiki edit <page> <item #> <new text>"); return; }
+      const id = nth(key, n);
+      if (id) done(wikiEdit(key, (p) => wiki.editItem(p, id, words.join(" "), { author: wikiAuthor() })), "edited");
+      return;
+    }
+    case "remove": case "rm": {
+      const [ref, n] = rest.split(/\s+/);
+      const key = ref ? resolve(ref) : null;
+      if (!key || !n) { if (!ref || !n) say("usage: /wiki remove <page> <item #>"); return; }
+      const id = nth(key, n);
+      if (id) done(wikiEdit(key, (p) => wiki.removeItem(p, id, { author: wikiAuthor() })), "removed from");
+      return;
+    }
+    case "move": case "mv": {
+      const [ref, n, to] = rest.split(/\s+/);
+      const key = ref ? resolve(ref) : null;
+      if (!key || !n || !to) { if (!ref || !n || !to) say("usage: /wiki move <page> <item #> <to #>"); return; }
+      const id = nth(key, n);
+      if (id) done(wikiEdit(key, (p) => wiki.moveItem(p, id, Number(to) - 1, { author: wikiAuthor() })), "reordered");
+      return;
+    }
+    case "fork": {
+      const key = rest ? resolve(rest) : null;
+      if (!key) { if (!rest) say("usage: /wiki fork <page>"); return; }
+      const t = wikiEditTarget(key);
+      if ("error" in t) { say(`  ✗ wiki: ${t.error}`); return; }
+      if (!t.forked) { say(`  · ${wiki.refOf(t.key)} is already yours`); addWikiCard(t.key); return; }
+      const fail = wikiPut(t.key, t.page);
+      if (fail) { say(`  ✗ wiki: ${fail}`); return; }
+      addWikiCard(t.key);
+      return;
+    }
+    case "diff": {
+      const [x, y] = rest.split(/\s+/);
+      if (!x) { say("usage: /wiki diff <page> [other]  (one page: compared with its canonical version)"); return; }
+      const bKey = resolve(x);
+      if (!bKey) return;
+      const aKey = y ? resolve(y) : wiki.wikiKey("canonical", wiki.splitKey(bKey)!.slug);
+      if (!aKey) return;
+      if (aKey === bKey) { say("  · that is the same page — name a fork, e.g. /wiki diff mine/<slug>"); return; }
+      for (const l of wikiDiffLines(aKey, bKey)) say(l);
+      return;
+    }
+    case "propose": {
+      const key = resolve(rest ? (rest.includes("/") ? rest : `mine/${rest}`) : "");
+      if (!key) { if (!rest) say("usage: /wiki propose <page>  (proposes your own fork of it)"); return; }
+      const fail = proposeWikiFork(key);
+      say(fail ? `  ✗ wiki: ${fail}` : `  📄 proposed ${wiki.refOf(key)} — the owner can approve it`);
+      return;
+    }
+    case "proposals": {
+      const slug = rest ? wiki.parseWikiRef(rest)?.slug : undefined;
+      const ps = [...wikiProposals.values()].filter((p) => !slug || p.slug === slug).sort((a, b) => b.at - a.at);
+      if (!ps.length) { say(slug ? `no proposals on ${slug}` : "no wiki proposals in this room"); return; }
+      for (const p of ps.slice(0, 30)) {
+        const t = proposalTallyOf(p);
+        say(`  ${p.slug} — ${p.byLabel || "someone"}'s version · ✓${t?.approvals ?? 0} ✗${t?.rejections ?? 0} · ${t?.state ?? p.status}${t && t.state === "open" ? ` (${t.why})` : ""}`);
+      }
+      return;
+    }
+    case "approve": case "reject": case "withdraw": {
+      const r = wiki.parseWikiRef(rest);
+      if (!r) { say(`usage: /wiki ${sub} <page> [<name>]  — the proposal on that page (by <name> when there are several)`); return; }
+      const ps = openProposalsFor(r.slug).filter((p) => !r.scope || p.forkKey.startsWith(r.scope) || wiki.asSlug(p.byLabel) === wiki.asSlug(r.scope));
+      const mineOnly = sub === "withdraw" ? ps.filter((p) => p.anchor === dyncapState?.anchor) : ps.filter((p) => p.anchor !== dyncapState?.anchor);
+      if (!mineOnly.length) { say(`  ✗ wiki: no open proposal on ${r.slug}${sub === "withdraw" ? " of yours" : ""}`); return; }
+      if (mineOnly.length > 1) { say(`  ✗ wiki: ${mineOnly.length} proposals on ${r.slug} — name one: ${mineOnly.map((p) => `/wiki ${sub} ${p.forkKey}`).join(" · ")}`); return; }
+      const p = mineOnly[0];
+      const fail = sub === "withdraw" ? withdrawWikiProposal(p) : voteWikiProposal(p, sub);
+      say(fail ? `  ✗ wiki: ${fail}` : `  📄 ${sub === "withdraw" ? "withdrew" : sub === "approve" ? "approved" : "rejected"} ${p.byLabel ? `${p.byLabel}'s` : "the proposed"} version of ${p.slug} — ${proposalTallyOf(p)?.why ?? p.status}`);
+      return;
+    }
+    case "rule": case "approvals": {
+      const [ref, n] = rest.split(/\s+/);
+      const slug = ref ? wiki.parseWikiRef(ref)?.slug : undefined;
+      const canonKey = slug ? wiki.wikiKey("canonical", slug) : "";
+      const canon = canonKey ? wikiStore.get(canonKey) : undefined;
+      if (!canon) { say("usage: /wiki rule <page> [approvals]  — how many approvals (yours included) a proposed change needs"); return; }
+      if (!n) { say(`${slug}: a proposed change needs the owner's approval${wiki.requiredApprovals(canon) > 1 ? ` and ${wiki.requiredApprovals(canon)} approvals in all` : ""}; the owner rejecting it, or ${wiki.DROP_MARGIN} more rejections than approvals, drops it`); return; }
+      const k = Number(n);
+      if (!Number.isInteger(k) || k < 1 || k > wiki.MAX_APPROVALS) { say(`  ✗ wiki: approvals is a whole number 1–${wiki.MAX_APPROVALS}`); return; }
+      if (!dyncapState || canon.anchor !== dyncapState.anchor) { say("  ✗ wiki: only the page's owner sets its rule"); return; }
+      const fail = wikiPut(canonKey, canon.page, undefined, k);
+      if (fail) { say(`  ✗ wiki: ${fail}`); return; }
+      say(`  📄 ${slug}: proposed changes now need ${k === 1 ? "only your approval" : `your approval and ${k} approvals in all`}`);
+      settleWikiProposals(slug!);
+      return;
+    }
+    case "import": {
+      if (!rest) { pickWikiFile(); return; }
+      if (rest.startsWith("{")) importWikiText(rest);
+      else void importWikiUrl(rest);
+      return;
+    }
+    case "export": {
+      const [ref, how] = rest.split(/\s+/);
+      const key = ref ? resolve(ref) : null;
+      if (!key) { if (!ref) say("usage: /wiki export <page> [copy]"); return; }
+      const e = wikiStore.get(key)!;
+      if (how === "copy") {
+        void navigator.clipboard?.writeText(wiki.serializePage(e.page)).then(
+          () => say(`  📋 copied ${wiki.refOf(key)} as fedWiki JSON`),
+          () => say("  ✗ this browser refused the clipboard — /wiki export without copy downloads it"));
+      } else {
+        downloadWikiJson(e);
+        say(`  📄 downloading ${wiki.splitKey(key)!.slug}.json — drop it on any fedWiki page to fork it there`);
+      }
+      return;
+    }
+    default:
+      say(`unknown /wiki subcommand '${sub}' — /help wiki`);
+  }
 }
 
 function addPollCard(poll: Poll): void {
