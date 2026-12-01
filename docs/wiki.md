@@ -123,6 +123,7 @@ state. `scripts/qos-cli/anchor-wiki.mjs` reads a site's canonical pages, builds 
 deploy's block before writing `system/anchors.json`:
 
     cd scripts/qos-cli
+    npm install
     node anchor-wiki.mjs --site /path/to/site --key-file ~/.config/quantum-os/wiki-anchor.key
 
 The value holds, per page, its canonical JSON head, journal head, journal
