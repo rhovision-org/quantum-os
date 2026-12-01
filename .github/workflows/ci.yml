@@ -97,6 +97,9 @@ jobs:
       - name: Agent skills selftest
         run: node scripts/qos-cli/skills.selftest.mjs
 
+      - name: Agent room action grant test
+        run: node --test scripts/qos-cli/agent-role-grants.test.mjs
+
       - name: Agent fork grants selftest
         run: node scripts/qos-cli/fork-host.selftest.mjs
 

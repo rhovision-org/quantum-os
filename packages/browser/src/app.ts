@@ -40,6 +40,7 @@ import { QosCommand } from "./qos-command.js";
 import { pickAskAgent, agentAskText, liveAgentTarget, agentCommand } from "./agent-ask.js";
 import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAgentRequest, providerOf, agentShellCommand, agentClaudePrompt, maskCap,
          parseGrantArgs, parseRevokeArgs, parseForkArgs, OWNER_TOKEN_RE, FORK_TOKEN_RE } from "./agent-invite.js";
+import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { IdeationCommand } from "./ideation-command.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
@@ -3944,6 +3945,22 @@ function onAgentCtlReply(from: string, d: Record<string, unknown>): void {
   sys(`${who}:`);
   for (const l of text.split("\n")) sys(`  ${l}`);
 }
+let lastRoleControlAt = 0;
+async function sendRoleControl(ctx: RoomContext, peer: string, owner: string,
+  command: { op: string; action?: string; minutes?: number; reason?: string }): Promise<void> {
+  const at = lastRoleControlAt = Math.max(Date.now(), lastRoleControlAt + 1);
+  const request = { ...command, at, kind: "agent-ctl" };
+  const ownerKey = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(owner));
+  const key = await crypto.subtle.importKey("raw", ownerKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, roleControlBytes(ctx.roomId, peer, request) as BufferSource);
+  const proof = Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, "0")).join("");
+  pendingAgentCtl.set(peer, Date.now() + 30_000);
+  if (!ctx.qpeer?.send(peer, { ...request, proof })) {
+    pendingAgentCtl.delete(peer);
+    throw new Error("The agent could not be reached. Try again when it reconnects.");
+  }
+}
+
 /** Ask the agent behind a fork grant for a copy of itself in the active room. */
 function forkAgentHere(token: string, name?: string): void {
   const room = activeRoom;
@@ -6503,6 +6520,35 @@ function handleCommand(raw: string): string[] {
         sys("Skills: rules and context an agent follows for an activity. Every agent has the standard ones: " + STANDARD_SKILLS.join(", ")
           + ". In the room, /<role> use <skill> starts one, /<role> rules shows it, /<role> play <move> plays. "
           + "--skill <name> makes one the starting activity; --skill /abs/path.md adds your own.");
+        break;
+      }
+      if (sub === "role-grant" || sub === "role-grants" || sub === "role-revoke") {
+        const owner = agentOwnerCap(false);
+        if (!owner) { sys("This browser has no agent owner capability. Use /agent add to start your own agent."); break; }
+        const [args, ...purpose] = restWords.join(" ").split("|");
+        const values = args.trim().split(/\s+/).filter(Boolean);
+        const action = sub === "role-grants" ? undefined : values.shift()?.toLowerCase();
+        if (sub !== "role-grants" && (!action || !ROLE_ACTIONS.includes(action))) {
+          sys("Choose a room action: " + ROLE_ACTIONS.join(", ") + ".");
+          break;
+        }
+        const minutes = sub === "role-grant" ? Number(values.shift()) : undefined;
+        const reason = purpose.join("|").trim();
+        if (sub === "role-grant" && (!minutes || !Number.isInteger(minutes) ||
+          minutes < 1 || minutes > MAX_ROLE_GRANT_MINUTES || !reason || reason.length > 200)) {
+          sys("Use /agent role-grant <action> <minutes> [agent] | <purpose>.");
+          break;
+        }
+        const target = pickAgentFor(values.join(" ") || undefined);
+        if ("error" in target) { sys(target.error); break; }
+        const ctx = activeRoom;
+        void sendRoleControl(ctx, target.peerId, owner, {
+          op: sub, action, minutes, reason: sub === "role-grant" ? reason : undefined,
+        }).catch(error => {
+          const previous = activeRoom;
+          setActiveRoom(ctx);
+          try { sys(String(error?.message ?? error)); } finally { setActiveRoom(previous); }
+        });
         break;
       }
       if (sub === "grant" || sub === "grants" || sub === "revoke") {
