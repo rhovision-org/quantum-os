@@ -114,5 +114,29 @@ because it travels in a single room message. Peer text is rendered through the r
 XSS-safe Markdown renderer plus fedWiki's `[[Page]]` and `[url label]` links. An `html` item
 from an imported page is shown as text, never as HTML.
 
+
+## Anchoring a static site on rholo
+
+A published site can put its **proof** on chain without moving the wiki into chain
+state. `scripts/qos-cli/anchor-wiki.mjs` reads a site's canonical pages, builds a
+`WikiHeads` value, signs and deploys it, and verifies the registry value at the
+deploy's block before writing `system/anchors.json`:
+
+    cd scripts/qos-cli
+    node anchor-wiki.mjs --site /path/to/site --key-file ~/.config/quantum-os/wiki-anchor.key
+
+The value holds, per page, its canonical JSON head, journal head, journal
+sequence, last edit and JSON URI, plus `site`, `owner`, `registry`, `seq` and the
+previous anchor's deploy id. The pages stay at their normal URLs, so any FedWiki
+interface reads them unchanged. The deploy's signed registry slot at
+`registryUriOf(key)` is the anchor; `/anchors/` on the site verifies all page
+heads in the browser.
+
+Rholang string literals have no escape sequences, so the value is base64 of the
+canonical WikiHeads JSON. `rho:registry:lookup` returns the stored `(nonce,
+value)` directly; clients match `(n, value)`, not a wrapped `(uri, (n, value))`.
+The tool passes `cfg.nonce` from the previous snapshot's `seq` so a just-written
+record does not have to be visible at the finalized fringe before the next anchor.
+
 Not yet built: removing a page (a `/forget wiki` tombstone), sidebar listing, and everything
 in Gates 2–5 of the issue.
