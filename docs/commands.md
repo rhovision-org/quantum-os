@@ -868,3 +868,7 @@ Rust source: [`crates/zfa-core/src/capability.rs`](../crates/zfa-core/src/capabi
 Sends a literal message that starts with `/` (escapes the command prefix).
 
 ---
+
+### Room deliberation evidence
+
+Use `/evidence observation high <source ID> | <text>`, `/evidence inference medium <IDs> | <text>`, `/evidence proposal medium <IDs> | <text>`, `/evidence forward <IDs>`, `/evidence summary <IDs> | <text>`, `/evidence decision <proposal ID> | <text>`, `/evidence list` and `/evidence show <ID>`. IDs may be comma-separated. Records are room-scoped, signed, replayable and limited to 512 per browser room. A repeated reported source ID counts only once; distinct IDs do not establish independent observation. A decision record is not a governance authorization or a personal commitment. The displayed trust level is current, group-scoped standing, not an epistemic verdict. Missing cited receipts remain pending. Local storage failure leaves session-only evidence.
