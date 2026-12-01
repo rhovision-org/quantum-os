@@ -47,6 +47,7 @@ const keyFile = arg(
   join(homedir(), ".config", "quantum-os", "wiki-anchor.key"),
 );
 const node = arg("--node", "https://playground.rhobot.net").replace(/\/+$/, "");
+const chain = /testnet/i.test(node) ? "testnet" : "playground";
 const phloLimit = Number(arg("--phlo-limit", "2000000"));
 const phloPrice = Number(arg("--phlo-price", "1"));
 const faucet = flag("--faucet");
@@ -205,11 +206,11 @@ function readKey() {
   return key;
 }
 
-function writeSnapshot({ value, previous, publicKey, registry, deploy, encoded, verified }) {
+function writeSnapshot({ value, previous, publicKey, registry, deploy, encoded, verified, chain }) {
   const snapshot = {
     format: value.format,
     site: value.site,
-    chain: "playground",
+    chain,
     node,
     shard: deploy.shard,
     registry,
@@ -287,5 +288,5 @@ function writeSnapshot({ value, previous, publicKey, registry, deploy, encoded, 
   } else {
     console.warn("warning: no block hash in the deploy result; the snapshot is unverified");
   }
-  writeSnapshot({ value, previous, publicKey, registry, deploy, encoded, verified });
+  writeSnapshot({ value, previous, publicKey, registry, deploy, encoded, verified, chain });
 })();
