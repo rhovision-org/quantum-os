@@ -59,7 +59,7 @@ via the `sync-*` handshake, so the room self-heals.
 | Quorum / threshold | Bind only if enough vote / a bar is cleared | extend `/poll` | Sketch |
 | Quadratic / budget | Spread voice-credits across options | `/note` conservation | Sketch |
 | Sortition / lottery | Pick fairly at random | `/cap` (ZFA-random) | Sketch |
-| Consent / objection | Passes unless someone objects | poll + veto semantics | Sketch |
+| Consent / objection | A proposal is safe enough to try once its window closes with no standing objection | `/consent` | Available off-chain |
 | Conviction voting | Support strengthens the longer it's held | timed ballot weight | Sketch |
 
 ---
@@ -163,9 +163,19 @@ Each maps onto an existing primitive — sketches, not yet built.
   from a token every participant can verify, to select a moderator, a sample jury,
   or a tie-breaker without trusting a coordinator.
 
-- **Consent / objection (sociocracy).** Invert the default: a proposal **passes
-  unless someone objects** within a window. Reuse `rdv-reject`-style veto
-  semantics layered over a poll — good for fast, low-stakes group sign-off.
+- **Consent / objection (sociocracy).** Test a concrete proposal against reasons
+  raised during a fixed window. `/consent open <proposal> | <seconds>` gives it
+  an ID. A participant signs `/consent object <id> <reason>` or
+  `/consent abstain <id>`. The objector can sign `/consent withdraw <id>`;
+  the reason stays in the record. After the window, the opener signs
+  `/consent close <id>`. `/consent status <id>` shows the outcome and the
+  signed response history. Silence and abstention create no personal
+  commitment. A new or revised proposal gets its own window.
+
+  The signed closing receipt covers the certified view of the P2P room. A
+  peer with a signed response omitted from the receipt, or with conflicting
+  closing receipts, displays the outcome as contested. Room clocks govern the
+  local window. Peers need to exchange receipts to converge after a partition.
 
 - **Conviction voting.** Let a ballot's weight grow the longer it's held, so
   steady long-term support outweighs a last-minute swing. Builds on the same
