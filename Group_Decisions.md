@@ -11,6 +11,9 @@ room reaches a good decision without groupthink — see [`Room_Best_Practices.md
 To chain these tools into an annealing loop and *optimize* (not just decide), see
 [`Collective_Optimization.md`](Collective_Optimization.md).
 
+The [voluntary collective intelligence charter](docs/collective-intelligence.md)
+sets out how decisions preserve consent, dissent and each member's right to exit.
+
 Every process below — poll, estimate, probe, rendezvous, channel, lemma — is
 **verified peer-to-peer with no blockchain in the loop**: the tally is a pure,
 deterministic function every peer computes locally from the signed envelopes it
