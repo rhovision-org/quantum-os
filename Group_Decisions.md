@@ -91,6 +91,9 @@ Open a poll with **no** fixed options; anyone adds candidates (the card's
 creator closes it. Options are keyed by a content hash, so identical suggestions
 auto-merge and ballots never get scrambled by broadcast ordering.
 
+For an initial round with private drafts, [sealed room ideation](docs/sealed-ideation.md)
+lets peers commit independently and reveal before creating the poll.
+
 ```
 /poll new What should we name it?      # then the group adds + votes
 ```
