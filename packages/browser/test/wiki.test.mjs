@@ -154,6 +154,18 @@ const lu = m.parseFedwikiUrl("http://fed.wiki.org/view/welcome-visitors/ward.fed
 ok("url: lineup → last page, its own site", lu?.site === "ward.fed.wiki.org" && lu?.slug === "smallest-federated-wiki");
 ok("url: view/slug → the host", m.parseFedwikiUrl("http://fed.wiki.org/view/welcome-visitors")?.site === "fed.wiki.org");
 ok("url: not a wiki address", m.parseFedwikiUrl("ftp://x/y") === null && m.parseFedwikiUrl("http://x/a/b/c") === null);
+const pm = m.parseFedwikiUrl("https://jimscarver.com/fedwiki/welcome-visitors.json");
+ok("url: path-mounted site keeps the prefix", pm?.site === "jimscarver.com/fedwiki" && pm?.slug === "welcome-visitors" && pm?.jsonUrl === "https://jimscarver.com/fedwiki/welcome-visitors.json");
+const qm = m.parseFedwikiUrl("https://rhovision-org.github.io/quantum-logical-framework/fedwiki/welcome-visitors.json");
+ok("url: three-segment path site", qm?.site === "rhovision-org.github.io/quantum-logical-framework/fedwiki" && qm?.jsonUrl === "https://rhovision-org.github.io/quantum-logical-framework/fedwiki/welcome-visitors.json");
+ok("url: root page stays at the host", m.parseFedwikiUrl("https://jimscarver.com/welcome-visitors.json")?.site === "jimscarver.com");
+ok("scope: path site is one ext scope", m.extScope("jimscarver.com/fedwiki") === "ext-jimscarver.com-fedwiki");
+const sm = m.parseSitemap('[{"slug":"welcome-visitors","title":"Welcome Visitors"},{"title":"My Story"}]');
+ok("sitemap: reads entries and derives a missing slug", sm.ok && sm.entries.length === 2 && sm.entries[1].slug === "my-story");
+ok("sitemap: refuses a non-array", m.parseSitemap("{}").ok === false);
+ok("sitemap URL: site root", m.sitemapUrl("https://jimscarver.com") === "https://jimscarver.com/system/sitemap.json");
+ok("sitemap URL: path-mounted page", m.sitemapUrl("https://jimscarver.com/fedwiki/welcome-visitors.json") === "https://jimscarver.com/fedwiki/system/sitemap.json");
+ok("sitemap URL: exact sitemap", m.sitemapUrl("https://jimscarver.com/system/sitemap.json") === "https://jimscarver.com/system/sitemap.json");
 
 // --- Hash ------------------------------------------------------------------
 const h1 = await m.contentHash({ title: "t", story: [], journal: [] });

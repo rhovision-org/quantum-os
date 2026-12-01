@@ -376,9 +376,17 @@ export function peerScope(name: string, anchor: string): string {
   return `${base}.${anchor.slice(0, 8).toLowerCase()}`;
 }
 
-/** `ext-<host>` for a page imported from a fedWiki site (dots kept, the way site names are written). */
+/** `ext-<host>` (or `ext-<host>-<path>`) for a page imported from a fedWiki site (dots kept, slashes become hyphens). */
 export function extScope(site: string): string {
-  return "ext-" + site.toLowerCase().replace(/[^a-z0-9.:-]/g, "");
+  return (
+    "ext-" +
+    site
+      .toLowerCase()
+      .replace(/\/+/g, "-")
+      .replace(/[^a-z0-9.:-]/g, "")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+  );
 }
 
 export function scopeKind(scope: string): ScopeKind | null {
@@ -421,23 +429,96 @@ export const refOf = (key: string): string => `@wiki:${key}`;
 
 /**
  * A fedWiki page address → where its JSON lives. Accepts `site/slug.json`,
- * `site/slug.html`, and a lineup `site/view/a/other.site/b` (the LAST page in
- * it is the one meant; `view` and `local` mean the host itself).
+ * `site/slug.html`, a path-mounted static site
+ * (`host/prefix/slug.json`, the QLF Pages and jimscarver.com case), and a
+ * lineup `site/view/a/other.site/b` (the LAST page in it is the one meant;
+ * `view` and `local` mean the host itself).
  */
 export function parseFedwikiUrl(input: string): { site: string; slug: string; jsonUrl: string } | null {
   let u: URL;
   try { u = new URL(input.trim()); } catch { return null; }
   if (u.protocol !== "http:" && u.protocol !== "https:") return null;
   const segs = u.pathname.split("/").filter(Boolean);
-  let site = u.host, slug = "";
-  if (segs.length === 1) slug = segs[0].replace(/\.(json|html)$/i, "");
-  else if (segs.length >= 2 && segs.length % 2 === 0) {
+  if (!segs.length) return null;
+  const ext = /\.(json|html)$/i;
+  const last = segs[segs.length - 1];
+  let site = u.host, slug = "", base = "", lineup = false;
+
+  if (ext.test(last)) {
+    // A page file: everything before it is the site, including a path prefix.
+    slug = last.replace(ext, "");
+    const prefix = segs.slice(0, -1);
+    base = prefix.length ? "/" + prefix.join("/") : "";
+    site = u.host + base;
+  } else if (segs.length >= 2 && segs.length % 2 === 0) {
+    // A lineup: site/view/a/other.site/b — the last pair names the page.
+    lineup = true;
     const s = segs[segs.length - 2], p = segs[segs.length - 1];
-    slug = p.replace(/\.(json|html)$/i, "");
+    slug = p.replace(ext, "");
     if (s !== "view" && s !== "local" && s !== "origin") site = s;
   } else return null;
+
   if (!slug || slug !== asSlug(slug)) return null;
-  return { site, slug, jsonUrl: `${u.protocol}//${site}/${slug}.json` };
+  const jsonUrl = lineup
+    ? `${u.protocol}//${site}/${slug}.json`
+    : `${u.origin}${base}/${slug}.json`;
+  return { site, slug, jsonUrl };
+}
+
+/** One entry of a fedWiki site's `system/sitemap.json`. Extra fields ride along. */
+export interface SitemapEntry {
+  slug: string;
+  title: string;
+  date?: number;
+  synopsis?: string;
+  [k: string]: unknown;
+}
+
+/** A whole-site import is bounded: one room message carries each page. */
+export const MAX_SITEMAP_PAGES = 500;
+
+/**
+ * Read a fedWiki `system/sitemap.json`. The array is the contract; `slug` may
+ * be omitted (it is derived from the title, as fedWiki does), and duplicate
+ * slugs keep the first entry.
+ */
+export function parseSitemap(input: unknown): { ok: true; entries: SitemapEntry[] } | { ok: false; error: string } {
+  let v: unknown = input;
+  if (typeof input === "string") {
+    try { v = JSON.parse(input); } catch (e) { return { ok: false, error: `not JSON: ${(e as Error).message}` }; }
+  }
+  if (!Array.isArray(v)) return { ok: false, error: "a sitemap is a JSON array" };
+  const seen = new Set<string>();
+  const entries: SitemapEntry[] = [];
+  for (const [i, raw] of v.entries()) {
+    if (!isObj(raw)) return { ok: false, error: `sitemap entry ${i} is not an object` };
+    const title = typeof raw.title === "string" ? raw.title.trim() : "";
+    if (!title) return { ok: false, error: `sitemap entry ${i} has no title` };
+    const slug = typeof raw.slug === "string" && raw.slug ? raw.slug : asSlug(title);
+    if (!slug || slug !== asSlug(slug)) return { ok: false, error: `sitemap entry ${i} has a bad slug: ${slug}` };
+    if (seen.has(slug)) continue;
+    seen.add(slug);
+    entries.push({ ...raw, slug, title } as SitemapEntry);
+    if (entries.length >= MAX_SITEMAP_PAGES) break;
+  }
+  if (!entries.length) return { ok: false, error: "the sitemap lists no pages" };
+  return { ok: true, entries };
+}
+
+/**
+ * Where a site's sitemap lives. Accepts a site root, a path-mounted site, a
+ * page address, or the sitemap address itself.
+ */
+export function sitemapUrl(input: string): string | null {
+  let u: URL;
+  try { u = new URL(input.trim()); } catch { return null; }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  const segs = u.pathname.split("/").filter(Boolean);
+  if (segs.length && segs[segs.length - 1] === "sitemap.json") return u.href;
+  const target = parseFedwikiUrl(input);
+  if (target) return `${u.protocol}//${target.site}/system/sitemap.json`;
+  const base = u.origin + u.pathname.replace(/\/+$/, "");
+  return `${base}/system/sitemap.json`;
 }
 
 // ---------------------------------------------------------------------------
