@@ -5,9 +5,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { roleControlBytes } from "../../packages/browser/src/agent-role-wire.mjs";
-import { createAgentRoleGrants } from "./agent-role-grants.mjs";
-import { deployTerm } from "./rholang-client.mjs";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+import { roleControlBytes } from "../src/agent-role-wire.mjs";
+import { createAgentRoleGrants } from "../../../scripts/qos-cli/agent-role-grants.mjs";
+
+const bundle = await build({
+  entryPoints: [fileURLToPath(new URL("../../../scripts/qos-cli/rholang-client.mjs", import.meta.url))],
+  nodePaths: [fileURLToPath(new URL("../node_modules", import.meta.url))],
+  bundle: true, format: "esm", platform: "node", write: false,
+});
+const { deployTerm } = await import(
+  "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64")
+);
 
 const owner = createHash("sha256").update("test-seat-owner").digest("hex");
 const room = "test-room";
