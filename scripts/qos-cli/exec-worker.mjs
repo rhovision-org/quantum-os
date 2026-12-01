@@ -44,7 +44,9 @@
 //
 //   stdin   {"schema":"qos.worker/1","id":"ctl:1","op":"hello","args":{}}
 //           …plus the forwarded qos-relay/1 objects above (dispatch on schema)
+//           forward {"schema":"qos-relay/1", …, "relay":{"id":"r:1","from":"cap:peer:…"}}
 //   stdout  {"schema":"qos.worker/1","id":"ctl:1","ok":true,"result":{…}}
+//           …and for the forwarded request: {"id":"r:1", …}
 //   stderr  diagnostics, never posted to the room
 //
 // The relay drives hello at startup; with --packet it also drives render (posts
@@ -52,13 +54,18 @@
 // peer is present; and shutdown on exit. A worker response to a room message is
 // rendered back as qos-relay/1 chat using the request's packet, hash, msg and
 // refs — a verify-request/challenge becomes a verify-result. A worker-supplied
-// complete envelope is validated and posted terminal (requires_response:false).
+// complete envelope is validated, bound to the request's packet/hash, and
+// posted terminal (requires_response:false).
 //
-// Correlation: control requests use `ctl:<n>` ids; room requests are keyed by
-// their message id (`msg`), which the worker echoes as `id`. One request per
-// message id may be in flight across peers/packets; a duplicate is rejected,
-// and a completed id is retired for a few minutes so a late/duplicate response
-// cannot resolve a reused id.
+// Correlation: control requests use `ctl:<n>` ids. Each forwarded room request
+// gets a relay-generated correlation id in a `relay` object (`relay.id`), which
+// the worker echoes as the response `id`, plus the requester's peer id in
+// `relay.from`. The room message id stays `msg`. Because the correlation id is
+// unique per request, two peers (or the same peer) reusing a `msg` are
+// independent — no peer can squat another's id. A completed or timed-out relay
+// id is retired for a few minutes so a late response is recognised and dropped.
+// A request not answered within --request-timeout gets an error reply and frees
+// its slot.
 //
 // ── Safety ────────────────────────────────────────────────────────────────
 //
@@ -74,6 +81,12 @@
 // and can read the parent process. Run only trusted local commands. hello's
 // `network:false` is self-reported; the carrier does not enforce issue #364's
 // read-only / root / network rules.
+//
+// The forwarded request carries the requester's ephemeral peer id in
+// `relay.from` so the worker can attribute it. That is an identity already
+// visible to every room member, not the room capability; the room capability,
+// dyncap secret and grants are never passed, and the envelope's own fields are
+// cap-scrubbed in both directions.
 //
 // Input is bounded: at most 256 KiB / 256 queued lines, then drops; a worker
 // that stops draining stdin for ~15 s ends the relay rather than growing
@@ -133,6 +146,9 @@ const ROOM_PENDING_MAX = 512;
 const ROOM_TOMBSTONE_TTL_MS = 5 * 60 * 1000;
 const ROOM_TOMBSTONE_MAX = 1024;
 const CONTROL_TIMEOUT_MS = 60000;
+const REQUEST_TIMEOUT_DEFAULT = 60000;
+const REQUEST_TIMEOUT_MIN = 100;
+const REQUEST_TIMEOUT_MAX = 60 * 60 * 1000;
 const STDIN_QUEUE_MAX_BYTES = 256 * 1024;
 const STDIN_QUEUE_MAX_LINES = 256;
 const STDIN_STALL_MS = 15000;
@@ -170,6 +186,9 @@ Options:
   --max-bytes <n>      Max chat-line bytes relayed each way (default ${DEFAULT_MAX_BYTES},
                        clamped ${LIMITS.MIN_MAX_BYTES}..${LIMITS.WORKER_LINE_MAX}).
   --wait <ms>          Exit 2 if no peer is reached in this long (default 15000).
+  --request-timeout <ms>
+                       Answer a room request with an error and free its slot if
+                       the worker does not reply in this long (default 60000).
   --dry-run            Do not join a room; read chat lines from stdin, print the
                        worker's rendered lines to stdout. No dependencies needed.
   --help, -h           Show this help.
@@ -179,9 +198,11 @@ Taxonomy (optional, strongly recommended): add
 to a qos-relay/1 envelope so Q-OS can organise tasks, claims and sign-offs.
 Untagged lines remain plain chat; a malformed meta is dropped.
 
-The worker contract is qos.worker/1; the chat carrier is qos-relay/1. The relay
-sends only name and chat envelopes, publishes no lemma or anchor, writes no chain
-state, and gives the worker no capability. The worker is trusted local code: it
+The worker contract is qos.worker/1; the chat carrier is qos-relay/1. Each
+forwarded request carries relay.id (the id the worker echoes) and relay.from (the
+requester's ephemeral peer id). The relay sends only name and chat envelopes,
+publishes no lemma or anchor, writes no chain state, and never passes the room
+capability, a dyncap secret or a grant. The worker is trusted local code: it
 runs with this user's filesystem and network access, and hello's network:false
 is self-reported, not enforced. Rooms are p2p: someone must be present.`;
 
@@ -208,6 +229,7 @@ function parseArgs(argv) {
     else if (arg === "--signal") args.signal = argv[++i];
     else if (arg === "--max-bytes") args.maxBytes = Number(argv[++i]);
     else if (arg === "--wait") args.waitMs = Number(argv[++i]);
+    else if (arg === "--request-timeout") args.requestTimeout = argv[++i];
     else if (arg === "--dry-run") args.dryRun = true;
     else if (arg === "--help" || arg === "-h") args.help = true;
     else if (arg !== undefined) {
@@ -230,6 +252,19 @@ async function main() {
   const maxBytes = clampMaxBytes(args.maxBytes);
   if (maxBytes !== args.maxBytes) {
     console.error(`[exec-worker] --max-bytes clamped to ${maxBytes}`);
+  }
+
+  let requestTimeoutMs = REQUEST_TIMEOUT_DEFAULT;
+  if (args.requestTimeout !== undefined) {
+    const value = Number(args.requestTimeout);
+    if (!Number.isFinite(value) || value <= 0) {
+      console.error("[exec-worker] --request-timeout expects a positive number of milliseconds.");
+      process.exit(1);
+    }
+    requestTimeoutMs = Math.max(REQUEST_TIMEOUT_MIN, Math.min(REQUEST_TIMEOUT_MAX, Math.trunc(value)));
+    if (requestTimeoutMs !== value) {
+      console.error(`[exec-worker] --request-timeout clamped to ${requestTimeoutMs}`);
+    }
   }
 
   let argv;
@@ -277,9 +312,10 @@ async function main() {
 
   // ── state ────────────────────────────────────────────────────────────────
   const controlPending = new Map();  // ctl:<n> → {op, resolve}
-  const roomPending = new Map();     // envelope.msg → room request entry
-  const roomTombstones = new Map();  // completed envelope.msg → completed-at
+  const roomPending = new Map();     // relay id (r:<n>) → room request entry
+  const roomTombstones = new Map();  // completed/timed-out relay id → retired-at
   const recent = new Map();          // chat line → emitted-at
+  let roomEpoch = 0;
   let packetId = "";                 // render's identity; never overwritten by a reply
   let packetHash = "";
   let peer = null;
@@ -512,12 +548,29 @@ async function main() {
       control.resolve(response);
       return;
     }
-    const entry = roomPending.get(id);
+    let entry = roomPending.get(id);
     if (entry) {
       roomPending.delete(id);
-      roomTombstones.delete(id);
-      roomTombstones.set(id, Date.now());
-      sweepTombstones();
+    } else {
+      // Compatibility with a worker that echoes the room `msg` instead of the
+      // relay id. Unambiguous only while one request uses that msg; the
+      // documented contract is to echo relay.id.
+      const matches = [];
+      for (const [relayId, candidate] of roomPending) {
+        if (candidate.msg === id) matches.push([relayId, candidate]);
+      }
+      if (matches.length === 1) {
+        entry = matches[0][1];
+        roomPending.delete(matches[0][0]);
+        console.error(`[exec-worker] worker answered with the room msg id ${JSON.stringify(id)}; echo relay.id instead.`);
+      } else if (matches.length > 1) {
+        console.error(`[exec-worker] worker response id ${JSON.stringify(id)} is ambiguous between ${matches.length} requests; echo relay.id.`);
+        return;
+      }
+    }
+    if (entry) {
+      if (entry.timer) clearTimeout(entry.timer);
+      retireRelayId(entry.relayId);
       handleRoomResponse(response, entry);
       return;
     }
@@ -526,10 +579,16 @@ async function main() {
       return;
     }
     if (roomTombstones.has(id)) {
-      console.error(`[exec-worker] late/duplicate response for completed id ${JSON.stringify(id)} (ignored).`);
+      console.error(`[exec-worker] late/duplicate response for a completed or timed-out id ${JSON.stringify(id)} (ignored).`);
       return;
     }
     console.error(`[exec-worker] worker response with unknown id ${JSON.stringify(id)} (not posted).`);
+  }
+
+  function retireRelayId(relayId) {
+    roomTombstones.delete(relayId);
+    roomTombstones.set(relayId, Date.now());
+    sweepTombstones();
   }
 
   function logHello(response) {
@@ -683,7 +742,7 @@ async function main() {
   }
 
   // ── room input → worker stdin ────────────────────────────────────────────
-  function handleChatText(text) {
+  function handleChatText(text, from = "local") {
     if (finishing || childExited) return;
     // A peer (or a bridge) may echo a line this relay just emitted; do not
     // ask the worker to answer its own output.
@@ -705,33 +764,41 @@ async function main() {
         console.error("[exec-worker] hint: 10 relay requests carried no meta taxonomy; it is optional but recommended so Q-OS can organise tasks, claims and sign-offs (see scripts/qos-cli/README.md).");
       }
     }
-    const id = envelope.msg;
-    sweepTombstones();
-    if (roomPending.has(id)) {
-      const other = roomPending.get(id);
-      console.error(`[exec-worker] duplicate in-flight message id ${JSON.stringify(id)} (packet ${JSON.stringify(envelope.packet)}; already in flight for packet ${JSON.stringify(other.packet)}); ignored.`);
-      return;
-    }
-    if (roomTombstones.has(id)) {
-      console.error(`[exec-worker] message id ${JSON.stringify(id)} was completed recently; ignored (duplicate/late-response guard).`);
-      return;
-    }
+    const roomMsg = envelope.msg;
     if (roomPending.size >= ROOM_PENDING_MAX) {
       console.error("[exec-worker] too many in-flight requests; ignored.");
       return;
     }
-    roomPending.set(id, {
+    const relayId = `r:${++roomEpoch}`;
+    const entry = {
+      relayId,
+      from,
       kind: envelope.kind,
       packet: envelope.packet,
       packet_hash: envelope.packet_hash,
-      msg: envelope.msg,
+      msg: roomMsg,
       refs: Array.isArray(envelope.refs) ? envelope.refs : [],
       meta: hasMeta ? envelope.meta : null,
-    });
-    // Semantic JSON forwarding: this is the decoded, validated object.
-    if (!send(envelope)) {
-      roomPending.delete(id);
-      console.error(`[exec-worker] the request ${JSON.stringify(id)} was not forwarded (worker input queue full or worker gone).`);
+      timer: null,
+    };
+    roomPending.set(relayId, entry);
+    entry.timer = setTimeout(() => {
+      if (roomPending.get(relayId) !== entry) return;
+      roomPending.delete(relayId);
+      retireRelayId(relayId);
+      if (finishing || childExited) return;
+      console.error(`[exec-worker] request ${JSON.stringify(roomMsg)} from ${JSON.stringify(String(from).slice(0, 24))}… timed out after ${requestTimeoutMs}ms.`);
+      postErrorReply(entry, `worker did not answer within ${requestTimeoutMs}ms`);
+    }, requestTimeoutMs);
+    entry.timer.unref?.();
+    // Semantic JSON forwarding: the decoded, validated envelope plus relay
+    // correlation metadata. `relay` overwrites any same-named key an inbound
+    // envelope might carry, so it cannot be spoofed.
+    const forwarded = { ...envelope, relay: { id: relayId, from } };
+    if (!send(forwarded)) {
+      clearTimeout(entry.timer);
+      roomPending.delete(relayId);
+      console.error(`[exec-worker] the request ${JSON.stringify(roomMsg)} was not forwarded (worker input queue full or worker gone).`);
     }
   }
 
@@ -768,8 +835,14 @@ async function main() {
       if (result.requires_response === true) {
         console.error(`[exec-worker] worker response ${JSON.stringify(entry.msg)} asked for a response; posting it terminal.`);
       }
-      if (result.packet !== entry.packet) {
-        console.error(`[exec-worker] worker-authored envelope names packet ${JSON.stringify(result.packet)} (request was ${JSON.stringify(entry.packet)}); posting it as authored.`);
+      const envelopeHash = typeof result.packet_hash === "string" ? result.packet_hash : "";
+      const packetMismatch = result.packet !== entry.packet;
+      const hashMismatch = envelopeHash !== "" && entry.packet_hash !== "" &&
+        envelopeHash.toLowerCase() !== entry.packet_hash.toLowerCase();
+      if (packetMismatch || hashMismatch) {
+        console.error(`[exec-worker] worker-authored envelope answered ${JSON.stringify(entry.msg)} with evidence for a different packet; reply withheld.`);
+        postErrorReply(entry, "worker returned evidence for a different packet; reply withheld");
+        return;
       }
       postEnvelope({ ...result, requires_response: false });
       return;
@@ -856,6 +929,7 @@ async function main() {
     finishing = true;
     if (waitTimer) clearTimeout(waitTimer);
     clearStall();
+    for (const entry of roomPending.values()) if (entry.timer) clearTimeout(entry.timer);
     roomPending.clear();
     controlPending.clear();
     queuedBytes = 0;
@@ -882,7 +956,7 @@ async function main() {
     const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
     reader.on("line", (line) => {
       if (!line.trim() || finishing) return;
-      handleChatText(textFromDryLine(line));
+      handleChatText(textFromDryLine(line), "local");
     });
     helloPromise
       .catch(() => {})
@@ -920,7 +994,7 @@ async function main() {
     onMessage: (from, data) => {
       if (finishing || from === peer.peerId) return;
       if (data && data.kind === "chat" && typeof data.text === "string") {
-        handleChatText(data.text);
+        handleChatText(data.text, from);
       }
     },
     onError: (error) => console.error(`[exec-worker] ${error?.message ?? error}`),

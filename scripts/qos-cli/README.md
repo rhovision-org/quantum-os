@@ -199,8 +199,9 @@ generic carrier for that: it joins a room as an ordinary peer, sends only
 `{kind:"name"}` and `{kind:"chat"}`, and relays a small JSONL protocol between
 chat and an external command over stdin/stdout. It publishes no lemma or anchor,
 writes no chain state, and gives the command no capability: the child gets a
-minimal environment (never `QOS_*`, so never the room capability), and both
-directions are scrubbed for `cap:` tokens — including after JSON decoding. It
+minimal environment (never `QOS_*`, so never the room capability), and the relay
+envelope is scrubbed for `cap:` tokens in both directions — including after JSON
+decoding. It
 does not depend on any particular tool — azoth, the motivating producer, is only
 the default suggestion. The worker is **trusted local code**: it runs with your
 filesystem and network access, and the carrier is not a sandbox (see the safety
@@ -264,14 +265,28 @@ duplicate marker is refused because the framing would be ambiguous. Bad JSON, an
 unknown schema and over-size lines are refused too. `--max-bytes` defaults to
 4096 — azoth's own chat-line contract — and clamps to 64 KiB.
 
-Correlation is the message id: the worker echoes the envelope's `msg` as its
-response `id`, and the relay admits at most one in-flight request per `msg`
-across peers and packets. A duplicate is rejected; a completed id is retired for
-five minutes so a late or duplicate response cannot resolve a reused id. Relay
-control requests use the reserved `ctl:<n>` space instead, so a room message
-named `verify`, `render` or `shutdown` cannot collide with one.
+Correlation is per request, not per message id. Each forwarded request carries a
+relay-generated `relay` object:
 
-The room capability never enters the worker and is never logged.
+```json
+"relay": { "id": "r:7", "from": "cap:peer:…" }
+```
+
+`relay.id` is the correlation token the worker echoes as its response `id`; the
+room's `msg` stays the message id used for the `-reply`. `relay.from` is the
+requester's ephemeral peer id, so the worker can attribute the request. Because
+each request gets its own id, two peers (or the same peer) reusing a `msg` are
+independent — one peer cannot squat another's id. A completed or timed-out relay
+id is retired for five minutes so a late or duplicate response is recognised and
+dropped. If the worker does not answer within `--request-timeout` (default 60000
+ms), the relay posts an `error` reply and frees the slot.
+
+Relay control requests use the reserved `ctl:<n>` space, so a room message named
+`verify`, `render` or `shutdown` cannot collide with one.
+
+The room capability never enters the worker and is never logged. The requester's
+peer id in `relay.from` is an identity already visible to every room member, not
+a capability; the room capability, dyncap seed and grants are never passed.
 
 ### Optional taxonomy (`meta`)
 
@@ -337,9 +352,15 @@ One JSON object per line on stdout; diagnostics on stderr:
 ```json
 {"schema":"qos.worker/1","id":"ctl:1","op":"hello","args":{}}   // relay → worker (control)
 {"schema":"qos.worker/1","id":"ctl:1","ok":true,"result":{…}}    // worker → relay
+
+{"schema":"qos-relay/1",…,"relay":{"id":"r:7","from":"cap:peer:…"}}  // relay → worker (application)
+{"schema":"qos.worker/1","id":"r:7","ok":true,"result":{…}}          // worker → relay
 ```
 
-Control ids are `ctl:<n>` and never collide with room message ids. The relay
+Control ids are `ctl:<n>` and never collide with room message ids; an
+application request is answered by echoing `relay.id` as `id` (a worker that
+echoes the room `msg` still works while that msg is unambiguous, with a
+diagnostic). The relay
 drives `hello` at startup; with `--packet` it asks for `render` (posts the
 packet's messages) and `verify` (posts one `verify-result`) once a peer is
 present; and `shutdown` on exit. A response to a room message is rendered back
@@ -357,11 +378,12 @@ the request: if the worker reports a different packet or hash, the relay posts a
 evidence and documented as such). An invalid worker-supplied `meta` is logged
 and replaced by the derived (or no) taxonomy rather than dropping the result.
 
-A result may instead be a complete `qos-relay/1` envelope. It is validated, and
-because it is a **reply** it is always posted terminal (`requires_response:
-false`), so two relays cannot echo each other. (That policy applies to replies
-to forwarded requests, not to a packet's own `render` messages, which may
-legitimately be requests.)
+A result may instead be a complete `qos-relay/1` envelope. It is validated,
+bound to the request's packet/hash exactly like a structured reply (a mismatch
+is an `error` reply, never a relabelled result), and because it is a **reply** it
+is always posted terminal (`requires_response: false`), so two relays cannot
+echo each other. (That policy applies to replies to forwarded requests, not to a
+packet's own `render` messages, which may legitimately be requests.)
 
 Input to the worker is bounded at 256 KiB / 256 queued lines; beyond that the
 relay drops with a diagnostic. A worker that stops draining stdin for about 15
@@ -376,8 +398,8 @@ pipe or redirection.
 
 Options: `--room` (or `QOS_ROOM`), `--name`, `--packet <dir>`,
 `--rgen <id=path>` (repeatable), `--command <string>`, `--pass-env <NAME>`
-(repeatable), `--signal <url>`, `--max-bytes <n>`, `--wait <ms>`, `--dry-run`,
-`--help`.
+(repeatable), `--signal <url>`, `--max-bytes <n>`, `--wait <ms>`,
+`--request-timeout <ms>` (default 60000), `--dry-run`, `--help`.
 Exit codes: `0` clean shutdown, `1` config/spawn/protocol error, `2` no peer in
 time.
 
@@ -394,6 +416,11 @@ user with the same filesystem and network access and can read the parent
 process; `hello`'s `network:false` is self-reported, and the relay does not
 enforce issue #364's read-only / root / network rules. Run only commands you
 trust.
+
+The forwarded request's `relay.from` is the requester's peer id — an ephemeral
+identity already visible to every room member, not the room capability. It is
+the only `cap:`-prefixed value the worker receives; the relay envelope's own
+fields are cap-scrubbed in both directions.
 
 Honest limits: chat is a stop-gap carrier until the shell/service surfaces
 exist (quantum-os#281/#284); the relay gives no history and no delivery
@@ -431,7 +458,7 @@ which runs the real server over real sockets).
 ```bash
 npm install && node loopback.mjs            # two Node peers over a local relay: sealed chat over the control plane + a werift↔werift link for bulk
 node qos-cli.e2e.mjs                        # the one-shot CLI lands in the hashed room and exchanges sealed chat with a real QOSPeer
-node exec-worker.e2e.mjs                    # live room: announce + tagged verify-result + tagged challenge, QOS_ROOM never reaches the worker, no-peer exit 2
+node exec-worker.e2e.mjs                    # live room: announce + tagged verify-result + tagged challenge, two peers on one msg, QOS_ROOM isolation, no-peer exit 2
 node media-reject.selftest.mjs              # a data-only agent rejects a call's audio/video, keeps the data channel
 node turn-relay.selftest.mjs                # the default-relay auto-fetch (GET /turn) merges, falls back, and never overrides an explicit config
 node werift-patched.selftest.mjs            # RTCCertificate.getFingerprints() is memoized (issue #125) and still returns the right value

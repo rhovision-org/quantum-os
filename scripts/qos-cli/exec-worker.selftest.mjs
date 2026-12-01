@@ -351,30 +351,37 @@ rl.on("line", (line) => {
     record(m);
     const text = String(m.text ?? "");
     const good = { verified: true, documents: 8, payloads: 3, rgen_bundles: 1, problems: [] };
+    if (text.includes("stall")) return;
+    if (text.includes("full-mismatch")) {
+      out({ schema: "qos.worker/1", id: (m.relay && m.relay.id) || m.msg, ok: true, result: {
+        schema: "qos-relay/1", packet: "other-packet", packet_hash: m.packet_hash,
+        msg: "M98", kind: "verify-result", refs: [], requires_response: false, text: "wrong packet envelope" } });
+      return;
+    }
     if (text.includes("slow-dup")) {
       setTimeout(() => {
-        out({ schema: "qos.worker/1", id: m.msg, ok: true, result: good });
-        out({ schema: "qos.worker/1", id: m.msg, ok: true, result: good });
+        out({ schema: "qos.worker/1", id: (m.relay && m.relay.id) || m.msg, ok: true, result: good });
+        out({ schema: "qos.worker/1", id: (m.relay && m.relay.id) || m.msg, ok: true, result: good });
       }, 300);
       return;
     }
     if (text.includes("oversize")) {
       process.stdout.write("x".repeat(1024 * 1024 + 8) + "\\n");
-      out({ schema: "qos.worker/1", id: m.msg, ok: true, result: good });
+      out({ schema: "qos.worker/1", id: (m.relay && m.relay.id) || m.msg, ok: true, result: good });
       return;
     }
     if (text.includes("full-envelope")) {
-      out({ schema: "qos.worker/1", id: m.msg, ok: true, result: {
+      out({ schema: "qos.worker/1", id: (m.relay && m.relay.id) || m.msg, ok: true, result: {
         schema: "qos-relay/1", packet: m.packet, packet_hash: m.packet_hash,
         msg: "M99", kind: "verify-result", refs: [], requires_response: true, text: "worker envelope" } });
       return;
     }
     if (text.includes("mismatch")) {
-      out({ schema: "qos.worker/1", id: m.msg, ok: true, result: { verified: true, packet: "other-packet", documents: 1 } });
+      out({ schema: "qos.worker/1", id: (m.relay && m.relay.id) || m.msg, ok: true, result: { verified: true, packet: "other-packet", documents: 1 } });
       return;
     }
     if (text.includes("badmeta")) {
-      out({ schema: "qos.worker/1", id: m.msg, ok: true, result: { verified: true, documents: 1,
+      out({ schema: "qos.worker/1", id: (m.relay && m.relay.id) || m.msg, ok: true, result: { verified: true, documents: 1,
         meta: { schema: "qos-relay-taxonomy/2", category: "claim", about: "C01" } } });
       return;
     }
@@ -386,7 +393,7 @@ rl.on("line", (line) => {
     if (text.includes("stale")) {
       out({ schema: "qos.worker/1", id: "stale-1", ok: true, result: {} });
     }
-    out({ schema: "qos.worker/1", id: m.msg, ok: true, result: good });
+    out({ schema: "qos.worker/1", id: (m.relay && m.relay.id) || m.msg, ok: true, result: good });
     return;
   }
 });
@@ -403,6 +410,7 @@ const child = spawn(process.execPath, [
   "--rgen", "antoine=/tmp/antoine",
   "--command", command,
   "--pass-env", "TEST_CANARY",
+  "--request-timeout", "700",
 ], {
   cwd: here,
   stdio: ["pipe", "pipe", "pipe"],
@@ -475,6 +483,12 @@ try {
   ok(forwardedChallenge && forwardedChallenge.meta?.category === "challenge" &&
     forwardedChallenge.requires_response === true,
   "process: the worker received the decoded envelope with its meta");
+  ok(forwardedChallenge && /^r:\d+$/.test(forwardedChallenge.relay?.id ?? ""),
+    "correlation: the forwarded request carries a relay id",
+    forwardedChallenge?.relay?.id);
+  ok(forwardedChallenge && forwardedChallenge.relay?.from === "local",
+    "correlation: the forwarded request carries the requester identity",
+    forwardedChallenge?.relay?.from);
 
   // A room message named like a control op works: control ids are ctl:<n>.
   sendLine(chatLine(relayEnvelope({
@@ -549,24 +563,51 @@ try {
   ok(forwarded().length === beforeBadMeta, "process: an invalid meta line is dropped");
   ok(stderr.includes("meta:"), "process: the invalid meta reason is reported");
 
-  // Duplicate in-flight id: forwarded once; its duplicate reply is ignored;
-  // the completed id is retired so a reuse within the guard is refused.
-  const dupLine = chatLine(relayEnvelope({
+  // The same msg twice is two independent requests, not a collision: each gets
+  // its own relay id. (The e2e covers two different senders.)
+  const dupOne = chatLine(relayEnvelope({
     packet: "qos-pump", packet_hash: PACKET_HASH, msg: "D1", kind: "challenge",
-    requires_response: true, text: "slow-dup",
+    requires_response: true, text: "slow-dup one",
   })).text;
-  sendLine(dupLine);
-  sendLine(dupLine);
-  ok(await waitFor(() => replyCount("D1-reply") === 1, 5000),
-    "correlation: two same-id requests produce exactly one reply", stderr.slice(-400));
-  ok(stderr.includes("duplicate in-flight"), "correlation: the duplicate in-flight id is reported");
-  ok(stderr.includes("late/duplicate response"), "correlation: the duplicate worker response is ignored");
-  const forwardedD1 = forwarded().filter((envelope) => envelope.msg === "D1").length;
-  ok(forwardedD1 === 1, "correlation: the duplicate request was not forwarded", String(forwardedD1));
-  sendLine(dupLine);
-  await sleep(250);
-  ok(forwarded().filter((envelope) => envelope.msg === "D1").length === 1,
-    "correlation: a completed id is retired against immediate reuse");
+  const dupTwo = chatLine(relayEnvelope({
+    packet: "qos-pump", packet_hash: PACKET_HASH, msg: "D1", kind: "challenge",
+    requires_response: true, text: "slow-dup two",
+  })).text;
+  sendLine(dupOne);
+  sendLine(dupTwo);
+  ok(await waitFor(() => forwarded().filter((envelope) => envelope.msg === "D1").length === 2, 5000),
+    "correlation: the same msg is forwarded independently per request", stderr.slice(-400));
+  const d1RelayIds = forwarded().filter((envelope) => envelope.msg === "D1").map((envelope) => envelope.relay?.id);
+  ok(d1RelayIds.length === 2 && d1RelayIds[0] !== d1RelayIds[1],
+    "correlation: same-msg requests get distinct relay ids", d1RelayIds.join(","));
+  ok(await waitFor(() => replyCount("D1-reply") >= 1, 5000),
+    "correlation: a same-msg request is answered", stderr.slice(-400));
+  ok(await waitFor(() => stderr.includes("late/duplicate response"), 5000),
+    "correlation: a duplicate worker response is ignored");
+  sendLine(chatLine(relayEnvelope({
+    packet: "qos-pump", packet_hash: PACKET_HASH, msg: "D1", kind: "challenge",
+    requires_response: true, text: "slow-dup three",
+  })).text);
+  ok(await waitFor(() => forwarded().filter((envelope) => envelope.msg === "D1").length === 3, 5000),
+    "correlation: a completed msg may be reused without being squatted", stderr.slice(-400));
+
+  // A stalled request times out, posts an error, frees its slot, and does not
+  // squat the msg id.
+  sendLine(chatLine(relayEnvelope({
+    packet: "qos-pump", packet_hash: PACKET_HASH, msg: "T1", kind: "challenge",
+    requires_response: true, text: "stall",
+  })).text);
+  ok(await waitFor(() => {
+    const reply = replyLine("T1-reply");
+    return reply !== "" && reply.includes('"kind":"error"');
+  }, 5000), "timeout: an unanswered request gets an error reply", stderr.slice(-400));
+  ok(stderr.includes("timed out after 700ms"), "timeout: the timeout is reported");
+  sendLine(chatLine(relayEnvelope({
+    packet: "qos-pump", packet_hash: PACKET_HASH, msg: "T1", kind: "challenge",
+    requires_response: true, text: "after the timeout",
+  })).text);
+  ok(await waitFor(() => forwarded().filter((envelope) => envelope.msg === "T1").length === 2, 5000),
+    "timeout: the slot is free and the msg can be sent again", stderr.slice(-400));
 
   // Worker-supplied full envelope is terminal, and feeding it back is not
   // forwarded (no relay echo loop).
@@ -591,6 +632,18 @@ try {
   ok(replyLine("P1-reply").includes('"kind":"error"') && !replyLine("P1-reply").includes("verify-result"),
     "responses: a mismatched packet produces an error, not a verify-result");
   ok(stderr.includes("different packet"), "responses: the packet mismatch is reported");
+
+  // The same packet/hash binding applies to a worker-authored full envelope.
+  sendLine(chatLine(relayEnvelope({
+    packet: "qos-pump", packet_hash: PACKET_HASH, msg: "FM1", kind: "challenge",
+    requires_response: true, text: "full-mismatch",
+  })).text);
+  ok(await waitFor(() => replyLine("FM1-reply") !== ""),
+    "responses: a mismatched full envelope is answered", stderr.slice(-300));
+  ok(replyLine("FM1-reply").includes('"kind":"error"') &&
+    replyLine("FM1-reply").includes('"packet":"qos-pump"'),
+  "responses: the mismatched full envelope is withheld and the request identity kept");
+  ok(!stdout.includes('"msg":"M98"'), "responses: no worker-authored envelope is posted on a mismatch");
 
   // An invalid worker meta is replaced, not allowed to drop the result.
   sendLine(chatLine(relayEnvelope({
