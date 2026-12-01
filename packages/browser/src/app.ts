@@ -41,6 +41,9 @@ import { pickAskAgent, agentAskText, liveAgentTarget, agentCommand } from "./age
 import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAgentRequest, providerOf, agentShellCommand, agentClaudePrompt, maskCap,
          parseGrantArgs, parseRevokeArgs, parseForkArgs, OWNER_TOKEN_RE, FORK_TOKEN_RE } from "./agent-invite.js";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
+import { IdeationCommand } from "./ideation-command.js";
+import type { RoomRecord } from "./room-signatures.js";
+import type { IdeationEvent } from "./sealed-ideation.js";
 import { mountGeekToggle, readGeekLevel, type GeekLevel } from "./geek.js";
 import { createRecorder, type Recorder } from "./record.js";
 import { hashBlob, entryFromWire, sortEntries, findEntry, describeEntry, shortHash,
@@ -403,6 +406,7 @@ interface RoomContext {
   // Polls: pollId -> Poll (persisted); live card DOM nodes (in-memory only).
   pollStore: Map<string, Poll>;
   pollCards: Map<string, HTMLElement>;
+  ideation: IdeationCommand;
   // Governance: groupId -> Group (liquid-democracy groups; persisted).
   groupStore: Map<string, Group>;
   // (Macros are NOT per-room — they are a per-browser store, `macroStore` below,
@@ -462,6 +466,7 @@ function createRoom(roomId: string): RoomContext {
     rhoquHandlers: [],
     pollStore: new Map(),
     pollCards: new Map(),
+    ideation: new IdeationCommand(roomId, localStorage),
     groupStore: new Map(),
     retracted: new Set(),
     chatLog: loadChat(roomId),
@@ -4096,6 +4101,15 @@ function handleCommand(raw: string): string[] {
       sys(`  twists: ${tw.length}  (${pos} pos, ${neg} neg)  ZFA-balanced: ✓`);
       sys(`  registered as @${label} — use /pass ${label} <peer> to transfer`);
       if (qpeer) qpeer.broadcast({ kind: "cap-grant", token, label });
+      break;
+    }
+
+    case "ideate": {
+      if (!dyncapState) { sys("Room identity is still loading."); break; }
+      const ctx = activeRoom;
+      ctx.ideation.handle(arg, dyncapState.seed,
+        record => ctx.qpeer?.broadcast({ kind: "ideation-record", record }),
+        (question, ideas) => { createPoll(question, ideas, "approval"); }, sys);
       break;
     }
 
@@ -8785,6 +8799,15 @@ async function connect(): Promise<void> {
           receiveWikiProposalEnvelope(from, d);
           return;
         }
+        if (d.kind === "ideation-record") {
+          if (ctx.ideation.receive(d.record) && !d.sync) {
+            const { data } = d.record as RoomRecord<IdeationEvent>;
+            if (data.kind === "open") addMessage("", `Sealed ideation opened. View it with /ideate status ${data.id}.`, "system");
+            if (data.kind === "lock") addMessage("", `Reveal phase opened. Use /ideate reveal ${data.id} to share your idea.`, "system");
+            if (data.kind === "close") addMessage("", `Sealed ideation ${data.id} closed.`, "system");
+          }
+          return;
+        }
         if (d.kind === "poll-open") {
           const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
@@ -9352,6 +9375,7 @@ async function connect(): Promise<void> {
           const polls = Array.from(pollStore.values());
           signedSend(peerId, { kind: "sync-polls", polls });
         }
+        for (const record of ctx.ideation.records()) ctx.qpeer?.send(peerId, { kind: "ideation-record", record, sync: true });
         // Every voice of every wiki page, in envelopes kept well under the
         // relay's frame cap (a page alone may be up to wiki.MAX_PAGE_BYTES).
         for (const batch of wikiSyncBatches()) signedSend(peerId, { kind: "sync-wiki", entries: batch });
@@ -9546,7 +9570,9 @@ function send(): void {
   if (!text) { discardPending(); return; }
   if (!qpeer) return;
   discardPending();
-  pushHistory(text);
+  // Sealed ideas must stay out of chat, the command history and /dump.
+  const ideationCommand = /^\/ideate(?:\s|$)/i.test(text);
+  if (!ideationCommand) pushHistory(text);
   msgInput.value = "";
   // The box is empty now, so any open completion/usage menu is stale.
   // Assigning .value fires no "input" event, so it will not close itself —
@@ -9555,6 +9581,7 @@ function send(): void {
   // Enter sends the line, sitting over the transcript until something else
   // happens to touch the palette.
   palette.hide();
+  if (ideationCommand) { handleCommand(text); return; }
   if (text.startsWith("//")) {
     const escaped = text.slice(1);
     qpeer.broadcast({ kind: "chat", text: escaped });
@@ -12120,6 +12147,14 @@ async function init(): Promise<void> {
   syncRoomHash();
   updateShareLink();
   uiActiveRoom = firstRoom;
+
+  setInterval(() => {
+    const seed = dyncapState?.seed;
+    if (!seed) return;
+    for (const ctx of rooms.values()) {
+      if (ctx.qpeer) ctx.ideation.advance(seed, record => ctx.qpeer?.broadcast({ kind: "ideation-record", record }));
+    }
+  }, 1000);
 
   // Look over the room every so often rather than arming a timer per join: a
   // peer can enter the roster by several paths (a clean join, a rejoin inside
