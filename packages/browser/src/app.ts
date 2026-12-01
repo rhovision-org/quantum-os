@@ -4012,7 +4012,7 @@ function handleCommand(raw: string): string[] {
         "  /note [sub]      — promissory notes (declare|grant [| terms]|pass|redeem|terms|accept|split|merge|balance)",
         "  /rdv [sub]       — n-party atomic rendezvous (swap|accept|reject|abort|list)",
         "  /poll [sub]      — group vote: new <q> [| seeds] [ranked] · add <opt> · vote · status · lock · close · remove · list",
-        "  /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · export",
+        "  /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · import-site · export",
         "  /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list",
         "  /gov <sub>       — liquid-democracy groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · uri · say · status",
         "  /dyncap [sub]    — hash-only dynamic capabilities (status|peers)",
@@ -11310,6 +11310,53 @@ async function importWikiUrl(input: string): Promise<void> {
   importWikiText(text, wiki.extScope(target.site), target.jsonUrl);
 }
 
+/** Import every page a fedWiki site's `system/sitemap.json` lists. */
+async function importWikiSite(input: string): Promise<void> {
+  const say = (t: string): void => addMessage("", t, "system");
+  const url = wiki.sitemapUrl(input);
+  if (!url) { say(`  ✗ wiki: ${input} is not a site or sitemap address`); return; }
+  let entries: wiki.SitemapEntry[];
+  try {
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!res.ok) { say(`  ✗ wiki: ${url} answered ${res.status}`); return; }
+    const parsed = wiki.parseSitemap(await res.text());
+    if (!parsed.ok) { say(`  ✗ wiki: ${parsed.error}`); return; }
+    entries = parsed.entries;
+  } catch (err) {
+    say(`  ✗ wiki: couldn't fetch ${url} (${String(err)}) — a site that sends no CORS header can't be read from a browser; download the pages and use /wiki import with no address`);
+    return;
+  }
+
+  const root = url.replace(/\/system\/sitemap\.json$/i, "/");
+  const site = root.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const scope = wiki.extScope(site);
+  let ok = 0;
+  const failures: string[] = [];
+  say(`  · importing ${entries.length} pages from ${site} as ${scope}/…`);
+  for (const [i, entry] of entries.entries()) {
+    const pageUrl = new URL(`${entry.slug}.json`, root).href;
+    try {
+      const res = await fetch(pageUrl, { headers: { Accept: "application/json" } });
+      if (!res.ok) { failures.push(`${entry.slug}: HTTP ${res.status}`); continue; }
+      const parsed = wiki.parsePage(await res.text());
+      if (!parsed.ok) { failures.push(`${entry.slug}: ${parsed.error}`); continue; }
+      const fail = wikiPut(wiki.wikiKey(scope, entry.slug), parsed.page, pageUrl);
+      if (fail) { failures.push(`${entry.slug}: ${fail}`); continue; }
+      ok++;
+      if (i % 5 === 0 || i === entries.length - 1) say(`  … ${i + 1}/${entries.length}`);
+    } catch (err) {
+      failures.push(`${entry.slug}: ${String(err)}`);
+    }
+  }
+
+  const hub = entries.find((e) => e.slug === "welcome-visitors") ?? entries[0];
+  const hubKey = wiki.wikiKey(scope, hub.slug);
+  say(`  📄 imported ${ok}/${entries.length} pages from ${site} as ${wiki.refOf(hubKey)}${ok ? ` — start with /wiki show ${hub.slug}` : ""}`);
+  if (failures.length) say(`  · ${failures.length} not imported: ${failures.slice(0, 5).join("; ")}${failures.length > 5 ? " …" : ""}`);
+  if (wikiStore.has(hubKey)) addWikiCard(hubKey);
+}
+
+
 /** Import fedWiki JSON into `scope` (an `ext-` site scope, or by default your own). */
 function importWikiText(text: string, scope?: string, source?: string): void {
   const say = (t: string): void => addMessage("", t, "system");
@@ -11490,6 +11537,11 @@ function handleWikiCommand(arg: string): void {
       if (fail) { say(`  ✗ wiki: ${fail}`); return; }
       say(`  📄 ${slug}: proposed changes now need ${k === 1 ? "only your approval" : `your approval and ${k} approvals in all`}, or ${wiki.othersRequired(k)} approvals from others`);
       settleWikiProposals(slug!);
+      return;
+    }
+    case "import-site": {
+      if (!rest) { say("usage: /wiki import-site <site-or-sitemap-url>  — import every page the site's system/sitemap.json lists"); return; }
+      void importWikiSite(rest);
       return;
     }
     case "import": {

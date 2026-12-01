@@ -92,10 +92,16 @@ the side that added it.
 
 ## Moving pages in and out
 
-- `/wiki import <url>` reads `site/slug.json`, `site/slug.html` or a `/view/…` lineup, where
-  the last page is the one meant. The page lands under `ext-<site>/<slug>`. fedWiki servers
-  send open CORS headers. If a site sends none, download the JSON and run `/wiki import` with
-  no address to pick the file. A file or pasted JSON lands in your own scope.
+- `/wiki import <url>` reads `site/slug.json`, `site/slug.html`, a path-mounted
+  `host/prefix/slug.json` (the prefix stays part of the site), or a `/view/…` lineup,
+  where the last page is the one meant. The page lands under `ext-<site>/<slug>`.
+  fedWiki servers send open CORS headers. If a site sends none, download the JSON and run
+  `/wiki import` with no address to pick the file. A file or pasted JSON lands in your own scope.
+- `/wiki import-site <site-or-sitemap>` reads `<site>/system/sitemap.json` and imports every
+  listed page under `ext-<site>/…`. A site root (`https://jimscarver.com`), a path-mounted
+  site (`https://jimscarver.com/fedwiki/`), a page address, or the sitemap URL itself are all
+  accepted. Duplicate slugs keep the first entry; a page that fails to fetch or parse is
+  reported and the rest continue.
 - `/wiki export <page>` downloads `<slug>.json`, and `export <page> copy` puts it on the
   clipboard. Drop the file on any fedWiki page to fork it there.
 
