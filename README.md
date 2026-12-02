@@ -239,8 +239,16 @@ is the room's persistence layer, not a server. Full docs: **[scripts/qos-cli/REA
 Everything above runs. These are written down but **not implemented**; each is tracked by an
 issue, and a design document says so in its first lines:
 
+> **Direction update (approved 2026-12-02, changes coming soon):** QuantumOS is organized
+> around cooperative intelligence — ease of participation, cooperative synthesis, agency,
+> trustworthy closure and resilience. Recovery, security and capability integrity are
+> release gates; agreement is not evidence of truth. Read the
+> [approved direction](docs/cooperative-intelligence.md) and its
+> [coordination thread](https://github.com/rhovision-org/quantum-os/issues/388).
+
 | Design | Doc | Issue |
 |---|---|---|
+| Cooperative intelligence — approved direction, priorities and release gates | [docs/cooperative-intelligence.md](docs/cooperative-intelligence.md) | [#388](https://github.com/rhovision-org/quantum-os/issues/388) · [#387](https://github.com/rhovision-org/quantum-os/issues/387) |
 | QOS/1 — QuantumOS as a full operating system (kernel ABI, scheduler, VFS, shell, devices) | [docs/os-roadmap.md](docs/os-roadmap.md) · [docs/os-abi.md](docs/os-abi.md) | [#276](https://github.com/rhovision-org/quantum-os/issues/276) |
 | Libraries of audio and video built in a room | [Media_Libraries.md](Media_Libraries.md) | [#99](https://github.com/rhovision-org/quantum-os/issues/99) |
 | Cross-shard CapTP: revocable proxies, promise pipelining (Layer 2; Layer 1 in draft) | [CapabilityTransport.md](CapabilityTransport.md) | [#173](https://github.com/rhovision-org/quantum-os/issues/173) · [#107](https://github.com/rhovision-org/quantum-os/issues/107) |

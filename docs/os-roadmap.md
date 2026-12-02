@@ -6,6 +6,12 @@ room wiring are the next slice in
 [#317](https://github.com/rhovision-org/quantum-os/issues/317); the other layers below are
 design, tracked as issues. This page is the map, not a claim that every layer runs.
 
+> **Direction update (approved 2026-12-02, changes coming soon):** the OS is an instrument
+> for cooperative intelligence. Recovery and security are release gates, not follow-up
+> work. See the [approved direction](cooperative-intelligence.md) and
+> [#388](https://github.com/rhovision-org/quantum-os/issues/388). A green CI run is not
+> evidence of recoverability, security or distributed correctness.
+
 QuantumOS already has most of an OS's hard parts, but they grew as separate features.
 The QOS/1 programme gives them one kernel contract without turning the room into a
 client/server system.
