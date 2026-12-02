@@ -37,6 +37,7 @@ conveniently be merged.
 | [#322](https://github.com/rhovision-org/quantum-os/pull/322) Listener controller | **Highest** | Tests whether QLF principles measurably improve intelligence. |
 | [#104](https://github.com/rhovision-org/quantum-os/issues/104) Unified inbox | **Highest** | Common communication substrate for humans, groups and robots. |
 | [#386](https://github.com/rhovision-org/quantum-os/issues/386) Accomplish Together | **Highest** | The central need → offer → synthesis → commitment → fulfillment lifecycle. |
+| [#390](https://github.com/rhovision-org/quantum-os/issues/390) Factorial experimental framework | **Highest** | Makes interactions and causal mechanisms measurable rather than assumed. |
 | [#358](https://github.com/rhovision-org/quantum-os/issues/358) Federated Wiki | **High** | Plurality, synthesis and collective memory. |
 | [#298](https://github.com/rhovision-org/quantum-os/pull/298) Rholo integration | **High** | Reproducible decentralized application demonstrations. |
 | [#328](https://github.com/rhovision-org/quantum-os/pull/328)–[#336](https://github.com/rhovision-org/quantum-os/pull/336) Kernel stack | **High** | Reliable distributed agency infrastructure. |
