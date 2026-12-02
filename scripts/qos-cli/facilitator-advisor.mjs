@@ -250,39 +250,21 @@ export function makeAdvisor({ ai = false, backend = "anthropic", provider = null
       if (!enabled) { lastError = "advisor disabled"; return null; }
       if (!String(prompt ?? "").trim()) { lastError = "empty prompt"; return null; }
       const max_tokens = Math.max(1, Math.min(Number(maxTokens) || 512, 4096));
-      if (backend === "claude-code") {
-        const out = await callClaudeCLI({ claudeBin, model: cliModel, system, prompt, log, timeoutMs });
-        if (out.error) { lastError = out.error; return null; }
-        return out.text;
-      }
-      try {
-        const body = {
-          model: apiModel,
-          max_tokens,
-          messages: [{ role: "user", content: prompt }],
-        };
-        if (String(system ?? "").trim()) body.system = system;
-        const res = await fetch(ANTHROPIC_URL, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
-          body: JSON.stringify(body),
-        });
-        if (!res.ok) {
-          let text = "";
-          try { text = (await res.text()).slice(0, 300); } catch { /* body is optional */ }
-          lastError = `advisor HTTP ${res.status}${text ? `: ${text}` : ""}`;
-          log(`[facil] ${lastError}`);
-          return null;
-        }
-        const j = await res.json();
-        const text = (j?.content?.[0]?.text ?? "").trim();
-        if (!text) { lastError = "advisor returned no text"; return null; }
-        return text;
-      } catch (e) {
-        lastError = `advisor error: ${e?.message ?? e}`;
-        log(`[facil] ${lastError}`);
-        return null;
-      }
+      const out = await prov.complete({
+        system,
+        prompt,
+        maxTokens: max_tokens,
+        model: useModel,
+        env: penv,
+        log,
+        claudeBin,
+        timeoutMs,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      });
+      if (out?.error) { lastError = out.error; log(`[facil] ${out.error}`); return null; }
+      const text = String(out?.text ?? "").trim();
+      if (!text) { lastError = "advisor returned no text"; return null; }
+      return text;
     },
     async advise(mode, ctx) {
       lastError = null;
