@@ -1,34 +1,28 @@
 #!/usr/bin/env node
-// listener-controller.cli.mjs — run the controller with the existing QOS advisor.
+// listener-controller.cli.mjs — run one 2x2x2 condition with the existing QOS advisor.
 //
 // Real runs reuse the same Claude-backed advisor as the room agent:
 //   --backend claude-code  (local `claude` CLI / existing login)
 //   --backend api          (ANTHROPIC_API_KEY)
 //
 // Examples:
+//   node listener-controller.cli.mjs --list-arms
 //   node listener-controller.cli.mjs --task "what is 2+2?" --verify arithmetic \
-//     --backend claude-code --arm controller
-//
-//   node listener-controller.cli.mjs --task "what is 2+2?" --verify arithmetic \
-//     --backend claude-code --arm rag --memories memories.json
-//
-//   # C/D/E closure arms, same verifier and budget
-//   node listener-controller.cli.mjs --task "what is 2+2?" --verify arithmetic \
-//     --backend claude-code --arm rag-closure --memories memories.json
-//   node listener-controller.cli.mjs --task "what is 2+2?" --verify arithmetic \
-//     --backend claude-code --arm listener-closure --memories memories.json
+//     --backend claude-code --arm listener-multi-closure
+//   node listener-controller.cli.mjs --task "what is 2+2?" --verify none \
+//     --backend claude-code --arm rag-multi
 //
 // No API call is made by `--selftest`; that path uses a deterministic mock.
 
 import fs from "node:fs";
 import { makeAdvisor } from "./facilitator-advisor.mjs";
+import { readManifest } from "./factorial-manifest.mjs";
 import {
   Budget,
-  controllerArm,
+  FACTORIAL_ARMS,
   directArm,
-  listenerClosureArm,
-  ragArm,
-  ragClosureArm,
+  factorialArm,
+  resolveArm,
 } from "./listener-controller.mjs";
 
 function arg(name, fallback = null) {
@@ -73,7 +67,20 @@ function makeVerifier(spec, task) {
       reason: "empty answer",
     });
   }
+  if (spec === "none") return null;
   throw new Error(`unknown --verify ${spec}`);
+}
+
+function printArms() {
+  console.log("condition\tmemory\tcandidates\tclosure");
+  for (const [name, spec] of Object.entries(FACTORIAL_ARMS)) {
+    console.log(
+      `${name}\t${spec.memoryPolicy}\t${spec.multiCandidate ? "multiple" : "single"}\t${
+        spec.closureGate ? "verifier" : "model"
+      }`,
+    );
+  }
+  console.log("direct\tnone\tsingle\tmodel\t(external baseline)");
 }
 
 function usage() {
@@ -81,22 +88,47 @@ function usage() {
   node listener-controller.cli.mjs --task <text> [options]
 
 Options:
-  --arm direct|rag|rag-closure|listener-closure|controller
+  --arm <condition>             one of the eight factorial conditions or direct
+                                aliases: rag, rag-closure, listener-closure, controller
                                 default: controller
+  --list-arms                   print the 2x2x2 design and exit
+  --manifest-check <json>       validate and digest a preregistered manifest, then exit
   --backend claude-code|api     default: claude-code
   --model <name>                optional model override
-  --verify arithmetic|nonempty|contains:<text>
-                                default: nonempty
+  --verify arithmetic|nonempty|contains:<text>|none
+                                default: nonempty; none is allowed only for no-gate arms
   --memories <json file>        array of {id,text}
   --max-calls <n>               default: 6
   --max-tokens <n>              default: 3000
   --selftest                    run the offline controller selftest
+
+Factorial conditions:
+  rag-single                    A0 conventional RAG, one candidate, model answer
+  listener-single               A1 listener memory, one candidate, model answer
+  rag-multi                     A0 conventional RAG, multiple candidates, model answer
+  listener-multi                A1 listener memory, multiple candidates, model answer
+  rag-single-closure            A0 conventional RAG, one candidate, verifier gate
+  listener-single-closure       A1 listener memory, one candidate, verifier gate
+  rag-multi-closure             A0 conventional RAG, multiple candidates, verifier gate
+  listener-multi-closure        A1 listener memory, multiple candidates, verifier gate
+  direct                        external no-retrieval baseline (not factorial)
 `);
 }
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   usage();
   process.exit(0);
+}
+
+if (process.argv.includes("--list-arms")) {
+  printArms();
+  process.exit(0);
+}
+
+if (arg("--manifest-check")) {
+  const checked = readManifest(arg("--manifest-check"));
+  console.log(JSON.stringify({ ok: checked.ok, digest: checked.digest, errors: checked.errors }, null, 2));
+  process.exit(checked.ok ? 0 : 1);
 }
 
 if (process.argv.includes("--selftest")) {
@@ -107,10 +139,10 @@ if (process.argv.includes("--selftest")) {
     usage();
     process.exit(2);
   }
-  const arm = arg("--arm", "controller");
-  const arms = new Set(["direct", "rag", "rag-closure", "listener-closure", "controller"]);
-  if (!arms.has(arm)) {
-    console.error(`unknown --arm ${arm}`);
+  const requestedArm = arg("--arm", "controller");
+  const arm = resolveArm(requestedArm);
+  if (requestedArm !== "direct" && !arm) {
+    console.error(`unknown --arm ${requestedArm}`);
     usage();
     process.exit(2);
   }
@@ -143,20 +175,17 @@ if (process.argv.includes("--selftest")) {
   const verifier = makeVerifier(verify, task);
   const common = { llm: advisor, task, memories, budget };
   const result =
-    arm === "direct"
+    requestedArm === "direct"
       ? await directArm(common)
-      : arm === "rag"
-        ? await ragArm(common)
-        : arm === "rag-closure"
-          ? await ragClosureArm({ ...common, verifier })
-          : arm === "listener-closure"
-            ? await listenerClosureArm({ ...common, verifier })
-            : await controllerArm({ ...common, verifier });
+      : await factorialArm({ ...common, arm, verifier });
 
   console.log(
     JSON.stringify(
       {
         arm: result.arm,
+        requestedArm,
+        baseline: result.baseline ?? false,
+        factors: result.factors ?? null,
         closureGate: result.closureGate ?? false,
         memoryPolicy: result.memoryPolicy ?? null,
         multiCandidate: result.multiCandidate ?? false,
@@ -166,6 +195,14 @@ if (process.argv.includes("--selftest")) {
         retrieved: result.retrieved ?? [],
         memoryAdmissions: result.memoryAdmissions ?? [],
         budget: { calls: result.budget.calls, tokens: result.budget.tokens },
+        metrics: {
+          // External scoring is required. The internal verifier is treatment C,
+          // not an independent outcome evaluator.
+          verified: null,
+          accuracy: null,
+          tokensPerVerified: null,
+          callsPerVerified: null,
+        },
         error: result.error ?? advisor.lastError ?? null,
         advisor: advisor.model,
       },

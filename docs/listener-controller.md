@@ -1,54 +1,58 @@
-# Listener controller: closure-gated reasoning around the QuantumOS agent
+# Listener controller: a 2 × 2 × 2 experiment around the QuantumOS agent
 
-**Status:** first slice. Offline selftest only; no claim of improved reasoning and no API calls in
-CI. The real generator is the **existing Claude-backed QuantumOS advisor**
-(`facilitator-advisor.mjs`), not a new model client.
+**Status:** the eight-condition factorial controller is implemented and exercised by offline
+tests. No API calls are made in CI. There is no claim of improved reasoning yet, and the item
+bank/per-task verifiers are not frozen. PR #322 stays draft until that manifest is reviewed.
+
+Tracking: [#390](https://github.com/rhovision-org/quantum-os/issues/390) (factorial framework),
+[#388](https://github.com/rhovision-org/quantum-os/issues/388) (approved direction).
 
 ---
 
 ## 0. The point
 
-The LLM remains the generative engine. The controller supplies the cognitive control state:
+The LLM remains the generative engine. The controller supplies the control state:
 
-```
+```text
 prompt
   → open candidates
   → listener context + admitted memory
   → nearest unresolved candidate
   → evidence step
-  → independent verifier
-  → atomic COMMIT
+  → model selection or verifier-gated COMMIT
   → answer
 ```
 
-Two corrections to ordinary chain-of-thought:
+Two mechanisms are under test:
 
-1. **Do not commit because the model emitted an answer.** Commit only when a declared verifier
-   accepts it.
-2. **Do not admit every similar memory.** A memory enters the active listener only when its
+1. **Listener-triggered memory admission** — a memory enters the active context only when its
    listener-relative distance reaches zero.
+2. **Verifier-gated closure** — a candidate is committed only when a declared verifier accepts
+   it, rather than because the model emitted `done: true`.
 
-This is an implementation of the listener/closure architecture, not a claim that an LLM has
-feelings or that QLF explains its weights.
+The 2 × 2 × 2 design tests those mechanisms and their interactions. This is an implementation of
+the listener/closure architecture, not a claim that an LLM has feelings or that QLF explains its
+weights.
 
 ---
 
-## 1. Reuse the existing Claude agent
+## 1. Reuse the existing agent
 
 QuantumOS already has the model path:
 
 - `scripts/qos-cli/facilitator-advisor.mjs` — `makeAdvisor({ ai, backend, model })`;
-- backends: `api` (Anthropic Messages API, `ANTHROPIC_API_KEY`) and `claude-code` (the local
-  `claude` CLI, using the existing Claude login);
-- `scripts/qos-cli/agent.mjs` — the room agent that calls `advisor.advise(...)`.
+- backends: `api` (Anthropic Messages API, `ANTHROPIC_API_KEY`) and `claude-code` (local
+  `claude` CLI, existing login);
+- `scripts/qos-cli/agent.mjs` — the room agent.
 
-This PR adds a generic `complete({ system, prompt, maxTokens })` method to the same advisor. It uses
-the same backend, model, timeout, and error reporting, but no room-specific prompt, token cap, or
-`NONE` filtering. The controller injects that method:
+This PR adds a generic `complete({ system, prompt, maxTokens })` method to the same advisor. The
+controller injects that method; there is no second model client. The mock LLM in the selftest is
+only for deterministic offline checks.
 
 ```js
 const advisor = makeAdvisor({ ai: true, backend: "claude-code" });
-const result = await controllerArm({
+const result = await factorialArm({
+  arm: "listener-multi-closure",
   llm: advisor,
   task,
   memories,
@@ -57,9 +61,6 @@ const result = await controllerArm({
 });
 ```
 
-There is no second Claude client. The mock in the selftest exists only so controller mechanics can
-be tested without an API key, a Claude login, or stochastic model output.
-
 ---
 
 ## 2. Controller contract
@@ -67,173 +68,232 @@ be tested without an API key, a Claude login, or stochastic model output.
 `scripts/qos-cli/listener-controller.mjs` exports:
 
 - `Budget` — call and approximate token budget;
-- `memoryDistance(memory, listenerText)` — generic feature-overlap distance; zero = admissible;
-- `retrieveMemories` / `admittedMemories` — conventional top-k retrieval vs listener-triggered
-  admission;
-- `directArm`, `ragArm`, `ragClosureArm`, `listenerClosureArm`, `controllerArm`;
+- `memoryDistance`, `retrieveMemories`, `admittedMemories` — conventional top-k retrieval versus
+  listener-triggered admission;
+- `FACTORIAL_ARMS`, `FACTORIAL_ALIASES`, `resolveArm`, `factorsFor` — the 2 × 2 × 2 design;
+- `factorialArm` — run any canonical condition;
+- `directArm` — the external no-retrieval baseline;
+- named wrappers for every condition (`listenerArm`, `ragMultiArm`, `listenerMultiArm`,
+  `ragClosureArm`, `ragMultiClosureArm`, `listenerClosureArm`, `controllerArm`);
 - `parseCandidates`, `parseStep` — strict JSON parsing with a deterministic fallback.
 
-`closureArm` (behind C/D/E):
+Every factorial result reports:
 
-1. uses one candidate (C/D) or asks for 2–4 open candidates (E);
-2. selects the nearest eligible candidate;
-3. uses conventional top-k context (C) or admits only memories whose distance is zero (D/E);
-4. asks for one evidence/answer step;
-5. calls the **independent verifier**;
-6. emits `COMMIT` only when the verifier returns `{ ok: true }`.
+```js
+{
+  arm,
+  factors: { memory, candidates, closure },
+  closureGate,
+  committed,
+  answer,
+  events,
+  retrieved,
+  memoryAdmissions,
+  budget: { calls, tokens },
+  error
+}
+```
 
-The LLM's `done: true` is not enough. A rejected answer produces `VERIFY_FAIL` and remains open for
-the next step under the same budget.
-
-The listener context includes evidence accumulated so far, so a memory that was irrelevant at `B_0`
-can become admissible only after a later clue.
+`closureGate: false` means the model selected the answer. `closureGate: true` means a verifier
+had to accept it. The model's `done: true` is not enough for a closure arm.
 
 ---
 
-## 3. Five arms, factorial contrasts
+## 3. The 2 × 2 × 2 design
 
-The earlier three-arm design could show that the whole controller package helps. It could not show
-which mechanism caused the gain. The frozen design is:
+| Factor | Level 0 | Level 1 |
+|---|---|---|
+| **A — Memory** | Conventional RAG | Listener-triggered recollection |
+| **B — Candidates** | Single | Multiple, distance-scheduled |
+| **C — Closure** | Model-selected answer | Verifier-gated commitment |
 
-| arm | retrieval | candidates | commit rule |
-|---|---|---|---|
-| **A direct** | none | one | model answer |
-| **B RAG** | conventional top-k | one | model answer |
-| **C RAG + closure** | conventional top-k | one | **same verifier/retry as D/E** |
-| **D listener + closure** | listener-triggered admission | one | **same verifier/retry as C/E** |
-| **E full controller** | listener-triggered admission | multiple, distance-scheduled | **same verifier/retry as C/D** |
+| Condition | A | B | C | Status |
+|---|---|---|---|---|
+| `rag-single` | RAG | single | model | existing arm B |
+| `listener-single` | listener | single | model | **new** |
+| `rag-multi` | RAG | multiple | model | **new** |
+| `listener-multi` | listener | multiple | model | **new** |
+| `rag-single-closure` | RAG | single | verifier | existing arm C |
+| `listener-single-closure` | listener | single | verifier | existing arm D |
+| `rag-multi-closure` | RAG | multiple | verifier | **new** |
+| `listener-multi-closure` | listener | multiple | verifier | existing arm E |
+| `direct` | none | single | model | external baseline, not factorial |
 
-The factorial questions:
+The earlier five-arm sequence was not a full factorial: it could measure `C−B`, `D−C` and `E−D`,
+but it could not independently estimate A×B, A×C, B×C or A×B×C. The eight conditions now estimate:
 
-```
-C − B : does closure-gating help beyond ordinary RAG?
-D − C : does listener-triggered recollection add anything beyond the same gate?
-E − D : do multiple open candidates and distance scheduling add anything beyond D?
-```
+- main effects: A, B, C
+- pairwise interactions: AB, AC, BC
+- joint interaction: ABC
 
-The strongest QLF-specific result is **D > C** at matched model, verifier, retry budget, token/call
-budget, and memory corpus. That isolates listener-relative admission rather than the whole package.
+The strongest QLF-specific question is the **A × B × C** interaction: does the complete listener
+and closure relationship exceed the contributions of its components and pairwise interactions?
 
-A/B intentionally have no closure gate; they are the no-gate baselines. C/D/E use the same verifier
-and retry allowance. The controller's extra calls count against the same cap.
+Aliases: `rag` → `rag-single`, `rag-closure` → `rag-single-closure`,
+`listener-closure` → `listener-single-closure`, `controller` → `listener-multi-closure`.
 
 ### Frozen design parameters
 
-These are fixed before any scoring:
+These are fixed before scoring:
 
 - `k = 3`;
-- `maxCalls = 6`, `maxTokens = 3000`, `maxSteps = 4` for A–E;
-- temperature `0`, or the lowest deterministic setting the provider exposes;
+- `maxCalls = 6`, `maxTokens = 3000`, `maxSteps = 4`;
+- temperature `0`, or the provider's lowest deterministic setting;
 - 3 repeated seeds per task;
 - same model/version, task set, prompt format, retrieval corpus, and verifier per task;
-- listener distance rule frozen as `max(0, 3 − |tokens(memory) ∩ tokens(listener)|)`;
-- primary endpoint `Q = verified correct tasks / (tokens or calls)`;
-- practical threshold: **+5 percentage points absolute over the best control at matched budget cap**,
-  with a paired 95% confidence interval excluding zero. A power pilot on a disjoint item bank may
-  increase `N`; it may not change the threshold.
+- listener distance rule `max(0, 3 − |tokens(memory) ∩ tokens(listener)|)`;
+- same budget cap for every condition; closure retries count against it;
+- item bank, verifier declarations and analysis plan frozen in a manifest before scoring;
+- no `memoryDistance` tuning after seeing which memories should have been recalled.
 
-This document freezes the **design**, not the final item bank. The exact tasks and verifiers must be
-committed in a separate manifest before any scores are collected. No `memoryDistance` tuning after
-seeing which memories should have been recalled.
+---
 
-### Required delayed-relevance subset
+## 4. Outcome accounting
 
-Include tasks where an early memory is irrelevant to the initial prompt but becomes decisive after a
-later clue changes the listener:
+The internal verifier is **treatment C**, not an independent outcome evaluator. Every condition,
+including no-gate conditions, must be scored by an independent evaluator.
 
+Two primary quantities must be reported separately:
+
+```text
+verified accuracy = verified correct tasks / tasks
+
+resource efficiency = verified correct tasks / tokens
+                    = verified correct tasks / calls
 ```
+
+The previous +5 threshold on `Q = verified / (tokens or calls)` mixed a proportion with a ratio
+whose denominator changed by condition. The decision threshold must be stated as:
+
+- +5 percentage points absolute in **verified accuracy**, or
+- a preregistered standardised effect size,
+
+with a paired 95% confidence interval excluding zero. Report tokens and calls per verified result
+as separate secondary outcomes.
+
+`scripts/qos-cli/factorial-metrics.mjs` provides:
+
+- `summarize(rows)` — accuracy, Wilson interval, tokens, calls, and both efficiency ratios;
+- `byArm(rows)` — per-condition summaries;
+- `pairedDifference(rows, armA, armB)` — matched task/seed accuracy difference with a normal 95%
+  interval;
+- `scoreRow(...)` — the external evaluator's row shape.
+
+Rows are `{ arm, taskId, seed, verified, tokens, calls }`. The module is descriptive; the final
+analysis must follow the preregistered plan.
+
+### Decomposition rule
+
+- If **A (listener)** improves verified accuracy at matched B/C, listener admission matters.
+- If **B (multiple candidates)** improves verified accuracy at matched A/C, candidate breadth
+  matters.
+- If **C (closure)** improves verified accuracy at matched A/B, verifier gating matters.
+- If only the full `listener-multi-closure` condition improves, the advantage is relational and
+  must be reported as an interaction, not as three independent feature wins.
+- If a simpler condition matches the full controller at lower cost, use the simpler condition.
+- Report negative results and failed interactions; they determine subsequent experiments.
+
+The strongest falsifier remains:
+
+> If the complete controller does not outperform the strongest conventional control at matched
+> model, verifier, retry, token/call budget and memory corpus, or if its advantage disappears after
+> controlling for additional inference, we do not claim that QLF closure improves LLM intelligence.
+
+---
+
+## 5. Preregistration manifest
+
+The controller does not enforce the item bank by itself. `scripts/qos-cli/factorial-manifest.mjs`
+validates a frozen manifest before scoring:
+
+```json
+{
+  "schema": "qos.factorial/v1",
+  "frozen": true,
+  "preregisteredAt": "2026-12-02T00:00:00Z",
+  "design": {
+    "memory": ["rag", "listener"],
+    "candidates": ["single", "multiple"],
+    "closure": ["model", "verifier"]
+  },
+  "conditions": [
+    "rag-single", "listener-single", "rag-multi", "listener-multi",
+    "rag-single-closure", "listener-single-closure",
+    "rag-multi-closure", "listener-multi-closure"
+  ],
+  "tasks": [
+    {
+      "id": "task-001",
+      "prompt": "...",
+      "verifier": { "kind": "tests", "command": "..." },
+      "memories": []
+    }
+  ],
+  "outcomes": ["verifiedAccuracy", "tokensPerVerified", "callsPerVerified"],
+  "analysisPlan": "Paired contrasts at matched task and seed; report Wilson intervals and negatives."
+}
+```
+
+Validate and get a stable digest:
+
+```bash
+node scripts/qos-cli/listener-controller.cli.mjs --manifest-check path/to/manifest.json
+```
+
+The digest is SHA-256 over canonical JSON and is the citation anchor for the run. A manifest with
+`frozen: false`, missing conditions, duplicate IDs, missing verifiers or missing efficiency
+outcomes is refused.
+
+The template above is illustrative. The actual item bank, prompts, verifier declarations and
+analysis plan must be authored and reviewed. **Do not collect scores before that freeze.**
+
+---
+
+## 6. Delayed relevance and task mix
+
+Include tasks where an early memory is irrelevant to the initial prompt but becomes decisive after
+a later clue changes the listener:
+
+```text
 d(M_i | B_0) > 0
 later clue → d(M_i | B_t) = 0 → MEMORY_ADMIT(M_i)
 ```
 
-This is the distinctive prediction. Ordinary recency windows should miss it; a listener controller
-should recall it at the later step. The offline selftest now exercises this path.
-
-### Task mix
+This is the distinctive listener prediction. Ordinary recency windows should miss it; the listener
+controller should recall it at the later step. The selftest exercises this path.
 
 The main benchmark must include long-range memory, contradiction resolution, multi-step reasoning,
-coding with executable tests, source-grounded research, and formal/logical reasoning, plus easy tasks
-where extra reasoning should not help. A QLF-repository benchmark may be included as a secondary
-development set, but not as the sole benchmark.
+coding with executable tests, source-grounded research and formal/logical reasoning, plus easy tasks
+where extra reasoning should not help. A QLF-repository benchmark may be a secondary development
+set, not the sole benchmark.
 
 ---
 
-## 4. Metrics and decision rule
-
-Primary endpoint:
-
-```
-Q = verified correct tasks / (tokens or calls)
-```
-
-Report both denominators; an architecture that buys accuracy with disproportionate inference is not
-an unqualified improvement.
-
-Secondary metrics:
-
-- final-task accuracy;
-- hallucination / unsupported-claim rate;
-- contradiction rate;
-- successful long-range recall;
-- irrelevant-memory injection rate;
-- erroneous-memory replay rate;
-- calibration;
-- number of premature answers;
-- how often the skeptic reverses an initially favored answer;
-- tokens, tool calls, and wall-clock time;
-- performance after long histories.
-
-### Decomposition rule
-
-- If **C > B**, closure-gating helps beyond ordinary RAG.
-- If **D > C**, listener-triggered recollection adds value beyond the same gate.
-- If **E > D**, multiple open candidates and distance scheduling add value beyond D.
-- If C, D, and E are indistinguishable, the gain is ordinary verification/reasoning, not a
-  QLF-specific mechanism.
-- If a simpler verifier matches the controller at lower cost, use the simpler verifier.
-
-The strongest falsifier:
-
-> **If QLF closure does not outperform the strongest conventional reasoning/verification control at
-> matched budget, or if its advantage disappears after controlling for additional inference, we do
-> not claim that QLF closure improves LLM intelligence.**
-
-A positive whole-package result (`E > A`) is not enough. The mechanistic claim requires
-**D > C** at matched model, verifier, retry, token/call budget, and memory corpus.
-
----
-
-## 5. What this slice does not do
-
-- No API call in the selftest.
-- No claim that reasoning improves.
-- No generic natural-language verifier. Each task needs a declared closure predicate:
-  arithmetic recomputation, tests, source/contradiction checks, or a formal status gate.
-- A/B are intentionally no-gate baselines; C/D/E share the gate. The comparison `C − B` measures the
-  gate, `D − C` measures listener-triggered memory, and `E − D` measures multi-candidate scheduling.
-- The design is frozen here, but the item bank and per-task verifiers are not yet committed. **PR #322
-  stays draft until that manifest is frozen and reviewed before any scores are collected.**
-- No replacement of `agent.mjs` or the room advisor. The standalone controller is first; a
-  `--reason`/`/reason` room mode is a later integration.
-- No training and no transformer change.
-
----
-
-## 6. Run it with the existing Claude agent
+## 7. Run it
 
 Offline checks (no API, no login):
 
 ```bash
 node --check scripts/qos-cli/listener-controller.mjs
+node --check scripts/qos-cli/listener-controller.cli.mjs
 node scripts/qos-cli/listener-controller.selftest.mjs
+node scripts/qos-cli/factorial-metrics.selftest.mjs
+node scripts/qos-cli/factorial-manifest.selftest.mjs
 node scripts/qos-cli/facilitator-advisor.selftest.mjs
-node scripts/qos-cli/listener-controller.cli.mjs --selftest
 ```
 
-Real run, reusing the same advisor as the room agent:
+Print the design:
 
 ```bash
-for arm in direct rag rag-closure listener-closure controller; do
+node scripts/qos-cli/listener-controller.cli.mjs --list-arms
+```
+
+Real runs reuse the same advisor:
+
+```bash
+for arm in rag-single listener-single rag-multi listener-multi \
+           rag-single-closure listener-single-closure \
+           rag-multi-closure listener-multi-closure; do
   node scripts/qos-cli/listener-controller.cli.mjs \
     --task "what is 2+2?" \
     --verify arithmetic \
@@ -244,26 +304,32 @@ for arm in direct rag rag-closure listener-closure controller; do
 done
 ```
 
-`--backend claude-code` uses the local `claude` CLI and the existing login; `--backend api` uses
-`ANTHROPIC_API_KEY`. Use the same backend/model and the same `--max-calls`/`--max-tokens` for all five
-arms. The closure arms' extra calls count against that budget.
-
-The advisor selftest uses a temporary fake `claude` CLI; the controller selftest uses a
-deterministic mock LLM. Neither makes an API call.
+No-gate conditions may use `--verify none`; closure arms refuse to run without a verifier. The
+external evaluator scores the answers separately; the CLI reports `metrics.verified: null` rather
+than inventing an outcome.
 
 ---
 
-## 7. Next integration
+## 8. What this slice does not do
 
-After the controller mechanics are reviewed:
+- No API call in CI.
+- No claim that reasoning or intelligence improves.
+- No generic natural-language verifier. Each task needs a declared closure predicate: arithmetic
+  recomputation, tests, source/contradiction checks, or a formal status gate.
+- The design and all eight conditions are implemented, but the item bank and per-task verifiers are
+  not frozen. **PR #322 stays draft until the manifest is reviewed.**
+- No replacement of `agent.mjs` or the room advisor. A `--reason`/`/reason` room mode is a later
+  integration.
+- No training and no transformer change.
+- No formal code-review approval. This is a methodological implementation, pending independent
+  review and scoring.
 
-1. add a `--reason` mode to `agent.mjs` that injects the existing `advisor.complete`;
-2. define task-specific verifiers (arithmetic, code tests, claim status);
-3. freeze the item bank, memory corpus, prompts, and per-task verifiers in a manifest **before**
-   collecting scores;
-4. run the five-arm factorial (A–E) on the fixed task set with matched budget caps and seeds;
-5. record negative results, not only wins.
+## 9. Next
 
-The controller is useful only if it beats the strongest comparably budgeted control, and the
-mechanistic claim specifically requires `D > C`. Until then, it is a disciplined harness, not an
-improvement claim.
+1. Author the frozen manifest: tasks, prompts, memories, verifiers, outcomes and analysis plan.
+2. Review the manifest digest and publish it before any scoring.
+3. Run all eight conditions with matched model, budget and seeds.
+4. Score every condition with an independent evaluator.
+5. Analyze main effects and interactions, report confidence intervals and negative results.
+6. Let the observed relationships choose the next factorial triple; do not assume the full
+   controller is superior.

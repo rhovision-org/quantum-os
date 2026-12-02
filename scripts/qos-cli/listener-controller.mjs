@@ -19,6 +19,45 @@
 const DEFAULT_MAX_CALLS = 6;
 const DEFAULT_MAX_TOKENS = 3000;
 
+/**
+ * The 2 x 2 x 2 factorial.  A = memory admission, B = candidate breadth,
+ * C = closure selection.  Direct-no-retrieval is the external baseline and is
+ * deliberately not one of these eight conditions.
+ */
+export const FACTORIAL_ARMS = Object.freeze({
+  "rag-single": Object.freeze({ memoryPolicy: "rag", multiCandidate: false, closureGate: false }),
+  "listener-single": Object.freeze({ memoryPolicy: "listener", multiCandidate: false, closureGate: false }),
+  "rag-multi": Object.freeze({ memoryPolicy: "rag", multiCandidate: true, closureGate: false }),
+  "listener-multi": Object.freeze({ memoryPolicy: "listener", multiCandidate: true, closureGate: false }),
+  "rag-single-closure": Object.freeze({ memoryPolicy: "rag", multiCandidate: false, closureGate: true }),
+  "listener-single-closure": Object.freeze({ memoryPolicy: "listener", multiCandidate: false, closureGate: true }),
+  "rag-multi-closure": Object.freeze({ memoryPolicy: "rag", multiCandidate: true, closureGate: true }),
+  "listener-multi-closure": Object.freeze({ memoryPolicy: "listener", multiCandidate: true, closureGate: true }),
+});
+
+export const FACTORIAL_ALIASES = Object.freeze({
+  rag: "rag-single",
+  "rag-closure": "rag-single-closure",
+  "listener-closure": "listener-single-closure",
+  controller: "listener-multi-closure",
+});
+
+export function resolveArm(arm) {
+  const key = FACTORIAL_ALIASES[arm] ?? arm;
+  return Object.hasOwn(FACTORIAL_ARMS, key) ? key : null;
+}
+
+export function factorsFor(arm) {
+  const canonical = resolveArm(arm);
+  if (!canonical) return null;
+  const spec = FACTORIAL_ARMS[canonical];
+  return {
+    memory: spec.memoryPolicy,
+    candidates: spec.multiCandidate ? "multiple" : "single",
+    closure: spec.closureGate ? "verifier" : "model",
+  };
+}
+
 export class Budget {
   constructor({ maxCalls = DEFAULT_MAX_CALLS, maxTokens = DEFAULT_MAX_TOKENS } = {}) {
     this.maxCalls = maxCalls;
@@ -169,11 +208,13 @@ export async function directArm({ llm, task, budget = new Budget() } = {}) {
   });
   return {
     arm: "direct",
+    baseline: true,
+    factors: { memory: "none", candidates: "single", closure: "model" },
     answer: call.text,
     committed: call.text !== null,
     error: call.error,
     budget,
-    events: call.text ? [{ kind: "ANSWER" }] : [],
+    events: call.text ? [{ kind: "ANSWER", selectedBy: "model" }] : [],
   };
 }
 
@@ -191,12 +232,14 @@ export async function ragArm({
   });
   return {
     arm: "rag",
+    legacyOneShot: true,
+    factors: { memory: "rag", candidates: "single", closure: "model" },
     answer: call.text,
     committed: call.text !== null,
     error: call.error,
     retrieved,
     budget,
-    events: call.text ? [{ kind: "ANSWER" }] : [],
+    events: call.text ? [{ kind: "ANSWER", selectedBy: "model" }] : [],
   };
 }
 
@@ -217,14 +260,24 @@ async function closureArm({
   memories = [],
   verifier,
   budget = new Budget(),
-  maxSteps = 6,
+  maxSteps = 4,
   memoryPolicy = "listener",
   multiCandidate = true,
+  closureGate = true,
+  armName = null,
   k = 3,
 } = {}) {
-  if (typeof verifier !== "function") throw new Error("verifier is required");
-  const armName =
-    memoryPolicy === "rag" ? "rag-closure" : multiCandidate ? "controller" : "listener-closure";
+  if (closureGate && typeof verifier !== "function") throw new Error("verifier is required for closure arms");
+  const arm =
+    armName ||
+    `${memoryPolicy === "rag" ? "rag" : "listener"}-${multiCandidate ? "multi" : "single"}${
+      closureGate ? "-closure" : ""
+    }`;
+  const factors = {
+    memory: memoryPolicy,
+    candidates: multiCandidate ? "multiple" : "single",
+    closure: closureGate ? "verifier" : "model",
+  };
   const events = [];
   const admitted = new Map();
   let retrieved = [];
@@ -284,6 +337,33 @@ async function closureArm({
 
     if (parsed.evidence) next.evidence.push(parsed.evidence);
     if (parsed.done) {
+      if (!closureGate) {
+        next.committed = true;
+        events.push({
+          kind: "COMMIT",
+          candidate: next.id,
+          answer: parsed.answer,
+          selectedBy: "model",
+          tauEvent: 0,
+        });
+        return {
+          arm,
+          baseline: false,
+          factors,
+          closureGate: false,
+          memoryPolicy,
+          multiCandidate,
+          answer: parsed.answer,
+          committed: true,
+          candidate: next,
+          candidates,
+          events,
+          memoryAdmissions: [...admitted.values()],
+          retrieved,
+          budget,
+          error: null,
+        };
+      }
       const verdict = verifier({
         candidate: next,
         answer: parsed.answer,
@@ -292,9 +372,17 @@ async function closureArm({
       });
       if (verdict?.ok) {
         next.committed = true;
-        events.push({ kind: "COMMIT", candidate: next.id, answer: parsed.answer, tauEvent: 0 });
+        events.push({
+          kind: "COMMIT",
+          candidate: next.id,
+          answer: parsed.answer,
+          selectedBy: "verifier",
+          tauEvent: 0,
+        });
         return {
-          arm: armName,
+          arm,
+          baseline: false,
+          factors,
           closureGate: true,
           memoryPolicy,
           multiCandidate,
@@ -321,8 +409,10 @@ async function closureArm({
   }
 
   return {
-    arm: armName,
-    closureGate: true,
+    arm,
+    baseline: false,
+    factors,
+    closureGate,
     memoryPolicy,
     multiCandidate,
     answer: null,
@@ -332,21 +422,50 @@ async function closureArm({
     memoryAdmissions: [...admitted.values()],
     retrieved,
     budget,
-    error: "no verified closure within budget",
+    error: closureGate
+      ? "no verified closure within budget"
+      : "no model-selected answer within budget",
   };
 }
 
-/** C — conventional RAG context + the same closure gate/retry as D/E. */
+/** Run one canonical 2 x 2 x 2 condition. */
+export async function factorialArm({ arm = "listener-multi-closure", ...options } = {}) {
+  const canonical = resolveArm(arm);
+  if (!canonical) throw new Error(`unknown factorial arm: ${arm}`);
+  return closureArm({ ...options, ...FACTORIAL_ARMS[canonical], armName: canonical });
+}
+
+/** A1 B0 C0 — listener admission, one candidate, model selection. */
+export async function listenerArm(options = {}) {
+  return factorialArm({ ...options, arm: "listener-single" });
+}
+
+/** A0 B1 C0 — conventional RAG, multiple candidates, model selection. */
+export async function ragMultiArm(options = {}) {
+  return factorialArm({ ...options, arm: "rag-multi" });
+}
+
+/** A1 B1 C0 — listener admission, multiple candidates, model selection. */
+export async function listenerMultiArm(options = {}) {
+  return factorialArm({ ...options, arm: "listener-multi" });
+}
+
+/** A0 B0 C1 — conventional RAG, one candidate, verifier-gated closure. */
 export async function ragClosureArm(options = {}) {
-  return closureArm({ ...options, memoryPolicy: "rag", multiCandidate: false });
+  return factorialArm({ ...options, arm: "rag-single-closure" });
 }
 
-/** D — listener-triggered memory + closure gate; one candidate. */
+/** A0 B1 C1 — conventional RAG, multiple candidates, verifier-gated closure. */
+export async function ragMultiClosureArm(options = {}) {
+  return factorialArm({ ...options, arm: "rag-multi-closure" });
+}
+
+/** A1 B0 C1 — listener admission, one candidate, verifier-gated closure. */
 export async function listenerClosureArm(options = {}) {
-  return closureArm({ ...options, memoryPolicy: "listener", multiCandidate: false });
+  return factorialArm({ ...options, arm: "listener-single-closure" });
 }
 
-/** E — listener-triggered memory + closure gate + multiple open candidates. */
+/** A1 B1 C1 — the full controller. */
 export async function controllerArm(options = {}) {
-  return closureArm({ ...options, memoryPolicy: "listener", multiCandidate: true });
+  return factorialArm({ ...options, arm: "listener-multi-closure" });
 }

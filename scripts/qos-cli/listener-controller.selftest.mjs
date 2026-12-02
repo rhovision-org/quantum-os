@@ -8,15 +8,22 @@
 
 import {
   Budget,
+  FACTORIAL_ARMS,
   admittedMemories,
   controllerArm,
   directArm,
   estimateTokens,
+  factorialArm,
+  factorsFor,
+  listenerArm,
   listenerClosureArm,
+  listenerMultiArm,
   memoryDistance,
   parseCandidates,
   ragArm,
   ragClosureArm,
+  ragMultiArm,
+  ragMultiClosureArm,
   retrieveMemories,
 } from "./listener-controller.mjs";
 
@@ -95,7 +102,7 @@ const c = await ragClosureArm({
   k: 1,
   verifier: ({ evidence }) => ({ ok: evidence.some((line) => line.includes("2+2=4")) }),
 });
-ok("C arm is rag-closure", c.arm === "rag-closure", c.arm);
+ok("C arm is rag-single-closure", c.arm === "rag-single-closure", c.arm);
 ok("C arm uses closure gate", c.closureGate === true);
 ok("C arm commits through the verifier", c.committed && c.answer === "4");
 ok("C arm retrieves conventional RAG context", c.retrieved[0]?.id === "m1");
@@ -109,7 +116,7 @@ const d = await listenerClosureArm({
   budget: new Budget({ maxCalls: 4, maxTokens: 3000 }),
   verifier: ({ evidence }) => ({ ok: evidence.some((line) => line.includes("2+2=4")) }),
 });
-ok("D arm is listener-closure", d.arm === "listener-closure", d.arm);
+ok("D arm is listener-single-closure", d.arm === "listener-single-closure", d.arm);
 ok("D arm uses closure gate", d.closureGate === true);
 ok("D arm commits through the verifier", d.committed && d.answer === "4");
 ok("D arm admits the listener-relevant memory", d.memoryAdmissions.map((m) => m.id).join(",") === "m1");
@@ -172,8 +179,104 @@ ok(
   controller.events.at(-1)?.kind === "COMMIT",
   JSON.stringify(controller.events),
 );
+ok("E arm is listener-multi-closure", controller.arm === "listener-multi-closure", controller.arm);
 ok("E arm stays within its call budget", controller.budget.calls <= 4);
 ok("E arm does not call after commit", llm.calls.length === 2, String(llm.calls.length));
+
+// --- complete 2x2x2 factorial ---------------------------------------------
+ok("eight factorial conditions are defined", Object.keys(FACTORIAL_ARMS).length === 8);
+const signatures = new Set(
+  Object.values(FACTORIAL_ARMS).map(
+    (spec) => `${spec.memoryPolicy}/${spec.multiCandidate}/${spec.closureGate}`,
+  ),
+);
+ok("all eight factor combinations are distinct", signatures.size === 8, String(signatures.size));
+ok("factorsFor exposes the three factors", JSON.stringify(factorsFor("rag-multi-closure")) === JSON.stringify({ memory: "rag", candidates: "multiple", closure: "verifier" }));
+
+const verifier = ({ evidence }) => ({
+  ok: evidence.some((line) => line.includes("2+2=4")),
+  reason: "needs the arithmetic check",
+});
+for (const armName of Object.keys(FACTORIAL_ARMS)) {
+  const mock = mockLLM({ proposal, step });
+  const result = await factorialArm({
+    arm: armName,
+    llm: mock,
+    task: "what is 2+2?",
+    memories,
+    budget: new Budget({ maxCalls: 4, maxTokens: 3000 }),
+    k: 1,
+    verifier,
+  });
+  ok(
+    `factorial ${armName} commits`,
+    result.committed && result.arm === armName,
+    result.error ?? result.arm,
+  );
+}
+
+const rs = await factorialArm({
+  arm: "rag-single",
+  llm: mockLLM({ step }),
+  task: "what is 2+2?",
+  memories,
+  budget: new Budget({ maxCalls: 4 }),
+  k: 1,
+});
+ok("rag-single is a no-gate condition", rs.closureGate === false && rs.factors.closure === "model");
+ok("rag-single models-selects without a verifier", rs.committed && rs.answer === "4");
+
+const ls = await listenerArm({
+  llm: mockLLM({ step }),
+  task: "what is 2+2?",
+  memories,
+  budget: new Budget({ maxCalls: 4 }),
+});
+ok("listener-single is a no-gate condition", ls.closureGate === false && ls.factors.memory === "listener");
+ok("listener-single admits relevant memory", ls.memoryAdmissions.some((memory) => memory.id === "m1"));
+
+const rm = await ragMultiArm({
+  llm: mockLLM({ proposal, step }),
+  task: "what is 2+2?",
+  memories,
+  budget: new Budget({ maxCalls: 4 }),
+  k: 1,
+});
+ok("rag-multi is a no-gate condition", rm.closureGate === false && rm.factors.candidates === "multiple");
+ok("rag-multi retrieves conventional context", rm.retrieved[0]?.id === "m1");
+
+const lm = await listenerMultiArm({
+  llm: mockLLM({ proposal, step }),
+  task: "what is 2+2?",
+  memories,
+  budget: new Budget({ maxCalls: 4 }),
+});
+ok("listener-multi is a no-gate condition", lm.closureGate === false && lm.factors.memory === "listener");
+
+const rmc = await ragMultiClosureArm({
+  llm: mockLLM({ proposal, step }),
+  task: "what is 2+2?",
+  memories,
+  budget: new Budget({ maxCalls: 4 }),
+  k: 1,
+  verifier,
+});
+ok("rag-multi-closure uses the verifier", rmc.closureGate === true && rmc.committed);
+ok("rag-multi-closure keeps conventional context", rmc.retrieved[0]?.id === "m1");
+
+let closureRequired = false;
+try {
+  await factorialArm({
+    arm: "rag-single-closure",
+    llm: mockLLM({ step }),
+    task: "what is 2+2?",
+    memories,
+    budget: new Budget({ maxCalls: 2 }),
+  });
+} catch (error) {
+  closureRequired = /verifier is required/.test(error.message);
+}
+ok("closure arms require a verifier", closureRequired);
 
 // --- verifier rejection ----------------------------------------------------
 const rejected = await listenerClosureArm({
