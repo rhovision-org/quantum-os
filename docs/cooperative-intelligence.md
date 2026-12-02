@@ -37,6 +37,7 @@ conveniently be merged.
 | [#322](https://github.com/rhovision-org/quantum-os/pull/322) Listener controller | **Highest** | Tests whether QLF principles measurably improve intelligence. |
 | [#104](https://github.com/rhovision-org/quantum-os/issues/104) Unified inbox | **Highest** | Common communication substrate for humans, groups and robots. |
 | [#386](https://github.com/rhovision-org/quantum-os/issues/386) Accomplish Together | **Highest** | The central need → offer → synthesis → commitment → fulfillment lifecycle. |
+| [#390](https://github.com/rhovision-org/quantum-os/issues/390) Factorial experimental framework | **Highest** | Makes interactions and causal mechanisms measurable rather than assumed. |
 | [#358](https://github.com/rhovision-org/quantum-os/issues/358) Federated Wiki | **High** | Plurality, synthesis and collective memory. |
 | [#298](https://github.com/rhovision-org/quantum-os/pull/298) Rholo integration | **High** | Reproducible decentralized application demonstrations. |
 | [#328](https://github.com/rhovision-org/quantum-os/pull/328)–[#336](https://github.com/rhovision-org/quantum-os/pull/336) Kernel stack | **High** | Reliable distributed agency infrastructure. |
@@ -46,10 +47,12 @@ conveniently be merged.
 | [#371](https://github.com/rhovision-org/quantum-os/issues/371) Voluntary membership | **High** | Preserve individual agency. |
 | [#316](https://github.com/rhovision-org/quantum-os/issues/316) Quantum hardware backend | **Low** | Not currently necessary to demonstrate cooperative intelligence. |
 
-#322 and #285 must not be treated as low. #322 is the central experiment: its five-arm
-design can distinguish conventional retrieval-augmented generation from
-listener-triggered memory admission and closure-gated reasoning. #285 is a prerequisite
-for dependable collective intelligence.
+#322 and #285 must not be treated as low. #322 is the central experiment. Its initial
+five-arm sequence is only a starting point; the approved methodology is the 2 × 2 × 2
+factorial plus external baseline in
+[#390](https://github.com/rhovision-org/quantum-os/issues/390) and
+[factorial-experiments.md](factorial-experiments.md), which can estimate main effects and
+interactions. #285 is a prerequisite for dependable collective intelligence.
 
 ## Active inference is the organizing principle
 
@@ -197,6 +200,22 @@ models of memory, agency, provenance and closure.
 ## Experimental program
 
 Measure whether cooperative intelligence actually improves, rather than assuming it does.
+The design is factorial, not a rank ordering of features: each observation contributes to
+main effects and interactions. See
+[factorial-experiments.md](factorial-experiments.md) and
+[#390](https://github.com/rhovision-org/quantum-os/issues/390).
+
+Initial 2 × 2 × 2 factors:
+
+| Factor | Level 0 | Level 1 |
+|---|---|---|
+| A — Memory | Conventional RAG | Listener-triggered recollection |
+| B — Possibilities | Single candidate | Multiple distance-scheduled candidates |
+| C — Closure | Model-selected answer | Verifier-gated commitment |
+
+Eight conditions estimate A, B, C, AB, AC, BC and ABC; the direct model without retrieval
+is the external baseline. #322 currently implements a sequence of additions and must be
+extended to the full factorial.
 
 | Condition | Purpose |
 |---|---|
