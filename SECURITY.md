@@ -1,5 +1,11 @@
 # Security
 
+> **Release gate (approved 2026-12-02):** security, recovery and mixed-version criteria are
+> tracked in [#387](https://github.com/rhovision-org/quantum-os/issues/387) and the
+> [cooperative intelligence direction](docs/cooperative-intelligence.md). A green CI run
+> does not establish security, recoverability or distributed correctness. Open threats
+> remain release-blocking until fault-injection, restoration and provenance tests pass.
+
 ## Threat model
 
 [quantum-os](README.md) is a peer-to-peer browser application. The security boundary is the **ZFA capability token** — a cryptographically unguessable, algebraically unforgeable identifier. Possessing a token IS the capability to act (Curry-Howard for capabilities). The signaling server is an untrusted relay and is explicitly outside the trust boundary.
