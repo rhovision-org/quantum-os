@@ -189,3 +189,48 @@ test("succession votes arriving before admin exit cannot promote early and conve
   assert.equal(fresh.membership.deferred.length,0);
   assert.deepEqual(fresh.membership.records.map(r=>r.signature),g.membership.records.map(r=>r.signature));
 });
+
+// #388: reuse the actual shared reducer with a trusted local observation
+// oracle. Hash receipts carry identity of exact bytes, not transferable
+// authorship. This fixture does NOT expose the oracle as a wire verifier.
+test("membership replay from independently observed receipts preserves exit; unobserved evidence stays unverified",()=>{
+  const g=group();
+  const offer=invite(g,alice);
+  const accept=apply(g,bob,{op:"accept",invite:offer.signature});
+  const exit=apply(g,bob,{op:"exit"});
+  const root=g.membership.root;
+  const scope="group-membership:"+room;
+  const receipt=r=>nodeDigest(["qos/observed-membership/1",scope,r]);
+  // Capture the exact records only at the trusted admission boundary, before
+  // any relay or restart. The set is deliberately not imported from the
+  // replay package and has no private keys.
+  const observed=new Set([root,offer,accept,exit].map(receipt));
+  const localProtocol=createMembershipProtocol({digest:nodeDigest,
+    verifyRoomRecord:(s,r)=>s===scope&&!!r&&observed.has(receipt(r))});
+  const restored=localProtocol.groupFromRoot(room,g.id,JSON.parse(JSON.stringify(root)));
+  assert.ok(restored);
+  assert.ok(localProtocol.mergeMembershipSnapshot(restored,room,JSON.parse(JSON.stringify([exit,accept,offer]))));
+  assert.deepEqual(Object.keys(restored.members),["alice"]);
+  assert.deepEqual(restored.membership.records.map(r=>r.signature),g.membership.records.map(r=>r.signature));
+  const changed={...exit,data:{...exit.data,seq:exit.data.seq+1}};
+  assert.equal(localProtocol.mergeMembership(restored,room,[changed]),false);
+  assert.equal(localProtocol.mergeMembership(restored,"different-room",[exit]),false);
+
+  // The missing premise is explicit: a receiver without an independent
+  // observation set cannot authenticate even the legitimate root.
+  const cold=createMembershipProtocol({digest:nodeDigest,verifyRoomRecord:()=>false});
+  assert.equal(cold.groupFromRoot(room,g.id,root),null);
+  const partial=new Set([root,offer,accept].map(receipt));
+  const incomplete=createMembershipProtocol({digest:nodeDigest,
+    verifyRoomRecord:(s,r)=>s===scope&&!!r&&partial.has(receipt(r))});
+  const known=incomplete.groupFromRoot(room,g.id,root);
+  assert.ok(known);
+  assert.ok(incomplete.mergeMembershipSnapshot(known,room,[offer,accept,exit]));
+  assert.ok(known.members.bob,"a missing independently observed exit cannot establish revocation");
+  assert.equal(incomplete.mergeMembership(known,room,[exit]),false);
+  // Production signed-record validation can transfer a genuine exit without
+  // that local observation set. This comparison does not approve Ed25519.
+  const signed=groupFromRoot(room,g.id,root);
+  assert.ok(mergeMembershipSnapshot(signed,room,[exit,accept,offer]));
+  assert.equal(signed.members.bob,undefined);
+});
