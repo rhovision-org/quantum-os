@@ -868,42 +868,33 @@ export async function run(args) {
     reply(`📝 Summary of **${latest.record.label}** written → \`${path.basename(p)}\` (not posted). \`/${CMD} publish\` to post it here, so the room can \`/lemma\` it if it stands behind it.`, null, 0);
   }
   function handleGamePublish() {
-    if (!roleGrants.permit("publish-summary")) { reply("No active sponsored summary publication grant in this room.", "gamepubgrant", 8_000); return; }
     if (!lastSummary) { reply(`No summary to publish — \`/${CMD} summarize\` first.`, "gamepubnone", 8_000); return; }
-    reply(`📝 **Game summary — ${lastSummary.label}** (by ${myName}; the record it cites is on file, \`${path.basename(lastSummary.path)}\`)\n${lastSummary.text}`, null, 0);
+    reply(`📝 **Game summary — ${lastSummary.label}** (by ${myName}, not a group statement; the record it cites is on file, \`${path.basename(lastSummary.path)}\`)\n${lastSummary.text}`, null, 0);
   }
 
   // Begin a chaired deliberation: the agent becomes the single neutral chair (see the
   // chaired-deliberation note above). Walks define → alternatives → evaluate →
   // disagreements → agreements → closure, advancing on `/<cmd> next`, and records a
-  // decision-of-record receipt at closure.
-  function chairAuthorized(session = chair) {
-    return !!session && chair === session && roleGrants.allows("chair", session.grant);
-  }
-  function requireChairGrant() {
-    if (chairAuthorized()) return true;
-    if (chair) chair = null;
-    reply("No active sponsored grant for this deliberation.", "chairgrant", 8_000);
-    return false;
+  // attributed proposal receipt at the end of the session.
+  function chairCurrent(session = chair) {
+    // A canceled or replaced session must not publish after asynchronous synthesis.
+    return !!session && chair === session;
   }
   async function handleChair(topic) {
-    if (chair && !chairAuthorized()) chair = null;
-    const grant = roleGrants.permit("chair");
-    if (!grant) { reply("No active sponsored chair grant in this room.", "chairgrant", 8_000); return; }
     if (chair) { reply(`A deliberation is already in progress: **${chair.topic}** (phase *${chair.phase}*). \`/${CMD} status\`, \`/${CMD} next\`, \`/${CMD} close\`, or \`/${CMD} cancel\`.`, "chairbusy", 8_000); return; }
-    if (!topic) { reply(`Start a facilitated deliberation — \`/${CMD} chair <topic or question>\`. I'll chair it through define → alternatives → evaluate → disagreements → agreements → closure, then record the decision. One leader (best practice): I chair, you all deliberate; \`/${CMD} next\` to move on.`, "chairhelp", 12_000); return; }
+    if (!topic) { reply(`Start a facilitated deliberation — \`/${CMD} chair <topic or question>\`. I'll chair it through define → alternatives → evaluate → disagreements → agreements → closure, then record a proposed synthesis. One leader (best practice): I chair, you all deliberate; \`/${CMD} next\` to move on.`, "chairhelp", 12_000); return; }
     if (!advisor.enabled) { reply(`I'd need AI mode to chair — start me with \`--ai\` and a provider (\`--ai-backend claude-code\` for a Claude plan, \`deepseek\` with \`DEEPSEEK_API_KEY\`, or \`ANTHROPIC_API_KEY\`).`, "chairnoai", 20_000); return; }
-    chair = { grant, topic: topic.slice(0, 200), phaseIdx: 0, phase: PHASES[0], startedAt: Date.now(), phaseStartedAt: Date.now(), collected: Object.fromEntries(COLLECT_PHASES.map((p) => [p, []])), synthesis: {}, busy: false };
+    chair = { topic: topic.slice(0, 200), phaseIdx: 0, phase: PHASES[0], startedAt: Date.now(), phaseStartedAt: Date.now(), collected: Object.fromEntries(COLLECT_PHASES.map((p) => [p, []])), synthesis: {}, busy: false };
     console.log(`${TAG} chair: started "${chair.topic}"`);
     reply(PHASE_PROMPT.define(chair.topic), null, 0);
   }
   // Synthesize the phase being left (neutral summary), post it, and stash it for closure.
   async function synthesizePhase(session, phase) {
-    if (!chairAuthorized(session)) return false;
+    if (!chairCurrent(session)) return false;
     const collected = session.collected[phase] ?? [];
     const text = collected.length ? await advisor.advise("chair", { phase, topic: session.topic,
       transcript: collected.map(m => ({ name: m.name, text: m.text })) }) : "(nothing recorded)";
-    if (!chairAuthorized(session)) return false;
+    if (!chairCurrent(session)) return false;
     const summary = (text || "(no synthesis)").trim();
     session.synthesis[phase] = summary;
     reply(`**${cap(phase)}** — ${summary}`, null, 0);
@@ -915,12 +906,11 @@ export async function run(args) {
   const chairBusyReply = () => reply(`One moment — I'm still wrapping up *${chair.phase}*.`, "chairbusy2", 4_000);
   async function advanceChair() {
     if (!chair) { reply(`No deliberation in progress — start one with \`/${CMD} chair <topic>\`.`, "chairnone", 8_000); return; }
-    if (!requireChairGrant()) return;
     if (chair.busy) { chairBusyReply(); return; }
     const session = chair;
     session.busy = true;
     try {
-      if (!await synthesizePhase(session, session.phase) || !chairAuthorized(session)) return;
+      if (!await synthesizePhase(session, session.phase) || !chairCurrent(session)) return;
       if (session.phaseIdx >= COLLECT_PHASES.length - 1) { await doClose(session); return; }
       session.phaseIdx += 1; session.phase = PHASES[session.phaseIdx]; session.phaseStartedAt = Date.now();
       reply(PHASE_PROMPT[session.phase](session.topic), null, 0);
@@ -928,7 +918,6 @@ export async function run(args) {
   }
   function backChair() {
     if (!chair) { reply(`No deliberation in progress.`, "chairnone", 8_000); return; }
-    if (!requireChairGrant()) return;
     if (chair.busy) { chairBusyReply(); return; }
     if (chair.phaseIdx === 0) { reply(`Already at the first phase (*define*).`, "chairback", 6_000); return; }
     chair.phaseIdx -= 1; chair.phase = PHASES[chair.phaseIdx]; delete chair.synthesis[chair.phase]; chair.phaseStartedAt = Date.now();
@@ -936,29 +925,28 @@ export async function run(args) {
   }
   async function closeChair() {
     if (!chair) { reply(`No deliberation in progress — start one with \`/${CMD} chair <topic>\`.`, "chairnone", 8_000); return; }
-    if (!requireChairGrant()) return;
     if (chair.busy) { chairBusyReply(); return; }
     const session = chair;
     session.busy = true;
     try { await doClose(session); } finally { session.busy = false; }
   }
-  // Closure: produce a decision of record from the per-phase syntheses, post it, and
-  // persist a receipt (the ZFA-closed record of the deliberation). Assumes chair set +
+  // End the session with an attributed proposal, not a decision on behalf of the room.
+  // Persist the source and phases for later consideration. Assumes chair set +
   // busy held by the caller.
   async function doClose(c) {
-    if (!chairAuthorized(c)) return;
+    if (!chairCurrent(c)) return;
     // a direct `/<cmd> close` mid-phase still captures the current phase (skip if `next` already did)
     if (c.phase !== "closure" && !c.synthesis[c.phase] && c.collected[c.phase]?.length) {
-      if (!await synthesizePhase(c, c.phase) || !chairAuthorized(c)) return;
+      if (!await synthesizePhase(c, c.phase) || !chairCurrent(c)) return;
     }
     const material = COLLECT_PHASES.filter((p) => c.synthesis[p]).map((p) => `${cap(p)}: ${c.synthesis[p]}`);
     const decisionText = await advisor.advise("chair", { phase: "closure", topic: c.topic, transcript: material.map((line) => ({ name: "", text: line })) });
-    if (!chairAuthorized(c)) return;
-    const decision = (decisionText || "(no decision recorded — too little input)").trim();
+    if (!chairCurrent(c)) return;
+    const decision = (decisionText || "(no proposal recorded — too little input)").trim();
     c.synthesis.closure = decision;
     const ts = Date.now();
     const slug = c.topic.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "topic";
-    const receipt = { topic: c.topic, startedAt: c.startedAt, closedAt: ts, chair: identity.peerId, chairName: myName, phases: c.synthesis, commitments: [] };
+    const receipt = { topic: c.topic, startedAt: c.startedAt, closedAt: ts, chair: identity.peerId, chairName: myName, kind: "facilitator-proposal", phases: c.synthesis, commitments: [] };
     try {
       const recPath = path.join(stateDir, "rooms", roomHex, "deliberations", `${ts}-${slug}.json`);
       writeJSON(recPath, receipt);
@@ -967,11 +955,10 @@ export async function run(args) {
       console.log(`${TAG} chair: recorded → ${recPath}`);
     } catch (e) { console.error(`${TAG} chair: receipt write failed:`, e?.message ?? e); }
     chair = null;
-    reply(`✅ **Decision of record — ${c.topic}**\n${decision}\n_(recorded — \`/lemma\` to enter it as a room decision of record)_`, null, 0);
+    reply(`✅ **Proposed synthesis — ${c.topic}** (by ${myName})\n${decision}\n_(not a group decision; group authorization is separate)_`, null, 0);
   }
   function cancelChair() {
     if (!chair) { reply(`No deliberation in progress.`, "chairnone", 8_000); return; }
-    if (!requireChairGrant()) return;
     const t = chair.topic; chair = null;
     reply(`🛑 Deliberation **${t}** cancelled — nothing recorded.`, null, 0);
   }
@@ -1313,7 +1300,7 @@ export async function run(args) {
         for (const id of mctx.others) if (!isAgentPeer(id)) invitedAt.set(id, Date.now());
         if (mctx.toMe) attendTo(from, mctx);
         // collect normal chat into an active chaired deliberation (skip agents + slash-commands)
-        if (chairAuthorized() && !isAgentPeer(from)) {
+        if (chairCurrent() && !isAgentPeer(from)) {
           const txt = String(d.text ?? "");
           if (!txt.trim().startsWith("/")) (chair.collected[chair.phase] ??= []).push({ name: nameOf(from), text: txt.slice(0, 280) });
         }
