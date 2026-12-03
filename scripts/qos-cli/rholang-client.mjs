@@ -327,7 +327,7 @@ export async function readResultRecord(cfg) {
   const r = await evalTerm(cfg, `new lookup(\`rho:registry:lookup\`), stored in {
   lookup!(\`${uri}\`, *stored) |
   for (@record <- stored) {
-    match record { (_, (n, value)) => { return!((n, value)) }  _ => { Nil } }
+    match record { (n, value) => { return!((n, value)) }  _ => { Nil } }
   }
 }`).catch(() => null);
   const raw = r?.values?.[0];
@@ -363,7 +363,9 @@ const nonceByUrl = new Map();
 export async function deployTerm(cfg, term, { waitAttempts = 6 } = {}) {
   if (!cfg.key) return { ok: false, message: "no deploy key configured" };
 
-  let nonce = nonceByUrl.get(cfg.url);
+  // A caller that knows the slot's next nonce (e.g. a wiki anchor's seq) can
+  // pass cfg.nonce and skip the read; finality may lag a just-written record.
+  let nonce = cfg.nonce ?? nonceByUrl.get(cfg.url);
   if (nonce === undefined) {
     const rec = await readResultRecord(cfg).catch(() => ({ nonce: null }));
     nonce = (rec.nonce ?? 0) + 1;
