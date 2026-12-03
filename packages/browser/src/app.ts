@@ -43,6 +43,7 @@ import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAge
 import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { IdeationCommand } from "./ideation-command.js";
+import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot,
@@ -413,6 +414,7 @@ interface RoomContext {
   pollCards: Map<string, HTMLElement>;
   ideation: IdeationCommand;
   consent: RoomConsent;
+  evidence: DeliberationEvidence;
   // Governance: groupId -> Group (liquid-democracy groups; persisted).
   groupStore: Map<string, Group>;
   groupPeerKeys: Map<string, string>;
@@ -475,6 +477,7 @@ function createRoom(roomId: string): RoomContext {
     pollCards: new Map(),
     ideation: new IdeationCommand(roomId, localStorage),
     consent: new RoomConsent(roomId, localStorage),
+    evidence: new DeliberationEvidence(roomId, localStorage),
     groupStore: new Map(),
     groupPeerKeys: new Map(),
     retracted: new Set(),
@@ -4148,6 +4151,28 @@ function handleCommand(raw: string): string[] {
       sys(`  twists: ${tw.length}  (${pos} pos, ${neg} neg)  ZFA-balanced: ✓`);
       sys(`  registered as @${label} — use /pass ${label} <peer> to transfer`);
       if (qpeer) qpeer.broadcast({ kind: "cap-grant", token, label });
+      break;
+    }
+
+    case "evidence": {
+      if (!dyncapState) { sys("Room identity is still loading."); break; }
+      const ctx = activeRoom;
+      ctx.evidence.handle(arg, dyncapState.seed,
+        record => ctx.qpeer?.broadcast({ kind: "deliberation-evidence", record }), sys,
+        author => {
+          const lines: string[] = [];
+          for (const g of ctx.groupStore.values()) {
+            const m = Object.values(g.members).find(m => m.roomKey === author);
+            if (!m) continue;
+            const level = trustLevels(g)[m.peerId] ?? 0;
+            lines.push("Current group-scoped trust attestation: " + g.name + " (" + g.id + "), level " + level + "; not evidence of truth");
+            for (const [rater, ratings] of Object.entries(g.trustRatings ?? {})) {
+              const rating = ratings[m.peerId];
+              if (rating !== undefined) lines.push("Current rating in group " + g.id + " by " + rater + ": " + rating + "; scoped attestation, not evidence of truth");
+            }
+          }
+          return lines;
+        });
       break;
     }
 
@@ -8881,6 +8906,12 @@ async function connect(): Promise<void> {
           receiveWikiProposalEnvelope(from, d);
           return;
         }
+        if (d.kind === "deliberation-evidence") {
+          if (ctx.evidence.receive(d.record) && !d.sync) {
+            addMessage("", "Signed deliberation evidence received. Use /evidence list.", "system");
+          }
+          return;
+        }
         if (d.kind === "consent-record") {
           if (ctx.consent.receive(d.record, d.sync === true) && !d.sync) {
             const { data } = d.record as RoomRecord<ConsentEvent>;
@@ -9526,6 +9557,7 @@ async function connect(): Promise<void> {
           const polls = Array.from(pollStore.values());
           signedSend(peerId, { kind: "sync-polls", polls });
         }
+        for (const record of ctx.evidence.records()) ctx.qpeer?.send(peerId, { kind: "deliberation-evidence", record, sync: true });
         for (const record of ctx.consent.records()) ctx.qpeer?.send(peerId, { kind: "consent-record", record, sync: true });
         for (const record of ctx.ideation.records()) ctx.qpeer?.send(peerId, { kind: "ideation-record", record, sync: true });
         // Every voice of every wiki page, in envelopes kept well under the
