@@ -59,7 +59,7 @@ export function createAgentRoleGrants({ stateDir, roomId, agentId, owner, now = 
     }
     if (d.op === "role-grants") {
       const items = Object.entries(rows)
-        .filter(([, row]) => row.sponsor === owner.id())
+        .filter(([action, row]) => ROLE_ACTIONS.includes(action) && row.sponsor === owner.id())
         .map(([action, row]) => action + " — " + (row.revoked ? "revoked" :
           row.expiresAt <= now() ? "expired" : "active through " + new Date(row.expiresAt).toISOString() + " · " + row.reason));
       return reply(true, items.join("\n") || "No room action grants.");
