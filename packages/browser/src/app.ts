@@ -48,6 +48,7 @@ import { hashBlob, entryFromWire, sortEntries, findEntry, describeEntry, shortHa
          fmtSize as fmtFileSize,
          type LibraryEntry, type Availability } from "./library.js";
 import { createLibraryFetch, FETCH_MAX, type LibraryFetch } from "./library-fetch.js";
+import { LibraryProxyStore } from "./library-proxy.js";
 import { createPalette, CMD_HELP, type Palette } from "./palette.js";
 import { createAttachments, renderMedia, type Attachments,
          type MediaAttachment, type MediaKind } from "./attachments.js";
@@ -1778,6 +1779,8 @@ function openRoomTab(roomId: string): void {
 function closeRoomTab(roomId: string): void {
   if (!rooms.has(roomId)) return;
   if (rooms.size <= 1) return;   // never close the last tab
+  const privateService=privateLibraries.get(roomId);
+  if(privateService){privateService.fetch.cancel();privateLibraries.delete(roomId);void privateService.store.close().catch(()=>{});}
   const ctx = rooms.get(roomId)!;
   // Tear down the connection if any.
   if (ctx.qpeer) { ctx.qpeer.disconnect(); ctx.qpeer = null; }
@@ -2900,6 +2903,105 @@ function addFilesToLibrary(dropped?: FileList | File[]): void {
   input.multiple = true;
   input.addEventListener("change", () => { void ingestFiles([...(input.files ?? [])]); });
   input.click();
+}
+
+// Private library proxies are scoped to a room and its resource holder.
+// No private bytes, targets or approvals are sent by the public sync path.
+const privateLibraries = new Map<string,{store:LibraryProxyStore;fetch:LibraryFetch}>();
+function privateLibrary(ctx:RoomContext){
+  let service=privateLibraries.get(ctx.roomId);
+  if(service)return service;
+  const store=new LibraryProxyStore(ctx.roomId);
+  const say=(text:string)=>{
+    if(rooms.get(ctx.roomId)!==ctx)return;
+    const prev=activeRoom;setActiveRoom(ctx);
+    try{addMessage("",text,"system");}finally{setActiveRoom(prev);}
+  };
+  const fetch=createLibraryFetch({
+    peer:()=>ctx.qpeer,say,label:id=>ctx.peerNames.get(id)??shortId(id),
+    bytesFor:async()=>null,
+    received:async()=>{throw Error("public transfer not accepted in private library");},
+    proxyFor:(id,from)=>store.source(id,from),
+    receivedProxy:(file)=>{
+      const url=URL.createObjectURL(file),a=document.createElement("a");
+      a.href=url;a.download=file.name||"file";
+      document.body.append(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),60_000);
+    },
+  });
+  service={store,fetch};privateLibraries.set(ctx.roomId,service);return service;
+}
+function privatePeer(ctx:RoomContext,name:string):string|null{
+  if(ctx.qpeer?.hasChannel(name))return name;
+  const matches=[...ctx.peerNames].filter(([id,label])=>
+    label.toLowerCase()===name.toLowerCase()&&ctx.qpeer?.hasChannel(id));
+  return matches.length===1?matches[0][0]:null;
+}
+function privateLibraryCommand(ctx:RoomContext,arg:string,say:(text:string)=>void):void{
+  const [op="",...args]=arg.trim().split(/\s+/);
+  const actor=dyncapState?.anchor;
+  const service=privateLibrary(ctx);
+  const report=(text:string)=>{
+    if(rooms.get(ctx.roomId)!==ctx)return;
+    const prev=activeRoom;setActiveRoom(ctx);
+    try{addMessage("",text,"system");}finally{setActiveRoom(prev);}
+  };
+  const idOf=(v:string|undefined)=>/^proxy:[0-9a-f]{64}$/.test(v??"")?v!.slice(6):null;
+  const fail=()=>report("private library: operation refused or storage unavailable");
+  if(op==="get"){
+    const id=idOf(args.at(-1)),from=privatePeer(ctx,args.slice(0,-1).join(" "));
+    if(!id||!from){say("usage: /file proxy get <unique peer name or id> <proxy:token> (direct peer required)");return;}
+    service.fetch.wantProxy(id,from);return;
+  }
+  if(op==="cancel"){service.fetch.cancel();return;}
+  if(!actor){say("private library: local identity not ready");return;}
+  if(op==="create"){
+    const from=privatePeer(ctx,args.join(" ")),peer=ctx.qpeer;
+    const session=from&&peer?.directChannelIdentity(from);
+    if(!from||!peer||!session){say("usage: /file proxy create <unique direct peer name or id>");return;}
+    const input=document.createElement("input");input.type="file";input.multiple=true;
+    input.addEventListener("change",()=>{
+      const files=[...(input.files??[])];
+      if(!files.length)return;
+      if(dyncapState?.anchor!==actor||rooms.get(ctx.roomId)!==ctx||
+         ctx.qpeer!==peer||peer.directChannelIdentity(from)!==session){
+        report("private library: identity or direct peer changed; select again");return;
+      }
+      void service.store.create(actor,from,files).then(row=>{
+        report("Private READ proxy created: proxy:"+row.proxy.id+" (local token; not room-published).");
+        if(dyncapState?.anchor===actor&&ctx.qpeer===peer&&peer.directChannelIdentity(from)===session){
+          peer.send(from,{kind:"lib-proxy-grant",id:row.proxy.id},{bulk:true});
+        }else report("Direct recipient changed; no token was sent.");
+      }).catch(fail);
+    });
+    input.click();return;
+  }
+  if(op==="list"&&!args.length){
+    void service.store.list(actor).then(rows=>{
+      report(rows.length?"Your local private proxies:":"No private proxies owned by this identity.");
+      for(const row of rows)report("proxy:"+row.proxy.id+" · "+(row.proxy.enabled?"enabled":"revoked")+
+        " · version "+row.proxy.version+" · target "+row.proxy.target+" · allowed "+row.targets.join(", "));
+    }).catch(fail);return;
+  }
+  const id=idOf(args[0]);
+  if(id&&["set","revoke","enable","expire"].includes(op)){
+    const target=args[1];
+    if(op==="set"&&(!/^[0-9a-f]{64}$/.test(target??"")||args.length!==2)||
+       (op==="revoke"||op==="enable")&&args.length!==1||
+       op==="expire"&&(args.length!==2||!/^\d+$/.test(target??"")||Number(target)<1||Number(target)>10080)){
+      say("invalid proxy mutation; see /file proxy help");return;
+    }
+    const change=op==="set"?{target}:op==="expire"?{expires:Date.now()+Number(target)*60_000}:{enabled:op==="enable"};
+    // Authority changes must be an explicit local choice, including when a
+    // macro proposes the command. No remote proxy-set envelope is accepted.
+    if(!window.confirm("Change this locally owned private file proxy ("+op+")?"))return;
+    if(dyncapState?.anchor!==actor||rooms.get(ctx.roomId)!==ctx)return;
+    void service.store.mutate(actor,id,change).then(result=>
+      report(result.ok?"Private proxy updated; holder token unchanged.":"Private proxy refused: "+result.reason)).catch(fail);
+    return;
+  }
+  say("/file proxy create <peer> · list · get <peer> <proxy:token> · set <proxy:token> <allowed hash> · revoke/enable <proxy:token> · expire <proxy:token> <minutes> · cancel");
+  say("Private bytes are not indexed or announced. Access is bound to the selected direct peer lease, not an independently verified global UID. Previously downloaded bytes cannot be unshared.");
 }
 
 function ingestFiles(files: File[]): Promise<void> {
@@ -7185,6 +7287,8 @@ function handleCommand(raw: string): string[] {
       const fsub = (fParts[0] || "list").toLowerCase();
       const frest = fParts.slice(1).join(" ").trim();
 
+      if(fsub==="proxy"){sys("Private proxy commands must be entered directly, not through shared macros.");break;}
+
       if (fsub === "list" || fsub === "") {
         const mine = /^--?mine$/i.test(frest);
         const here = /^--?here$/i.test(frest);
@@ -7300,6 +7404,7 @@ function handleCommand(raw: string): string[] {
       sys("  /file cancel [hash|name]   — give up on a fetch");
       sys("  /file drop <hash|name>     — stop holding the bytes, keep the entry");
       sys("  /file forget <hash|name>   — retract the entry (yours to retract for everyone)");
+      sys("  /file proxy help           — private revocable file access");
       break;
     }
 
@@ -8125,7 +8230,7 @@ async function connect(): Promise<void> {
       try { addMessage("", `⚠ signaling: ${message}`, "system"); }
       finally { setActiveRoom(prev); }
     },
-    async onMessage(from, data) {
+    async onMessage(from, data, direct=false) {
       const prev = activeRoom; setActiveRoom(ctx);
       try {
       // Hearing from a peer is proof it is present. A peer reached only over
@@ -9261,6 +9366,16 @@ async function connect(): Promise<void> {
         // The lib-* transfer envelopes are the fetch module's, and are not
         // dyncap-signed: the hash is what makes an arrival trustworthy, so a
         // signature would prove only who sent bytes that are checked anyway.
+        if(d.kind==="lib-proxy-grant"){
+          if(direct&&ctx.qpeer?.directChannelIdentity(from)&&typeof d.id==="string"&&/^[0-9a-f]{64}$/.test(d.id)){
+            addMessage("", "Private file invitation: /file proxy get "+from+" proxy:"+d.id+" (local only)", "system");
+          }
+          return;
+        }
+        if(String(d.kind??"").startsWith("lib-")&&d.proxy===true){
+          if(direct)privateLibrary(ctx).fetch.inbound(from,d,true);
+          return;
+        }
         if (String(d.kind ?? "").startsWith("lib-")) { libraryFetch.inbound(from, d); return; }
         if (d.kind === "library-have") {
           const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
@@ -9545,6 +9660,17 @@ function send(): void {
   // would sit there doing nothing with the box still marked as holding some.
   if (!text) { discardPending(); return; }
   if (!qpeer) return;
+  // Private proxy commands exit before the shared input pipeline.
+  // Never echo their raw arguments into history, qlf or the session dump.
+  const privateFile=/^\/files?\s+proxy(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  if(privateFile){
+    discardPending();
+    msgInput.value="";
+    palette.hide();
+    addMessage("","/file proxy (local)","self");
+    privateLibraryCommand(activeRoom,privateFile[1]??"",t=>addMessage("",t,"system"));
+    return;
+  }
   discardPending();
   pushHistory(text);
   msgInput.value = "";
