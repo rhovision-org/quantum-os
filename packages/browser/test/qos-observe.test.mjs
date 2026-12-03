@@ -94,6 +94,48 @@ receiver.receiveCheckpoint(custodian,snap);
 await receiver.handle("whoami");
 check("checkpoint requires an expectation and accepts one copy from the chosen peer",
  receivedSnapshots.size===1 && receivedSnapshots.get("received").id===snap.id && receiver.room.log.events().length===0);
+// Local corruption must fail closed even after a valid prefix, while a
+// separately verified snapshot remains usable without overwriting evidence.
+const brokenInputs=[()=>{throw new SyntaxError("truncated JSON");},
+ ()=>({not:"an array"}),()=>[...snap.events,{broken:true}],
+ ()=>[...snap.events,{...snap.events[0],hash:"0".repeat(64)}]];
+for(const loadJournal of brokenInputs){
+ const messages=[];let writes=0,external=0;
+ const imported=new Map();
+ const damaged=new QosCommand({roomId,identity,loadJournal,
+  transport:{broadcast:()=>{external++;}},say:s=>messages.push(s),
+  saveJournal:()=>{writes++;},loadSnapshot:n=>n==="clean"?snap:n==="tampered"?changed:imported.get(n),
+  saveSnapshot:(n,value)=>imported.set(n,value),
+  memory:async()=>{external++;throw Error("unexpected memory I/O");},
+  deviceDriver:async()=>{external++;throw Error("unexpected driver I/O");}});
+ await damaged.handle("start forbidden");
+ assert.match(messages.at(-1),/live operations refused/);
+ assert.equal(damaged.list().length,0);
+ assert.equal(damaged.room.log.checkpointEvents().length,0);
+ assert.equal(await damaged.view(pid),null);
+ assert.equal(await damaged.ingest("peer",snap.events[0]),false);
+ assert.equal(await damaged.recoverPeerJournal("peer",identity.anchor,snap.events),null);
+ await assert.rejects(damaged.ownJournalForPeer());
+ await damaged.handle("restore tampered");
+ assert.match(messages.at(-1),/recovery refused/);
+ await damaged.handle("restore clean");
+ assert.ok(messages.at(-1).startsWith("restored branch clean")&&messages.at(-1).includes(snap.digest));
+ await damaged.handle("branch clean | stat");
+ assert.ok(messages.at(-1).includes(snap.digest));
+ await damaged.handle("branch clean | start local-only");
+ assert.match(messages.at(-1),/started/);
+ await damaged.handle(`checkpoint expect rescue ${snap.id} ${custodian}`);
+ damaged.receiveCheckpoint(otherPeer,snap);
+ await damaged.handle("restore rescue");
+ assert.match(messages.at(-1),/recovery refused/);
+ damaged.receiveCheckpoint(custodian,snap);
+ await damaged.handle("restore rescue");
+ assert.ok(messages.at(-1).startsWith("restored branch rescue")&&messages.at(-1).includes(snap.digest));
+ assert.equal(imported.size,1);
+ assert.equal(damaged.room.log.checkpointEvents().length,0);
+ assert.equal(writes,0);assert.equal(external,0);
+}
+check("four corrupt journal forms fail closed; local and designated peer snapshots fork without live writes or I/O",true);
 // Focused atomic quota checks: generate real canonical journal receipts for
 // a short bytes quota path, then exercise the exact kernel preview at the
 // handle/call thresholds without producing hundreds of cryptographic events.
