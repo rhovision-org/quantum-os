@@ -175,7 +175,10 @@ try{
  const repaired=await command(page,"/restore checkpoint","restored branch checkpoint ·");
  check("verified snapshot restores despite corrupted live journal",repaired.includes(base.digest));
  check("isolated inspection reproduces the saved digest",(await command(page,"/branch checkpoint | stat","[branch checkpoint] stat {")).includes(base.digest));
- await command(page,"/branch checkpoint | start local-only","[branch checkpoint] started");
+ const continuation=await command(page,"/branch checkpoint | start local-only","started local-only");
+ check("isolated continuation starts a process in the recovered branch",continuation.includes("[branch checkpoint]"));
+ const branchStatus=await command(page,"/branch checkpoint | status local-only","local-only — kernel: running");
+ assert.ok(branchStatus.includes("[branch checkpoint]"));
  check("branch continuation preserves corrupt journal and checkpoint bytes",await page.evaluate(({key,corrupt,saved})=>
    localStorage.getItem(key)===corrupt&&localStorage.getItem(key+":snapshot:checkpoint")===saved,damage));
  await command(page,"/stat","live operations refused");
