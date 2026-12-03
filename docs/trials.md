@@ -32,6 +32,29 @@ design rather than by hoping for better people.
 **None of this is proven about people.** What is proved is about models, and the next section is
 careful about which is which.
 
+## The short version
+
+**You do not need to learn all of this, and no trial uses all of it.**
+
+A first trial is three people, one command and an observer, in a room that works on a phone:
+
+1. Someone types the pre-registration: `/observer start <label> predict: …`
+2. Everyone answers the same question without seeing the others first.
+3. The room decides, the observer stops recording, the record is kept.
+
+That is it. No agents, no governance, no chain, no checkout — the room is a link. **One feature per
+trial, usually**, and often one the room already knows.
+
+Two rules keep it that way, and they are commitments rather than aspirations:
+
+- **Not every trial has every feature.** A trial switches on the most promising features for its
+  question and leaves the rest off. A room with everything enabled is uninterpretable — every feature
+  is another candidate cause — and unusable, which is worse.
+- **Ease of use is a first-class result, not a nicety.** If a group cannot reach its first decision
+  unaided, that is a finding about the tool, and it outranks whatever the trial was originally
+  measuring. The rest of this page is the rigorous version; the short version is the one to read
+  first.
+
 ## The split: what is proved, and what is being tested
 
 The [Quantum Logical Framework](https://github.com/rhovision-org/quantum-logical-framework) proves
@@ -164,7 +187,7 @@ The third lever is where honesty matters. Censuring a bad actor, slashing a vouc
 and leaving a room are charter commitments and product decisions. They are not consequences of ZFA,
 and a page that blurred that distinction would be the exact failure this section exists to prevent.
 
-## Six claims a trial can falsify
+## Seven claims a trial can falsify
 
 The C39 row is already pre-registered in
 [`Social_Principles.md`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Social_Principles.md#the-experiment)
@@ -177,14 +200,51 @@ before anyone reads data.
 |---|---|---|
 | **Blind ideation improves collective intelligence** (C39) | distinct, independently sourced contributions the room's final closure uses, counted by provenance; secondarily, the fraction of rooms closing on a checkable answer | blind does not exceed anchored beyond the spread between rooms *within* each arm |
 | **A room converges on the safe convention**, and a commitment round flips it **only** when it crosses the threshold (Stag Hunt, #137) | Stag share per round, raw and trust-weighted, before and after the first commitment | the room does not track the safe convention; or a commitment flips it while the threshold is not crossed; or crosses the threshold and nothing changes |
+| **A group reaches its first decision unaided** (ease of use) | time to first `/lemma` plus `/persist`, with no help from outside the room; number of distinct people blocked, and at which step | the median room does not reach a first decision inside the threshold frozen at preregistration |
 | **Identical repertoires add nothing** (C34) | distinct pooled responses against the disturbance ledgers a room faces | a room of clones closing a disturbance no single member closes |
 | **Composition closes what voting cannot** (C38) | obligations closed by a combination of contributions where no single one suffices | no such case in the sample |
 | **Welfare scoring changes the reply** | cooperation rate under a private payoff versus the shared objective, same question, matched rooms | no difference, or a difference in the wrong direction |
 | **Voluntary exit does not hollow out a room** | needs closed, and obligations closed locally rather than escalated, after a member leaves with their record intact versus removed | no difference in either direction |
 
-Note what rows three and four are *not*: a claim that composition always beats voting, or that clones
+Note what rows four and five are *not*: a claim that composition always beats voting, or that clones
 are always useless. C38 says synthesis exceeds selection for *some* obligations. It does not say which
 ones.
+
+The ease-of-use row is deliberately third, above three theory rows. **A tool nobody can start is not
+evidence about collective intelligence** — it is evidence about the tool, and that finding pre-empts
+the trial. Run it first, every time, even when the question is a theoretical one.
+
+## What is switched on in a given trial
+
+**No trial enables everything.** Each one turns on the most promising features for its own question
+and leaves the rest off, for two reasons: a room where everything is on cannot tell you which feature
+did anything, and a room with everything on is hard to use, which contaminates the first result.
+
+Defaults, so a trial is boring to set up:
+
+| Feature | Default | On when |
+|---|---|---|
+| sealed ideation (`/ideate`) | **on** for any idea-generation trial | the C39 comparison, or a room that keeps anchoring |
+| consent decisions (`/consent`) | off | the trial is about dissent and objections |
+| group polls, estimates, `/probe` | **on** | always — they are how a room decides anything |
+| lemmas and `/persist` | **on** | always — a decision that is not recorded did not happen |
+| governance, trust weights, liquid democracy | off | the trial is about standing, delegation or censure |
+| agents (facilitator, skeptic, scribe) | off, except the observer | the trial is about agents — and the observer is never optional |
+| the chain (`/rholang`, rhogov, wallets) | off | the trial needs a durable public record or real value |
+| wiki forking | off | dissent under a ratified record is the question |
+
+**The 2 × 2 × 2.** Three binary features are varied together — the *most promising* ones for the
+current question, chosen before the trial, not after — giving eight arms. Each arm gets its own
+preregistered prediction, and every feature outside the design is held fixed, so a difference between
+arms is attributable to a factor rather than to the room having more buttons.
+
+Eight arms is eight rooms of three people, which is why the factor set stays at three and why arms can
+run across sessions rather than at once. If an arm cannot be staffed, say so and run fewer — a design
+that quietly becomes 2 × 2 × 1 is honest; one that pretends otherwise is not.
+
+This is *not* the same as the listener controller's 2 × 2 × 2 factorial experiment (#322 / #394), which
+varies listener properties rather than room features. Two things called 2 × 2 × 2 in one repo; check
+which one a sentence is about.
 
 ## The silent observer: required, not optional
 
@@ -294,6 +354,10 @@ measurement contract. The parts that matter generally:
    pilot for a human decision rather than quietly extending it.
 7. **Amend by appending.** A change adds a linked version; the original targets stay fixed. A different
    cohort or target is a different pilot.
+8. **Record how hard it was to start.** Time to first decision, the step people stalled on, and what
+   had to be explained. This is the ease-of-use row in the table above, and it is collected every
+   session whether or not the trial was about ease of use — it is the cheapest measurement we have and
+   the one that decides whether any of the rest matters.
 
 ## Data, consent and privacy
 
@@ -326,6 +390,10 @@ people who will disagree competently.
 two other people (three humans plus an observer is the practical room on the free server); about 90
 minutes; and a willingness to be recorded under a pseudonym.
 
+**What you do not need to bring:** any feature beyond the one the trial turns on. If you are asked to
+learn four commands to take part, the trial is badly designed and you should say so in the room — that
+is the ease-of-use signal we want most, and it costs us nothing to hear it.
+
 **First session, concretely:**
 
 1. Start the observer: `node agent.mjs --role observer` beside the peers, or `/agent add` with the
@@ -340,6 +408,10 @@ minutes; and a willingness to be recorded under a pseudonym.
 6. `/observer stop`, then `/observer summarize` and `/observer publish` so the room can `/lemma` the
    reading.
 7. Keep the record, and file what happened.
+
+Note that this session turns on three things — an observer, sealed ideation, and the ordinary decision
+commands. Consent windows, governance, agents and the chain are all off. That is what a trial looks
+like: one question, the features it needs, nothing else running.
 
 **Report it** as an issue with: the question, the arm, the metric as frozen, the observer record, what
 surprised you, and what the summary says against the prediction. A trial that kills its own hypothesis
@@ -364,6 +436,12 @@ exactly that request.
   room's trust weights are a design choice, not a result.
 - It will not let an observer steer. If an observer's summary changes what the room does before the
   trial closes, the trial is void — that is what "silent" is protecting.
+- It will not put a feature into a trial because the feature is finished. Features earn a place by
+  being the most promising for a question, or by being a factor we need to tell arms apart — not by
+  existing. Building something and shipping it into a room are different acts, and the second one
+  needs a preregistration.
+- It will not trade ease of use for rigor. If the honest design costs more commands than a group will
+  learn, the design is wrong, and the answer is a smaller trial rather than a better explanation.
 
 ## See also
 
