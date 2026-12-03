@@ -10,6 +10,7 @@
 // transition is the dyncap-attributed event `QosProcessRoom` already knows how to make.
 
 import {createSnapshot,verifySnapshot,traceRows,recoveryName,type KernelSnapshot} from "./qos-observe.js";
+import { validateCapability } from "./zfa.js";
 import { INIT_OPS,type InitOp } from "./qos-init.js";
 import { DEVICE_OPS,DEVICE_KINDS,deviceRequest,type DeviceOp,type DeviceDescriptor } from "./qos-device.js";
 import { DeviceBroker,deviceFailure,type DeviceDriver } from "./qos-device-host.js";
@@ -31,14 +32,17 @@ import {
 
 // Keep a single batch well below the encrypted relay frame limit.
 const JOURNAL_SYNC_MAX_EVENTS = 64;
-const JOURNAL_SYNC_MAX_BYTES = 64 * 1024;
-function journalBatchFits(events: unknown[]): boolean {
-  if (events.length > JOURNAL_SYNC_MAX_EVENTS) return false;
+const RECOVERY_RELAY_MAX_BYTES = 64 * 1024;
+const CHECKPOINT_RECEIVE_WINDOW = 60_000;
+function fitsRecoveryRelay(value: unknown): boolean {
   try {
-    return new TextEncoder().encode(JSON.stringify(events)).byteLength <= JOURNAL_SYNC_MAX_BYTES;
+    return new TextEncoder().encode(JSON.stringify(value)).byteLength <= RECOVERY_RELAY_MAX_BYTES;
   } catch {
     return false;
   }
+}
+function journalBatchFits(events: unknown[]): boolean {
+  return events.length <= JOURNAL_SYNC_MAX_EVENTS && fitsRecoveryRelay(events);
 }
 
 export interface QosCommandHost {
@@ -82,6 +86,8 @@ const USAGE = [
   "  /qos resume <name|id> [| reason]  — owner resumes it",
   "  /qos terminate <name|id> [| reason] — owner ends it",
   "  /qos kill <name|id> [| reason]    — alias for terminate (owner only)",
+  "  /qos checkpoint expect <name> <snapshot-id> <peer-id> — accept a checkpoint with an independently obtained ID",
+  "  /qos checkpoint send <name> <peer-id> — send a saved snapshot to a chosen peer",
   "The events are dyncap-attributed and broadcast; every peer recomputes the same digest.",
 ];
 
@@ -92,6 +98,7 @@ export class QosCommand {
   private commandQueue: Promise<void> = Promise.resolve();
   private readonly deviceBroker=new DeviceBroker();
   private snapshots=new Map<string,KernelSnapshot>();
+  private expectedCheckpoint?: {name:string; id:string; peer:string; expiresAt:number};
   private branches=new Map<string,QosCommand>();
   private deviceEpoch=0;
   private shellSelection:{pid:string;namespace:string}|null=null;
@@ -178,6 +185,31 @@ export class QosCommand {
     return recovery;
   }
 
+  /** A transfer is opt-in and one-shot. The sender does not supply the expected ID. */
+  receiveCheckpoint(from: string, value: unknown): void {
+    const expected = this.expectedCheckpoint;
+    if (!expected || expected.peer !== from || Date.now() >= expected.expiresAt) return;
+    this.expectedCheckpoint = undefined;
+    const receive = this.commandQueue.then(async () => {
+      try {
+        if (!value || typeof value !== "object" || (value as {id?: unknown}).id !== expected.id) {
+          throw Error("snapshot does not match the expected ID");
+        }
+        if (!fitsRecoveryRelay(value)) throw Error("snapshot exceeds transfer limit");
+        const snapshot = await verifySnapshot(value, this.host.roomId);
+        if (this.snapshots.has(expected.name) || this.host.loadSnapshot?.(expected.name) || this.snapshots.size >= 8) {
+          throw Error("snapshot exists or quota");
+        }
+        this.host.saveSnapshot?.(expected.name, snapshot);
+        this.snapshots.set(expected.name, snapshot);
+        this.host.say(`Checkpoint received as ${expected.name} · ${snapshot.id}`);
+      } catch (error) {
+        this.host.say("Checkpoint refused: " + (error as Error).message);
+      }
+    });
+    this.commandQueue = receive.then(() => undefined, () => undefined);
+  }
+
   /** Feed one inbound QOS envelope. Returns true when it was accepted or known. */
   async ingest(from: string, data: unknown): Promise<boolean> {
     await this.restored;
@@ -233,6 +265,7 @@ export class QosCommand {
       case "pkg":case "svc":return this.initCommand(sub,rest);
       case "top":case "dmesg":case "trace":case "stat":return this.inspectKernel(sub,rest);
       case "snapshot":case "restore":case "branch":return this.recoveryCommand(sub,rest);
+      case "checkpoint":return this.checkpointCommand(rest);
       case "whoami":case "id":
         if(!rest){this.host.say("UID "+this.host.identity.anchor+" · dyncap TOFU continuity; no superuser");return;}
         return this.identityCommand("id_info",rest);
@@ -587,6 +620,33 @@ export class QosCommand {
       if(!["start","status","list","ps","syscall","suspend","resume","terminate","top","trace","dmesg","stat","whoami"].includes(sub))throw Error("branch command not in isolated replay allowlist");
       await branch.handle(command);
     }catch(e){say("recovery refused: "+(e as Error).message);}
+  }
+
+  private async checkpointCommand(rest: string): Promise<void> {
+    const [action, name, first, second, ...extra] = rest.split(/\s+/);
+    const peer = action === "expect" ? second : first;
+    if (this.host.isolated || !recoveryName(name ?? "") || !/^cap:peer:[0-7]{1,128}$/.test(peer ?? "") ||
+        !validateCapability(peer) || extra.length ||
+        (action === "expect" ? !/^[0-9a-f]{64}$/.test(first) : action !== "send" || second !== undefined)) {
+      this.host.say("Usage: /qos checkpoint expect <name> <snapshot-id> <peer-id> or /qos checkpoint send <name> <peer-id>");
+      return;
+    }
+    try {
+      const saved = this.snapshots.get(name) ?? this.host.loadSnapshot?.(name);
+      if (action === "expect") {
+        if (saved || this.snapshots.size >= 8) throw Error("snapshot exists or quota");
+        this.expectedCheckpoint = {name, id: first, peer, expiresAt: Date.now() + CHECKPOINT_RECEIVE_WINDOW};
+        this.host.say(`Waiting for checkpoint ${name} (60 seconds)`);
+        return;
+      }
+      if (!saved) throw Error("snapshot unavailable");
+      if (!fitsRecoveryRelay(saved)) throw Error("snapshot exceeds transfer limit");
+      const snapshot = await verifySnapshot(saved, this.host.roomId);
+      if (!this.host.transport.send?.(peer, {kind: "qos-checkpoint", snapshot})) throw Error("peer transport unavailable");
+      this.host.say(`Checkpoint queued for peer · ${snapshot.id}`);
+    } catch (error) {
+      this.host.say("Checkpoint refused: " + (error as Error).message);
+    }
   }
 
   private async initCommand(domain:string,rest:string):Promise<void>{

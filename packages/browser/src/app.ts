@@ -9272,6 +9272,10 @@ async function connect(): Promise<void> {
           if (changed) { saveGroups(); renderGroups(); }
           return;
         }
+        if (d.kind === "qos-checkpoint") {
+          if (ctx.qpeer === newPeer) qosCommandFor(ctx)?.receiveCheckpoint(from, d.snapshot);
+          return;
+        }
         if (d.kind === "qos-journal-sync") {
           if (ctx.qpeer !== newPeer || receivedJournal.has(from)) return;
           const author = ctx.dyncapChains.get(from);

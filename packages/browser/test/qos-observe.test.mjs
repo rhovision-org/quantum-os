@@ -9,8 +9,9 @@ const bundle=await build({stdin:{contents:`
  export {QosEventLog,canonicalJson,sha256Hex} from "./src/qos-process.ts";
  export {newDynCapState} from "./src/dyncap.ts";
  export {createSnapshot,verifySnapshot,traceRows} from "./src/qos-observe.ts";
+ export {generateCapability} from "./src/zfa.ts";
 `,resolveDir:root,loader:"ts",sourcefile:"observe-test.ts"},bundle:true,format:"esm",platform:"node",write:false});
-const {QosCommand,QosKernel,QOS_RIGHTS:R,replayQosKernel,previewCanonicalSyscall,QosEventLog,canonicalJson,sha256Hex,newDynCapState,createSnapshot,verifySnapshot,traceRows}=await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const {QosCommand,QosKernel,QOS_RIGHTS:R,replayQosKernel,previewCanonicalSyscall,QosEventLog,canonicalJson,sha256Hex,newDynCapState,createSnapshot,verifySnapshot,traceRows,generateCapability}=await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 let checks=0;const check=(name,c)=>{assert.ok(c,name);checks++;console.log("PASS: "+name);};
 const roomId="cap:room:03010563656127610341634101250325",identity=await newDynCapState(new Uint8Array(32).fill(170));
 let journal=null,broadcast=0,hostCalls=0;const saved=new Map(),lines=[];
@@ -75,6 +76,24 @@ assert.deepEqual(await reader.ownJournalForPeer(),[]);
 const recoveredReplay = replayQosKernel(reader.room.log.events(),reader.room.log.forkedSources);
 check("historical events replay once and are never forwarded as the reader's history",
  checkpointWrites===1 && recoveredCheckpoint.length===history.length && await recoveredReplay.kernel.stateDigest()===liveDigest);
+
+const custodian = generateCapability("peer");
+const otherPeer = generateCapability("peer");
+const receivedSnapshots = new Map();
+const receiver = new QosCommand({
+ roomId, identity: readerIdentity, transport:{broadcast:()=>assert.fail("checkpoint must not broadcast")}, say:()=>{},
+ saveSnapshot:(name,snapshot)=>receivedSnapshots.set(name,snapshot),
+});
+receiver.receiveCheckpoint(custodian,snap);
+await receiver.handle(`checkpoint expect received ${snap.id} ${custodian}`);
+receiver.receiveCheckpoint(otherPeer,snap);
+await receiver.handle("whoami");
+assert.equal(receivedSnapshots.size,0,"only the designated peer may fulfill an expectation");
+receiver.receiveCheckpoint(custodian,snap);
+receiver.receiveCheckpoint(custodian,snap);
+await receiver.handle("whoami");
+check("checkpoint requires an expectation and accepts one copy from the chosen peer",
+ receivedSnapshots.size===1 && receivedSnapshots.get("received").id===snap.id && receiver.room.log.events().length===0);
 // Focused atomic quota checks: generate real canonical journal receipts for
 // a short bytes quota path, then exercise the exact kernel preview at the
 // handle/call thresholds without producing hundreds of cryptographic events.
