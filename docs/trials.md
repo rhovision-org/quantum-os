@@ -379,6 +379,6 @@ exactly that request.
 [Room Best Practices](../Room_Best_Practices.md) ·
 [Live Testing](../Live_Testing.md) ·
 [agents](../scripts/qos-cli/README.md) ·
-[sealed ideation](sealed-ideation.md) ·
+sealed ideation (`docs/sealed-ideation.md`, arrives with #375) ·
 [success frameworks](success-frameworks.md) ·
 [commands](commands.md)
