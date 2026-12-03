@@ -522,6 +522,6 @@ exactly that request.
 [Room Best Practices](../Room_Best_Practices.md) ·
 [Live Testing](../Live_Testing.md) ·
 [agents](../scripts/qos-cli/README.md) ·
-sealed ideation (`docs/sealed-ideation.md`, arrives with #375) ·
+[sealed ideation](sealed-ideation.md) ·
 [success frameworks](success-frameworks.md) ·
 [commands](commands.md)
