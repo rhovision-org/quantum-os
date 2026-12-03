@@ -1367,13 +1367,13 @@ export class QOSPeer {
       let data: unknown;
       try { data = JSON.parse(event.data); }
       catch { this.config.onMessage?.(peerId, event.data); return; }
+      // A tagged flood — either a broadcast, or a directed send() to a peer
+      // we have no direct link to. Anything untagged is a direct message
+      // exactly as before (old build or new, on either end) — unchanged.
       // Only untagged frames are charged here; the relay path charges its
       // physical sender after deduplication.
       if (!(data && typeof data === "object" && typeof (data as Record<string, unknown>)._relayId === "string")
           && !this.syncIngressBudget.admit(peerId,data)) return;
-      // A tagged flood — either a broadcast, or a directed send() to a peer
-      // we have no direct link to. Anything untagged is a direct message
-      // exactly as before (old build or new, on either end) — unchanged.
       if (data && typeof data === "object" && typeof (data as Record<string, unknown>)._relayId === "string") {
         this.handleRelay(peerId, data as Record<string, unknown>);
         return;
