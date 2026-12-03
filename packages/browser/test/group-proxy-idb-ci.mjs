@@ -7,13 +7,15 @@ assert.equal(process.env.GITHUB_ACTIONS,"true");
 const {chromium}=await import(pathToFileURL(process.env.QOS_PLAYWRIGHT_CORE).href);
 const bundle=await build({stdin:{contents:"export * from './src/group-authority.ts'; export * from './src/group-proxy.ts'; export * from './src/library-proxy.ts'; export * from './src/library-fetch.ts'; export * from './src/library.ts'; export * from './src/peer.ts';",
   resolveDir:fileURLToPath(new URL("../",import.meta.url)),loader:"ts"},
-  bundle:true,format:"iife",globalName:"ProxyWitness",platform:"browser",write:false});
+  bundle:true,format:"esm",platform:"browser",target:"esnext",write:false});
+const moduleUrl="data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].text).toString("base64");
+const load=page=>page.evaluate(async url=>{globalThis.ProxyWitness=await import(url);},moduleUrl);
 const browser=await chromium.launch({executablePath:process.env.QOS_CHROME,headless:true,args:["--no-sandbox","--disable-dev-shm-usage"]});
 try{
   const context=await browser.newContext();
   await context.route("http://127.0.0.1:19731/",r=>r.fulfill({contentType:"text/html",body:"<!doctype html><title>Proxy witness</title>"}));
   const page=await context.newPage();
-  const boot=async()=>{await page.goto("http://127.0.0.1:19731/");await page.addScriptTag({content:bundle.outputFiles[0].text});};
+  const boot=async()=>{await page.goto("http://127.0.0.1:19731/");await load(page);};
   await boot();
   const initial=await page.evaluate(async()=>{
     const m=globalThis.ProxyWitness,h=c=>c.repeat(64),group=h("1"),id=h("2"),target=h("3"),holder=h("4");
@@ -57,7 +59,7 @@ try{
   await receiverContext.route("http://127.0.0.1:19731/",r=>r.fulfill({contentType:"text/html",body:"<!doctype html><title>Proxy receiver</title>"}));
   const receiver=await receiverContext.newPage();
   await receiver.goto("http://127.0.0.1:19731/");
-  await receiver.addScriptTag({content:bundle.outputFiles[0].text});
+  await load(receiver);
   await boot();
   async function setup(p,me,other,initiator){
     await p.evaluate(({me,other,initiator})=>{
