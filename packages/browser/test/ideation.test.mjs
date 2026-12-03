@@ -134,3 +134,23 @@ test("hash-only continuity is not equivalent to independent record authorship", 
   assert.ok(!verifyRoomRecord(scope, {...record, data: altered.data}));
   assert.ok(!verifyRoomRecord(ideationScope("different-room"), record));
 });
+
+test("opener deadlines stop when a round closes, and withdrawn evidence survives local restart", () => {
+  const st=storage(), sent=[];
+  let cmd=new IdeationCommand(room,st);
+  const run=(seed,arg,at)=>cmd.handle(arg,seed,r=>sent.push(r),()=>{},()=>{},at);
+  assert.equal(cmd.nextDeadline(alice,now),undefined);
+  run(alice,"open Recovery | 10",now);
+  assert.equal(cmd.nextDeadline(alice,now),now+10000);
+  assert.equal(cmd.nextDeadline(bob,now),undefined);
+  run(bob,"commit private",now+1);
+  run(bob,"withdraw",now+2);
+  cmd.advance(alice,r=>sent.push(r),now+10000);
+  assert.equal(sent.at(-1).data.commits.length,0);
+  assert.equal(cmd.nextDeadline(alice,now+10000),now+20000);
+  cmd=new IdeationCommand(room,st);
+  assert.ok([...cmd.records()].some(r=>r.data.kind==="withdraw"));
+  cmd.advance(alice,r=>sent.push(r),now+20000);
+  assert.equal(cmd.nextDeadline(alice,now+20000),undefined);
+  assert.equal(sent.at(-1).data.kind,"close");
+});
