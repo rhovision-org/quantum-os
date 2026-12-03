@@ -5,6 +5,8 @@ on:
       - "packages/browser/src/qos-*.ts"
       - "packages/browser/src/app.ts"
       - "packages/browser/src/palette.ts"
+      - "packages/browser/src/issue-commitment.ts"
+      - "packages/browser/test/qos-commitment-opfs-ci.mjs"
       - "packages/browser/test/qos-observe-opfs-ci.mjs"
       - "scripts/localnet/qos-vfs-opfs-ci.py"
       - ".github/workflows/qos-observe-browser.yml"
@@ -41,6 +43,10 @@ jobs:
         env:
           QOS_PLAYWRIGHT_MODULE: ${{ runner.temp }}/qos285-playwright/node_modules/playwright/index.mjs
         run: python3 scripts/localnet/qos-vfs-opfs-ci.py observe
+      - name: Crash after personal commitment and retry with the same identity
+        env:
+          QOS_PLAYWRIGHT_MODULE: ${{ runner.temp }}/qos285-playwright/node_modules/playwright/index.mjs
+        run: python3 scripts/localnet/qos-vfs-opfs-ci.py commitment
       - name: Upload verified browser evidence
         if: success()
         uses: actions/upload-artifact@v6
@@ -49,4 +55,6 @@ jobs:
           path: |
             qos285-opfs-evidence.json
             qos285-opfs-evidence.SHA256SUMS
+            qos386-opfs-evidence.json
+            qos386-opfs-evidence.SHA256SUMS
           if-no-files-found: error
