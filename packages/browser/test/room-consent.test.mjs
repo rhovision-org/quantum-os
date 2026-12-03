@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
+
+const bundle = await build({
+  stdin: { contents: "export * from './src/room-consent.ts'; export * from './src/room-signatures.ts';",
+    resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts" },
+  bundle: true, format: "esm", platform: "node", write: false,
+});
+const { RoomConsent, roomSigner } = await import(
+  "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64")
+);
+const room = "consent fixtures";
+const clock = Date.now() - 60_000;
+const key = n => new Uint8Array(32).fill(n);
+const alice = key(1), bob = key(2), carol = key(3);
+
+function storage() {
+  const values = new Map();
+  return { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v) };
+}
+function run(node, actor, verb, at) {
+  const records = [];
+  const messages = [];
+  node.handle(verb, actor, r => records.push(r), line => messages.push(line), at);
+  return { records, messages };
+}
+const send = (target, record, at, replay = false) => target.receive(record, replay, at);
+
+test("only the opener can close after the window, with the reason and abstention preserved", () => {
+  const host = new RoomConsent(room, storage());
+  const invitee = new RoomConsent(room, storage());
+  const open = run(host, alice, "open Trial of design B | 10", clock).records[0];
+  const id = open.data.id;
+  assert.ok(send(invitee, open, clock));
+  const object = run(invitee, bob, "object " + id + " The proposal lacks a rollback", clock + 1).records[0];
+  assert.ok(send(host, object, clock + 2));
+  assert.equal(run(host, carol, "withdraw " + id, clock + 3).records.length, 0);
+  assert.equal(run(host, alice, "close " + id, clock + 9999).records.length, 0);
+  assert.equal(run(host, bob, "close " + id, clock + 10_000).records.length, 0);
+  assert.equal(run(host, alice, "object " + id + " Late objection", clock + 10_000).records.length, 0);
+  assert.equal(run(host, carol, "abstain " + id, clock + 4).records.length, 1);
+  const closed = run(host, alice, "close " + id, clock + 10_000);
+  assert.match(closed.messages[0], /objection outstanding/);
+  const newStore = storage();
+  const joiner = new RoomConsent(room, newStore);
+  assert.ok(send(joiner, open, clock + 10_000, true));
+  assert.ok(send(joiner, closed.records[0], clock + 10_000, true));
+  const view = run(new RoomConsent(room, newStore), alice, "status " + id, clock + 10_000).messages.join("\n");
+  assert.match(view, /rollback/);
+  assert.match(view, /abstained/);
+  assert.match(view, /objection outstanding/);
+});
+
+test("withdrawal makes a proposal eligible and preserves the historical reason", () => {
+  const host = new RoomConsent(room, storage());
+  const open = run(host, alice, "open Test the pilot | 10", clock).records[0];
+  const id = open.data.id;
+  run(host, bob, "object " + id + " Risk forecast pending", clock + 1);
+  const withdrawal = run(host, bob, "withdraw " + id, clock + 2).records[0];
+  assert.equal(withdrawal.data.kind, "withdraw");
+  const closed = run(host, alice, "close " + id, clock + 10_000);
+  assert.match(closed.messages[0], /safe enough to try/);
+  assert.deepEqual(closed.records[0].data.responses.map(r => r.data.kind), ["object", "withdraw"]);
+  const messages = run(host, alice, "status " + id, clock + 10_000).messages.join("\n");
+  assert.match(messages, /Risk forecast pending/);
+  assert.match(messages, /withdrew objection/);
+  assert.doesNotMatch(messages, /agreed|committed/);
+});
+
+test("a missing pre-close signed objection contests the closing view across reload", () => {
+  const host = new RoomConsent(room, storage());
+  const s = storage();
+  let witness = new RoomConsent(room, s);
+  const open = run(host, alice, "open Ship this proposal | 10", clock).records[0];
+  const id = open.data.id;
+  assert.ok(send(witness, open, clock));
+  const objection = run(witness, bob, "object " + id + " Maintainers have not reviewed it", clock + 3).records[0];
+  const signedByWrongOpener = roomSigner(bob, host.scope).sign({ kind: "close", id, at: clock + 10000, responses: [] });
+  assert.equal(send(host, signedByWrongOpener, clock + 10000), false);
+  const otherRoom = new RoomConsent("elsewhere", storage());
+  assert.equal(send(otherRoom, open, clock), false);
+  const close = run(host, alice, "close " + id, clock + 10_000).records[0];
+  assert.ok(send(witness, close, clock + 10_000));
+  assert.equal(send(host, objection, clock + 10_000), false);
+  assert.ok(send(host, objection, clock + 10_000, true));
+  witness = new RoomConsent(room, s);
+  assert.match(run(witness, alice, "status " + id, clock + 10_000).messages[0], /contested/);
+  assert.match(run(host, alice, "status " + id, clock + 10_000).messages[0], /contested/);
+});

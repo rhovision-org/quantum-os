@@ -43,6 +43,7 @@ import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAge
 import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { IdeationCommand } from "./ideation-command.js";
+import { RoomConsent, type ConsentEvent } from "./room-consent.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot,
          MEMBERSHIP_RECEIPT, membershipScope, membershipSigner, mergeMembership, mergeMembershipSnapshot,
@@ -411,6 +412,7 @@ interface RoomContext {
   pollStore: Map<string, Poll>;
   pollCards: Map<string, HTMLElement>;
   ideation: IdeationCommand;
+  consent: RoomConsent;
   // Governance: groupId -> Group (liquid-democracy groups; persisted).
   groupStore: Map<string, Group>;
   groupPeerKeys: Map<string, string>;
@@ -472,6 +474,7 @@ function createRoom(roomId: string): RoomContext {
     pollStore: new Map(),
     pollCards: new Map(),
     ideation: new IdeationCommand(roomId, localStorage),
+    consent: new RoomConsent(roomId, localStorage),
     groupStore: new Map(),
     groupPeerKeys: new Map(),
     retracted: new Set(),
@@ -4145,6 +4148,14 @@ function handleCommand(raw: string): string[] {
       sys(`  twists: ${tw.length}  (${pos} pos, ${neg} neg)  ZFA-balanced: ✓`);
       sys(`  registered as @${label} — use /pass ${label} <peer> to transfer`);
       if (qpeer) qpeer.broadcast({ kind: "cap-grant", token, label });
+      break;
+    }
+
+    case "consent": {
+      if (!dyncapState) { sys("Room identity is still loading."); break; }
+      const ctx = activeRoom;
+      ctx.consent.handle(arg, dyncapState.seed,
+        record => ctx.qpeer?.broadcast({ kind: "consent-record", record }), sys);
       break;
     }
 
@@ -8870,6 +8881,15 @@ async function connect(): Promise<void> {
           receiveWikiProposalEnvelope(from, d);
           return;
         }
+        if (d.kind === "consent-record") {
+          if (ctx.consent.receive(d.record, d.sync === true) && !d.sync) {
+            const { data } = d.record as RoomRecord<ConsentEvent>;
+            if (data.kind === "open" || data.kind === "close") {
+              addMessage("", `Consent round ${data.kind === "open" ? "opened" : "closed"}. Use /consent status ${data.id}.`, "system");
+            }
+          }
+          return;
+        }
         if (d.kind === "ideation-record") {
           // Standalone record signatures, not the forwarding envelope, are
           // this candidate's authorship model. Do not accept sync from peers
@@ -9506,6 +9526,7 @@ async function connect(): Promise<void> {
           const polls = Array.from(pollStore.values());
           signedSend(peerId, { kind: "sync-polls", polls });
         }
+        for (const record of ctx.consent.records()) ctx.qpeer?.send(peerId, { kind: "consent-record", record, sync: true });
         for (const record of ctx.ideation.records()) ctx.qpeer?.send(peerId, { kind: "ideation-record", record, sync: true });
         // Every voice of every wiki page, in envelopes kept well under the
         // relay's frame cap (a page alone may be up to wiki.MAX_PAGE_BYTES).
