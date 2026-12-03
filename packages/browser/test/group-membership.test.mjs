@@ -104,3 +104,88 @@ test("a successor accepts admin first; the creator can leave without keeping aut
   assert.equal(isAdmin(g, "bob"), false);
   assert.deepEqual(Object.keys(g.members), []);
 });
+
+test("out-of-order signed acceptance waits for its invitation instead of granting authority", () => {
+  const g=group();
+  const offer=invite(g,alice);
+  const accepted=apply(g,bob,{op:"accept",invite:offer.signature});
+  const fresh=groupFromRoot(room,g.id,g.membership.root);
+  assert.ok(mergeMembership(fresh,room,[accepted]));
+  assert.equal(fresh.members.bob,undefined);
+  assert.equal(fresh.membership.records.length,0);
+  assert.equal(fresh.membership.deferred.length,1);
+  assert.ok(mergeMembership(fresh,room,[offer]));
+  assert.equal(fresh.members.bob.admission,accepted.signature);
+  assert.equal(fresh.membership.deferred.length,0);
+});
+
+test("admin-free succession requires current quorum and nominee consent, replayable without founder",()=>{
+  const g=group();
+  const offer=invite(g,alice);apply(g,bob,{op:"accept",invite:offer.signature});
+  const third=apply(g,alice,{op:"invite",target:stranger.author,peer:"third",label:"Third",role:"member",after:""});
+  apply(g,stranger,{op:"accept",invite:third.signature});
+  apply(g,alice,{op:"exit"});
+  const policy=nextMembershipAction(g,bob.author).succession;
+  assert.equal(policy.threshold,2);
+  assert.equal(isAdmin(g,"bob"),false);
+  assert.equal(mergeMembership(g,room,[action(g,alice,{op:"succeed",target:bob.author,snapshot:policy.snapshot})]),false);
+  const vote=apply(g,stranger,{op:"succeed",target:bob.author,snapshot:policy.snapshot});
+  assert.equal(isAdmin(g,"bob"),false);
+  assert.equal(mergeMembership(g,room,[vote]),false);
+  const consent=apply(g,bob,{op:"succeed",target:bob.author,snapshot:policy.snapshot});
+  assert.equal(isAdmin(g,"bob"),true);
+  assert.equal(isAdmin(g,"alice"),false);
+  const fresh=groupFromRoot(room,g.id,g.membership.root);
+  assert.ok(mergeMembershipSnapshot(fresh,room,[...g.membership.records].reverse()));
+  assert.equal(isAdmin(fresh,"bob"),true);
+  assert.ok(fresh.membership.records.some(r=>r.signature===consent.signature));
+  const memory=createMembershipProtocol({digest:nodeDigest,verifyRoomRecord:verifyNodeRecord});
+  const carrier=memory.groupFromRoot(room,g.id,g.membership.root);
+  assert.ok(memory.mergeMembershipSnapshot(carrier,room,[...g.membership.records].reverse()));
+  assert.equal(isAdmin(carrier,"bob"),true);
+  assert.deepEqual(Object.keys(carrier.members).sort(),Object.keys(fresh.members).sort());
+});
+
+test("self-exit survives missing acceptance, snapshot relay and a fresh carrier",()=>{
+  const g=group();
+  const offer=invite(g,alice);
+  const accepted=apply(g,bob,{op:"accept",invite:offer.signature});
+  const exit=apply(g,bob,{op:"exit"});
+  const fresh=groupFromRoot(room,g.id,g.membership.root);
+  assert.ok(mergeMembership(fresh,room,[exit]));
+  assert.equal(fresh.members.bob,undefined);
+  assert.equal(fresh.membership.records.length,0);
+  assert.equal(fresh.membership.deferred[0].signature,exit.signature);
+  const memory=createMembershipProtocol({digest:nodeDigest,verifyRoomRecord:verifyNodeRecord});
+  const carrier=memory.groupFromRoot(room,g.id,g.membership.root);
+  const saved=JSON.parse(JSON.stringify(fresh.membership));
+  assert.ok(memory.mergeMembershipSnapshot(carrier,room,[...saved.records,...saved.deferred]));
+  assert.ok(memory.mergeMembership(carrier,room,[accepted]));
+  assert.equal(carrier.members.bob,undefined);
+  assert.ok(memory.mergeMembership(carrier,room,[offer]));
+  assert.equal(carrier.members.bob,undefined);
+  assert.equal(carrier.membership.deferred.length,0);
+  assert.deepEqual(carrier.membership.records.map(r=>r.signature),g.membership.records.map(r=>r.signature));
+  assert.equal(memory.mergeMembership(carrier,room,[accepted]),false);
+});
+
+test("succession votes arriving before admin exit cannot promote early and converge after exit",()=>{
+  const g=group();
+  const offer=invite(g,alice);apply(g,bob,{op:"accept",invite:offer.signature});
+  const third=apply(g,alice,{op:"invite",target:stranger.author,peer:"third",label:"Third",role:"member",after:""});
+  apply(g,stranger,{op:"accept",invite:third.signature});
+  const fresh=groupFromRoot(room,g.id,g.membership.root);
+  assert.ok(mergeMembershipSnapshot(fresh,room,g.membership.records));
+  const exit=apply(g,alice,{op:"exit"});
+  const {snapshot}=nextMembershipAction(g,bob.author).succession;
+  const vote=apply(g,stranger,{op:"succeed",target:bob.author,snapshot});
+  const consent=apply(g,bob,{op:"succeed",target:bob.author,snapshot});
+  assert.ok(mergeMembership(fresh,room,[consent,vote]));
+  assert.equal(isAdmin(fresh,"bob"),false);
+  assert.equal(fresh.membership.deferred.length,2);
+  assert.ok(mergeMembership(fresh,room,[exit]));
+  assert.equal(isAdmin(fresh,"alice"),false);
+  assert.equal(isAdmin(fresh,"bob"),true);
+  assert.equal(fresh.membership.deferred.length,0);
+  assert.deepEqual(fresh.membership.records.map(r=>r.signature),g.membership.records.map(r=>r.signature));
+});
