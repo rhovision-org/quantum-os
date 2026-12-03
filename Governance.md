@@ -200,8 +200,15 @@ with an invitation addressed to a room signing key and takes effect when that
 peer signs acceptance. Declining closes that invitation without taking a seat.
 The creator can invite a willing member as an admin. Have that member accept
 the promotion before the creator leaves. A last admin can always leave.
-Admissions pause in a group with no current admin. `/gov claim` applies only
-to groups still using the legacy roster.
+Admissions pause in a group with no current admin; ordinary cooperation does
+not require an admin. For signed seats, `/gov member succeed <peer>` records a
+vote bound to the exact active membership and admission receipts. The candidate
+policy uses distinct active members, ceil(2N/3) with a minimum of two, including
+the nominee's own vote. Prior-seat votes cannot carry over a membership change.
+This uses the existing signed-record format and remains conditional on the
+security architecture review in #388 and confirmation of the candidate quorum
+policy in #103; no one-member or legacy-roster automatic promotion is added.
+`/gov claim` applies only to groups still using the legacy roster.
 
 Leaving withdraws every live standing and issue-specific delegation to or from
 that seat, and removes its weight from open group votes. Signed membership

@@ -8,13 +8,15 @@ type Invite = { op: "invite"; group: string; seq: number; target: string; peer: 
 type Reply = { [Op in "accept" | "decline"]: { op: Op; group: string; seq: number; invite: string } }["accept" | "decline"];
 type Exit = { op: "exit"; group: string; seq: number };
 type Remove = { op: "remove"; group: string; seq: number; target: string };
-export type MembershipEvent = Invite | Reply | Exit | Remove;
+type Succeed = { op: "succeed"; group: string; seq: number; target: string; snapshot: string };
+export type MembershipEvent = Invite | Reply | Exit | Remove | Succeed;
 type Receipt = RoomRecord<MembershipEvent>;
 
 export interface MembershipLog {
   root?: RoomRecord<Root>;
   baseline?: Record<string, Member>;
   records: Receipt[];
+  deferred?: Receipt[];
 }
 
 interface MembershipProtocol {
@@ -23,6 +25,7 @@ interface MembershipProtocol {
   bindMembershipPeer(group: Group, peer: string, key: string): boolean;
   nextMembershipAction(group: Group, key: string): {
     seq: number; pending: RoomRecord<Invite>[]; departed(target: string): string;
+    succession: { snapshot: string; threshold: number } | null;
   };
   mergeMembership(group: Group, room: string, records: unknown[]): boolean;
   mergeMembershipSnapshot(group: Group, room: string, records: unknown): boolean;

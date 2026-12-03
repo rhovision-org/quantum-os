@@ -11876,18 +11876,30 @@ function handleGroupMembership(g: Group, args: string[], say: (s: string) => voi
     if (op === "accept") announceGroupIdentity(ctx);
     return;
   }
+  if (op === "succeed") {
+    const policy = state.succession;
+    if (!policy || !oldSeat || g.members[oldSeat]?.roomKey !== signer.author) {
+      say("Succession requires an admin-free group with at least two signed active seats."); return;
+    }
+    const target = args[1] && (g.members[args[1]] ? args[1] : findPeerByName(args[1]));
+    const key = target ? g.members[target]?.roomKey : undefined;
+    if (!key) { say("Choose an active signed member (the nominee must also vote)."); return; }
+    apply({...common,op:"succeed",target:key,snapshot:policy.snapshot},
+      "Recorded succession vote. Promotion requires " + policy.threshold + " distinct active members, including the nominee.");
+    return;
+  }
   if (op === "leave" || op === "exit") {
     if (!oldSeat || g.members[oldSeat]?.roomKey !== signer.author) { say("You have no active seat in this group."); return; }
     const lastAdmin = isAdmin(g, me, dyncapState.anchor) && !Object.values(g.members)
       .some(m => m.roomKey !== signer.author && isAdmin(g, m.peerId));
     apply({ ...common, op: "exit" }, lastAdmin
-      ? "Left the group and withdrew its live delegations. Admissions are paused until the group has a current admin."
+      ? "Left the group and withdrew its live delegations. Admissions are paused; active signed members can vote with /gov member succeed <peer>."
       : "Left the group and withdrew its live delegations.");
     return;
   }
   for (const m of Object.values(g.members)) say((m.role === "admin" ? "Admin: " : "Member: ") + m.label);
   for (const offer of state.pending) say("Invitation " + offer.signature.slice(0, 12) + " as " + offer.data.role);
-  say("/gov member invite <peer> [admin] | accept [invitation] | decline [invitation] | leave");
+  say("/gov member invite <peer> [admin] | accept [invitation] | decline [invitation] | leave | succeed <peer>");
 }
 // Set/clear your delegate. With `issueId`, it's a per-issue delegate that
 // overrides your global one for that issue only; without, it's the global one.
