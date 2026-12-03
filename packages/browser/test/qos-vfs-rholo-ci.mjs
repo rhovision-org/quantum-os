@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import {build} from "esbuild";
 import {createHash} from "node:crypto";
+import {once} from "node:events";
+import {createConnection,createServer} from "node:net";
 import {readFile,writeFile} from "node:fs/promises";
 import {dirname,join} from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
@@ -17,6 +19,37 @@ assert.equal(status.shardId,"/root");
 assert.ok(status.networkId);
 const cfg={url:node,shard:status.shardId,phloLimit:8_000_000,phloPrice:1};
 const root=join(dirname(fileURLToPath(import.meta.url)),"..");
+
+// Interrupt the reader's TCP path without restarting the disposable chain.
+// Close existing sockets as well so keep-alive cannot bypass the outage.
+async function interruptibleRholo() {
+ const sockets = new Set();
+ let reachable = false;
+ const server = createServer(client => {
+   if (!reachable) { client.destroy(); return; }
+   const upstream = createConnection({host:"127.0.0.1",port:40403});
+   sockets.add(client);
+   client.on("error", () => client.destroy());
+   upstream.on("error", () => upstream.destroy());
+   client.once("close", () => { sockets.delete(client); upstream.destroy(); });
+   upstream.once("close", () => client.destroy());
+   client.pipe(upstream).pipe(client);
+ });
+ server.listen(0,"127.0.0.1");
+ await once(server,"listening");
+ return {
+   url: "http://127.0.0.1:" + server.address().port,
+   setReachable(value) {
+     reachable = value;
+     if (!reachable) for (const socket of sockets) socket.destroy();
+   },
+   close() {
+     this.setReachable(false);
+     return new Promise(resolve => server.close(resolve));
+   },
+ };
+}
+
 const bundle=await build({stdin:{contents:`
  export {QosCommand} from "./src/qos-command.ts";
  export {QosMemoryBytes,objectIdentity} from "./src/qos-memory-bytes.ts";
@@ -36,16 +69,17 @@ let saved=mode==="recover"?JSON.parse(await readFile(checkpoint,"utf8")):null;
 let journal=saved?.events??null,identity=mode==="recover"?await deserializeState(saved.identity):await newDynCapState(new Uint8Array(32).fill(125));
 assert.ok(identity);
 let reads=0,publishes=0;
+const readerLink = mode === "recover" ? await interruptibleRholo() : null;
 let backend;
 if(mode==="publish"){
  const pk=await readFile(new URL("../../../scripts/localnet/pk.txt",import.meta.url),"utf8");
  const key=pk.split("\n").find(l=>l.startsWith("deployer="))?.split("=")[1]?.trim();
  assert.match(key??"",/^[0-9a-f]{64}$/i);
  backend=new RholoRegistryMemory(network,{...cfg,key});
-}else{backend=new RholoRegistryMemory(network,cfg);}
+}else{backend=new RholoRegistryMemory(network,{...cfg,url:readerLink.url});}
 const service=new QosMemoryBytes(cache,[{
  network,async publish(bytes,id){assert.equal(mode,"publish","reader must never deploy");publishes++;return backend.publish(bytes,id);},
- async read(l){reads++;try{return await backend.read(l);}catch(e){console.error("registry read failed:",e.message);throw e;}}
+ async read(l){reads++;return backend.read(l);}
 }]);
 const lines=[];
 const command=new QosCommand({roomId,identity,transport:{broadcast:()=>{}},say:s=>lines.push(s),memory:async()=>({service,network}),
@@ -75,26 +109,62 @@ if(mode==="publish"){
  await writeFile(checkpoint,JSON.stringify({events:journal,identity:serializeState(identity),pid,handle,version,digest,id,size:bytes.length,locator:obj.locators[0],networkId:status.networkId}),{mode:0o600,flag:"wx"});
  console.log("PASS: /fs put-durable committed an actual Rholo file and removed publisher cache");
 }else{
- assert.equal(status.networkId,saved.networkId);
- assert.equal((await cache.keys()).length,0);
- await run("status filesystem");
- assert.equal(await replay().kernel.stateDigest(),saved.digest);
- assert.deepEqual(replay().kernel.fsVersion(saved.pid,saved.handle),saved.version);
- await run("fs cat filesystem "+saved.handle+" /docs/evidence");
- assert.equal(publishes,0);assert.equal(reads,1);
- const bytes=await cache.get(saved.id);assert.ok(bytes,"reader did not recover content");
- assert.equal(await objectIdentity(bytes),saved.id);assert.equal(bytes.length,saved.size);
- assert.ok(lines.includes(new TextDecoder().decode(bytes)),"shell did not output recovered bytes");
- assert.deepEqual(replay().kernel.fsVersion(saved.pid,saved.handle),saved.version);
- const opens=replay().syscalls.filter(t=>t.op==="fs_open");
- assert.equal(opens.length,1);assert.ok(opens[0].outcome.ok&&opens[0].outcome.value.rights===1);
- assert.ok(!replay().kernel.getProcess(saved.pid).handles.includes(opens[0].outcome.value.id));
- const evidence={schema:"qos.vfs.real-rholo-witness/1",run_id:process.env.GITHUB_RUN_ID,object_id:saved.id,size:saved.size,
-   namespace_root:saved.version.root,namespace_version:saved.version.version,registry_uri:saved.locator.uri,carrying_block_hash:saved.locator.blockHash,
-   checkpoint_digest:saved.digest,reader_digest:await replay().kernel.stateDigest(),
-   reload_digest_match:true,root_unchanged_by_read:true,reader_cache_was_empty:true,reader_has_no_deploy_key:true,real_registry_read_count:reads,
-   shell_output_hash_match:true,opened_file_read_only:true,temporary_handle_closed:true,verdict:"PASS",
-   scope:"Disposable bundled loopback Rholo; Node execution of browser command adapter and filesystem cache, not live browser OPFS or public-network finality"};
- await writeFile(join(dir,"evidence.json"),JSON.stringify(evidence,null,2)+"\n",{mode:0o600,flag:"wx"});
- console.log("PASS: fresh /fs client recovered bytes from real Rholo, preserved root and restored checkpoint digest");
+ try {
+  assert.equal(status.networkId,saved.networkId);
+  assert.equal((await cache.keys()).length,0);
+  await run("status filesystem");
+  assert.equal(await replay().kernel.stateDigest(),saved.digest);
+  assert.deepEqual(replay().kernel.fsVersion(saved.pid,saved.handle),saved.version);
+  assert.deepEqual(journal,saved.events,"loading while disconnected changed the checkpoint");
+  assert.equal(reads,0,"journal replay read Rholo");
+  const cat="fs cat filesystem "+saved.handle+" /docs/evidence";
+  const assertReadCleanup = () => {
+    const state = replay();
+    assert.deepEqual(state.kernel.fsVersion(saved.pid,saved.handle),saved.version);
+    assert.ok(state.kernel.memoryView().reachable.includes(saved.id));
+    for (const open of state.syscalls.filter(t=>t.op==="fs_open")) {
+      assert.ok(open.outcome.ok&&open.outcome.value.rights===1);
+      assert.ok(!state.kernel.getProcess(saved.pid).handles.includes(open.outcome.value.id));
+    }
+  };
+
+  const firstLine=lines.length;
+  await run(cat);
+  assert.equal(publishes,0);
+  assert.equal(reads,1,"cold read must attempt the unavailable backend");
+  assert.deepEqual(await cache.keys(),[]);
+  assert.ok(lines.slice(firstLine).includes("file bytes unavailable or hash verification failed"));
+  assertReadCleanup();
+  console.log("PASS: cold cache reported unavailable Rholo bytes and preserved the namespace");
+
+  readerLink.setReachable(true);
+  const retryLine=lines.length;
+  await run(cat);
+  assert.equal(reads,2,"retry must use the restored Rholo connection");
+  const bytes=await cache.get(saved.id);assert.ok(bytes,"reader did not recover content");
+  assert.equal(await objectIdentity(bytes),saved.id);assert.equal(bytes.length,saved.size);
+  const recoveredText=new TextDecoder().decode(bytes);
+  assert.ok(lines.slice(retryLine).includes(recoveredText),"retry did not return recovered bytes");
+  assertReadCleanup();
+
+  readerLink.setReachable(false);
+  const cacheLine=lines.length;
+  await run(cat);
+  assert.equal(reads,2,"verified cached read contacted Rholo");
+  assert.ok(lines.slice(cacheLine).includes(recoveredText),"cached read failed during a second outage");
+  assert.equal(publishes,0);
+  assertReadCleanup();
+  assert.equal(replay().syscalls.filter(t=>t.op==="fs_open").length,3);
+  console.log("PASS: retry fetched verified Rholo bytes; cached bytes remained usable after a second outage");
+  const evidence={schema:"qos.vfs.real-rholo-witness/1",run_id:process.env.GITHUB_RUN_ID,object_id:saved.id,size:saved.size,
+    namespace_root:saved.version.root,namespace_version:saved.version.version,registry_uri:saved.locator.uri,carrying_block_hash:saved.locator.blockHash,
+    checkpoint_digest:saved.digest,reader_digest:await replay().kernel.stateDigest(),
+    reload_digest_match:true,root_unchanged_by_read:true,reader_cache_was_empty:true,reader_has_no_deploy_key:true,real_registry_read_count:1,
+    cold_read_refused_during_outage:true,replay_without_rholo:true,cached_read_during_second_outage:true,
+    shell_output_hash_match:true,opened_file_read_only:true,temporary_handle_closed:true,verdict:"PASS",
+    scope:"Fresh reader receives a local journal checkpoint. The Node browser command adapter uses a filesystem cache and a TCP link to disposable Rholo."};
+  await writeFile(join(dir,"evidence.json"),JSON.stringify(evidence,null,2)+"\n",{mode:0o600,flag:"wx"});
+ } finally {
+   await readerLink.close();
+ }
 }
