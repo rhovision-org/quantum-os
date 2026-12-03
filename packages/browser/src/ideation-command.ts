@@ -28,6 +28,9 @@ export class IdeationCommand {
 
   records(): Iterable<RoomRecord<IdeationEvent>> { return this.engine.records(); }
 
+  // Closed snapshots remain transferable; late standalone live commits
+  // are not admissible. Historical records are restored through signed
+  // snapshots, not a sender-controlled timestamp or a sync flag.
   receive(value: unknown, now = Date.now()): boolean {
     const record = value as RoomRecord<IdeationEvent> | undefined;
     const data = record?.data;
@@ -39,7 +42,7 @@ export class IdeationCommand {
 
   private record(value: unknown): boolean {
     if (!this.engine.ingest(value)) return false;
-    try { this.storage.setItem(this.key, JSON.stringify([...this.records()])); }
+    try { this.storage.setItem(this.key, JSON.stringify([...this.engine.localRecords()])); }
     catch { /* keep signed public records in memory until storage is available */ }
     return true;
   }
@@ -71,6 +74,19 @@ export class IdeationCommand {
 
   private close(round: Round, signer: ReturnType<typeof roomSigner>, publish: Publish): void {
     this.emit(signer, { kind: "close", id: round.open.data.id, reveals: [...round.reveals.values()] }, publish);
+  }
+
+  nextDeadline(seed: Uint8Array, now = Date.now()): number | undefined {
+    if (!this.engine.rounds.size) return undefined;
+    const signer = roomSigner(seed, this.engine.scope);
+    let next: number | undefined;
+    for (const r of this.engine.rounds.values()) {
+      if (r.open.author !== signer.author || r.close || r.conflict) continue;
+      if (!r.lock && now >= r.open.data.revealBy) continue;
+      const at = r.lock ? r.open.data.revealBy : r.open.data.commitBy;
+      next = next === undefined ? at : Math.min(next, at);
+    }
+    return next;
   }
 
   advance(seed: Uint8Array, publish: Publish, now = Date.now()): void {
