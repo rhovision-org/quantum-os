@@ -36,16 +36,47 @@ careful about which is which.
 
 **You do not need to learn all of this, and no trial uses all of it.**
 
-A first trial is three people, one command and an observer, in a room that works on a phone:
+Here is one shape a first trial can take — three people, one command and an observer, in a room that
+works on a phone:
 
 1. Someone types the pre-registration: `/observer start <label> predict: …`
 2. Everyone answers the same question without seeing the others first.
 3. The room decides, the observer stops recording, the record is kept.
 
-That is it. No agents, no governance, no chain, no checkout — the room is a link. **One feature per
-trial, usually**, and often one the room already knows.
+**That is an example, not a procedure.** Your group may be two people or fifteen, in one room or
+across time zones, on a call or over a week, with an agent in the room or none but the observer. The
+steps, the questions, the timings and the commands on this page are all drawn from trials that worked
+— they are options to pick from, not gates to get through. If a group would rather run something the
+page never describes, that is the better trial, provided the record still shows what was expected
+before it happened.
 
-Two rules keep it that way, and they are commitments rather than aspirations:
+## User-driven: examples, not requirements
+
+**The group decides what to try, what to measure and when to stop.** We supply instruments and the
+discipline that makes a record worth reading; the group supplies the question, which is the part we
+cannot invent.
+
+What that means in practice:
+
+- **The steps are examples.** Every numbered list on this page is illustrative. Take a step, skip a
+  step, reorder them, or bring your own.
+- **A perceived group requirement is obeyed only where it is reasonable.** Three people, ninety
+  minutes, one question, a single session — those are figures from sittings that went well, not
+  conditions of entry. Two people is a group. An hour is enough. A group that meets for ten minutes a
+  week for a month is running a trial, not failing to run one. The one requirement that is genuinely
+  technical rather than procedural is the signaling server's peer limit (below); everything else
+  bends.
+- **Either/or is fine.** Same room or remote. Synchronous or not. One decision or a dozen. A group of
+  like-minded people or one that argues. A trial designed for "this" can be run as "that", if the
+  record says which it was.
+- **The catalog is a menu.** Nothing on this page has to be used. A group that uses one command and
+  ignores the other nine has run a complete trial.
+- **Early targets beat thorough ones.** Prefer the next real decision the group has to make, this
+  week, over a well-designed study of a decision it will face later. A trial that closes in the first
+  sitting — even on a small question — is worth more than an ambitious one that never finishes,
+  because it teaches the group the instrument while the question is still live.
+
+Two rules keep the scope honest, and they are commitments rather than aspirations:
 
 - **Not every trial has every feature.** A trial switches on the most promising features for its
   question and leaves the rest off. A room with everything enabled is uninterpretable — every feature
@@ -54,6 +85,15 @@ Two rules keep it that way, and they are commitments rather than aspirations:
   unaided, that is a finding about the tool, and it outranks whatever the trial was originally
   measuring. The rest of this page is the rigorous version; the short version is the one to read
   first.
+
+## Who this is for
+
+Groups that have to decide something and would like the decision to be better than the loudest person
+in the room. Concretely, that has looked like **a team picking its next step or its next hire, a
+household splitting real work, a co-op or board facing a contested call, a class or study group
+testing a claim, a committee with a deadline, an open-source project choosing a direction, and two
+people plus an agent trying to think something through.** Those are examples too. If your group
+resembles one of them — or is an and/or of two of them — the instruments below apply unchanged.
 
 ## The split: what is proved, and what is being tested
 
@@ -300,7 +340,9 @@ other.
 
 ## Use cases a trial can carry
 
-A use case is only worth a trial if it can produce a measurement. These can.
+A use case is only worth a trial if it can produce a measurement. These can — and they are a menu, not
+a curriculum. A group's own question is usually better than any row here; pick the row that resembles
+it only to borrow the measurement.
 
 | Use case | What the room does | What a trial can show | What it cannot show |
 |---|---|---|---|
@@ -337,27 +379,36 @@ table with a preregistered question and an observer record, and not before.
 ## How one trial runs
 
 Borrowed from the [pilot kit](../scripts/rhogov-pilot-kit/README.md), which already encodes these as a
-measurement contract. The parts that matter generally:
+measurement contract. These are the parts that make a record mean something — the group still chooses
+the question, the size, the cadence and the window.
 
 1. **Pre-register before you look.** Freeze the question, the arms, the metric and the kill condition.
    In a room this is not a separate step: it is the text of `/observer start`, which the observer
-   records as the first signed event. Data read before preregistration is not a trial.
-2. **Fix the window in advance.** 14 days for a governance pilot; a single session for an ideation
-   comparison. Issue creation does not start the window — agreement does.
+   records as the first signed event. Data read before preregistration is not a trial. *This is the
+   one step that does not bend* — everything else on this list can be adapted to the group.
+2. **Set the window, early and small.** Prefer the group's next real decision this week over a study of
+   a decision it will face later, and a window the group will actually keep. 14 days for a governance
+   pilot and a single session for an ideation comparison are examples; what matters is that the window
+   is agreed before the first round and is short enough to finish. Issue creation does not start it —
+   agreement does.
 3. **Measure the first attempt.** Record retries, but a later success never replaces the first attempt.
    Assistance disqualifies a qualifying success.
 4. **Self-report is not verification.** Evidence has to be receipt-checked or observed by someone else.
    Unresolved is not failure.
-5. **Three distinct people on the same step is a design finding.** It triggers an advisory review; one
-   person's repeated attempts count once.
-6. **Count team hours**, including recruitment, preparation and review. Hitting the cap pauses the
-   pilot for a human decision rather than quietly extending it.
-7. **Amend by appending.** A change adds a linked version; the original targets stay fixed. A different
-   cohort or target is a different pilot.
+5. **Distinct people stuck on the same step is a design finding.** Three is the figure the pilot kit
+   uses; whatever the group's number, report it and review it — one person's repeated attempts count
+   once.
+6. **Count team hours**, including recruitment, preparation and review. If there is a cap, hitting it
+   pauses for a human decision rather than quietly extending the pilot.
+7. **Amend by appending.** A change adds a linked version; the original targets stay fixed for that
+   trial. A different cohort or target is a different trial.
 8. **Record how hard it was to start.** Time to first decision, the step people stalled on, and what
    had to be explained. This is the ease-of-use row in the table above, and it is collected every
    session whether or not the trial was about ease of use — it is the cheapest measurement we have and
    the one that decides whether any of the rest matters.
+
+If a group only keeps rule 1 and rule 8, it has run a usable trial. The other six improve the record;
+they are not the price of admission.
 
 ## Data, consent and privacy
 
@@ -386,15 +437,20 @@ people who will disagree competently.
 | **Reviewer** | score the record against the preregistration; accept *not testable* as an answer | an hour, later |
 | **Builder** | fix what the trial exposes | open-ended |
 
-**What to bring:** a question with a checkable answer, or a real decision you actually have to make;
-two other people (three humans plus an observer is the practical room on the free server); about 90
-minutes; and a willingness to be recorded under a pseudonym.
+**Roles are optional too.** One person can be participant, facilitator and observer's typist; five
+people can share three of these. Pick the ones that keep the record honest and skip the rest.
 
-**What you do not need to bring:** any feature beyond the one the trial turns on. If you are asked to
-learn four commands to take part, the trial is badly designed and you should say so in the room — that
-is the ease-of-use signal we want most, and it costs us nothing to hear it.
+**What a group might bring**, if it helps: a question with a checkable answer, or a real decision it
+actually has to make; whoever is around, from one other person upward (three humans plus an observer is
+what fits the free server, not what a trial requires); as long as it takes, from ten minutes to a
+fortnight; and a willingness to be recorded under a pseudonym.
 
-**First session, concretely:**
+**What you do not need to bring:** any feature beyond the one the trial turns on, any particular
+number of people, or a schedule that matches this page. If you are asked to learn four commands to take
+part, the trial is badly designed and you should say so in the room — that is the ease-of-use signal we
+want most, and it costs us nothing to hear it.
+
+**A first session, as one example among many:**
 
 1. Start the observer: `node agent.mjs --role observer` beside the peers, or `/agent add` with the
    `observer` role in the browser.
@@ -409,9 +465,14 @@ is the ease-of-use signal we want most, and it costs us nothing to hear it.
    reading.
 7. Keep the record, and file what happened.
 
-Note that this session turns on three things — an observer, sealed ideation, and the ordinary decision
-commands. Consent windows, governance, agents and the chain are all off. That is what a trial looks
-like: one question, the features it needs, nothing else running.
+A group that runs steps 1–3 and 6–7, then decides the old way, has still run a trial — a *rehearsal of
+the instrument*, which is what most groups should do first. Note that this example turns on three
+things (an observer, sealed ideation, the ordinary decision commands); consent windows, governance,
+agents and the chain are all off, and a group that wants none of the three can substitute its own.
+
+**Early targets.** Whatever the shape, aim the first trial at something small and near: this week's
+decision, one contested item, one claim worth checking. The instrument is the thing being learned, and
+the question only has to be real enough that people mean their answers.
 
 **Report it** as an issue with: the question, the arm, the metric as frozen, the observer record, what
 surprised you, and what the summary says against the prediction. A trial that kills its own hypothesis
@@ -425,6 +486,10 @@ exactly that request.
 ## What this page will not do
 
 - It will not claim results. There are none yet.
+- It will not prescribe a procedure. Every sequence, count and duration here comes from a sitting that
+  worked; none of them is a condition of entry, and a group that improvises its own shape has not
+  failed to follow the plan. The only thing this page insists on is that the expectation is recorded
+  before the data.
 - It will not turn a norm into a theorem. Exit, forking, censure and no-compelled-labor are
   **commitments** of the charter and product decisions, not consequences of ZFA.
 - It will not claim we can beat a bully who holds the platform. These tools give a group a record and a
