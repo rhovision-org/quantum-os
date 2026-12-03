@@ -843,3 +843,122 @@ Rust source: [`crates/zfa-core/src/capability.rs`](../crates/zfa-core/src/capabi
 Sends a literal message that starts with `/` (escapes the command prefix).
 
 ---
+
+
+### `/fs` — capability-rooted filesystem (#280)
+
+Start a process with `/qos start workspace`, then `/fs init workspace`.
+Use the returned namespace handle on subsequent commands (paths are rooted
+inside that namespace, not host paths):
+
+| Command (after `/fs`) | Meaning |
+| --- | --- |
+| `ls <process> <handle> /` | List a directory and child content IDs |
+| `stat <process> <handle> /path` | Inspect metadata, including root and version |
+| `mkdir <process> <handle> /dir` | Create a directory |
+| `put <process> <handle> /dir/file \| text` | Write immutable UTF-8 file bytes to local cache |
+| `put-durable <process> <handle> /dir/file \| text` | Explicitly publish bytes to configured Rholo, verify pinned readback, then commit namespace |
+| `cat <process> <handle> /dir/file` | Open a READ-only file handle, verify bytes, close handle |
+| `rm <process> <handle> /path` | Unlink a file or empty directory |
+| `rename <process> <handle> /old /new` | Copy-on-write rename |
+| `mount <process> <handle> /mount <source-handle>` | Attach read-only snapshot of a READ+GRANT source |
+| `unmount <process> <handle> /mount` | Detach snapshot |
+| `grant <process> <handle> <recipient-pid> <rights-mask>` | Attenuated namespace grant (READ=1, WRITE=2, GRANT=16, REVOKE=32) |
+
+Writes require a live WRITE namespace handle and an observed root hash/version.
+File bytes are not journal payloads; the versioned, immutable directory
+manifest hashes are computed from sorted child names, kinds and content IDs.
+A conflicting speculative receipt is explicitly rejected by canonical replay.
+A mount is an explicit read-only snapshot copy, not a live/distributed mount.
+Unmount or close references before local collection. Browser checkpoints
+persist admission evidence in origin-local storage, scoped by room and identity;
+OPFS stores verified bytes, with volatile fallback where unavailable.
+Persistence failures are surfaced, not represented as successful durable saves.
+The current text command grammar uses whitespace-separated paths; generic binary
+I/O and live mounts are not asserted. No automatic Rholo writes.
+
+### `/sh` — bounded deterministic shell (#281)
+
+Create an owned QOS process and namespace using `/qos start workspace` and
+`/fs init workspace`, then select the namespace via
+`/sh use workspace <namespace-handle>`. The selection is local UI state; cwd,
+environment, child processes, stage receipts, and exit status are replayed
+from the single canonical journal. After reload re-select the shell.
+
+- `/sh set NAME=value; cd /docs; echo "$NAME" | upper > result.txt`
+- `/sh cat < result.txt | lower`; `/sh echo next >> result.txt`
+- Builtins: echo, cat (stdin), upper, lower, wc (UTF-8 bytes), pwd, env,
+  true, false. Standalone cd, set/export, unset, exit configure the shell.
+- `/spawn <pipeline>` queues a child and returns its explicit job capability.
+  `/bg <job-handle>` marks it runnable; `/exec <job-handle>` advances one
+  cooperative stage or finishes it. `/fg <job-handle>` runs remaining stages.
+  `/jobs` lists owned handles, `/wait <job-handle>` reaps an exited child,
+  `/kill <job-handle>` sends SIGTERM through the job SIGNAL capability.
+  The pre-existing /kill process-name lifecycle alias remains distinct.
+
+Single/double quotes, escapes, variable expansion, pipe, semicolon, and
+input/output/append redirection are supported. No globbing, substitution,
+dynamic evaluation, host execution, implicit Rholang, binary data, or
+arbitrary executables. All pipeline stages execute in source order; the first
+non-zero status wins (pipefail). Configuration commands cannot be piped.
+Background jobs are cooperatively stepped, not autonomous threads.
+Parent exit terminates its active children. Children have only a restricted
+EXEC image root, while their parent retains explicitly attenuated control.
+
+Input is read using a live file capability and verified against its content
+hash; the bytes (bounded UTF-8 text) become journal observations.
+Output redirection is an atomic COW namespace update against the root/version
+captured at spawn, with verified local-cache metadata, never an ambient host
+path. Append verifies the original bytes. If the root changes, the job exits
+non-zero without replacing the new root. Redirection is local-cache only;
+durable publication remains an explicit /fs put-durable operation.
+
+Limits: 4 KiB source/expanded pipeline/input/output, eight pipeline stages
+and eight semicolon segments, sixteen environment variables of at most
+256 UTF-8 bytes, 128 historical jobs per parent. **Shell source, environment,
+input observations and stage outputs are visible in room journal data.
+Do not put secrets or private file contents through this shell.**
+
+### QOS identity and capability control (#282 — individual/proxy slice)
+
+- `/whoami` reports the current dyncap anchor as UID. `/qos id <process>`
+  returns its canonical identity and trust ceiling. There is no superuser.
+- `/qos cap <process>` lists its handles. `/chmod <process> <handle> <mask>`
+  requires REVOKE and can only decrease rights, including all descendants.
+  `/chown <process> <handle> <recipient-pid>` moves a grantable non-root
+  filesystem or memory handle, not the object or the recipient's identity.
+  Existing descendants retain their own grants and ancestry.
+- `/qos proxy create <process> <handle> <holder-uid> <mask>` returns a stable
+  proxy token bound to the named UID. The holder gains no raw target handle.
+- `/qos proxy set <process> <token> <handle> <mask> on|off` changes the target,
+  narrows rights or disables the token. Off ignores the handle argument;
+  only the original caretaker process may change the table.
+- `/qos proxy use <process> <token> stat|ls|read|mkdir|unlink <path>`,
+  `... put <path> <own-memory-handle>`, or `... signal <signal>` checks
+  the currently observed proxy, caretaker, target handle and namespace/process
+  versions at the resource boundary. Read verifies bytes and rechecks after
+  asynchronous I/O. SIGKILL is never forwarded.
+
+Rights: READ=1, WRITE=2, EXEC=4, SIGNAL=8, GRANT=16, REVOKE=32. ADMIN is
+not an alternative to REVOKE. Raw kernel revocation invalidates handle
+descendants; proxy disable stops future mediated use of the unchanged token.
+Neither can retrieve bytes already delivered. Tokens and metadata appear in
+the room journal, not as confidential bearer secrets. Authorization is under
+the existing hash-only dyncap TOFU model, not asymmetric authentication.
+The proxy is enforced by clients that replay the current journal; an offline
+or noncompliant peer can have an obsolete view. This is not a global
+revocation proof or public Rholo access-control enforcement.
+
+Group ownership and group-controlled proxy transfer remain blocked on #103:
+`/qos groups <process>` returns only verified groups (none until the contract
+exists); group operations are explicitly ENOTSUP. A local roster, role,
+or a self-declared threshold is not group authority. #107's library/inbox/
+sync-consent and group-owner integration is outside this mediated OS slice.
+
+
+Permission commands preserve the causal receipts observed by the issuing
+client, including accepted tips on other process/source chains. Commands
+with an observed frontier depend on those exact receipt hashes in canonical
+order. Missing receipts fail closed. Older raw requests remain supported
+with their operation-specific version constraints; concurrent histories
+can still conflict. This is causal replay, not wall-clock finality.

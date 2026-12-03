@@ -14,6 +14,17 @@ import { canonicalJson, canonicalEventOrder, eventDependencies, type QosDependen
 
 import { QosScheduler, SCHEDULER_OPS, MAX_SCHEDULER_FRONTIER, type SchedulerOp, type ScheduleView } from "./qos-scheduler.js";
 
+import { QosMemoryGraph, MEMORY_OPS, MAX_MEMORY_FRONTIER, parseDescriptor, type MemoryOp, type MemoryObject, type ObjectDescriptor } from "./qos-memory.js";
+
+import {QosVfs,VFS_OPS,type VfsOp} from "./qos-vfs.js";
+import {isObjectId} from "./qos-memory.js";
+
+import {sha256} from "@noble/hashes/sha2.js";
+import {SHELL_OPS,SHELL_MAX_JOBS,CONFIG_COMMANDS,boundedText,newShellContext,parsePipeline,stageResult,shellVariable,shellPath,type ShellOp,type ShellContext,type ShellJob} from "./qos-shell.js";
+const shellHash=(text:string)=>Array.from(sha256(new TextEncoder().encode(text)),b=>b.toString(16).padStart(2,"0")).join("");
+
+import {IDENTITY_OPS,PROXY_ACTIONS,MAX_PROXIES,isUid,isProxyToken,type IdentityOp,type AuthorityProxy} from "./qos-identity.js";
+
 export const QOS_ABI_VERSION = 0;
 
 export const QOS_RIGHTS = {
@@ -33,7 +44,7 @@ export const QOS_ALL_RIGHTS =
 
 export const QOS_SYSCALLS = [
   "getpid", "getppid", "spawn", "exit", "wait", "signal",
-  "cap_derive", "cap_revoke", "cap_close", "signal_grant", "open",
+  "cap_derive", "cap_revoke", "cap_close", "signal_grant", "open", ...MEMORY_OPS, ...VFS_OPS, ...SHELL_OPS, ...IDENTITY_OPS,
   "read", "write", "stat", "mkdir", "unlink", "rename", "mount", "unmount",
   "send", "recv", "listen", "connect", "accept",
   "svc_register", "svc_lookup", "yield", "sleep", "sched_step", "sched_priority", "sched_wake", "log",
@@ -112,6 +123,456 @@ function signalExitCode(sig: QosSignal): number {
 export class QosKernel {
   private readonly processes = new Map<string, QosProcess>();
   private scheduler = new QosScheduler();
+  private memory = new QosMemoryGraph();
+  private vfs = new QosVfs();
+  private proxies=new Map<string,AuthorityProxy>();
+  private proxyUses=new Map<string,Set<string>>();
+  proxyObservedUses(token:string){return [...(this.proxyUses.get(token)??[])].sort();}
+  proxyUseKnown(token:string,hash:string){return this.proxyUses.get(token)?.has(hash)??false;}
+  handleFrontier(pid:string,root?:string){
+    const p=this.processes.get(pid);
+    if(!p)return [];
+    const affected=new Set(root?[root]:[...p.handles.keys()]);
+    if(root){
+      let changed=true;while(changed){changed=false;for(const [id,parent] of this.lineage)if(parent&&affected.has(parent)&&!affected.has(id)){affected.add(id);changed=true;}}
+    }
+    return [...new Set([...affected].flatMap(id=>{const v=this.versions.get(id);return v?[v.hash]:[];}))].sort();
+  }
+  proxyVersion(token:string){return this.proxies.get(token)?.version;}
+  proxyState(){return [...this.proxies.values()].sort((a,b)=>a.token<b.token?-1:a.token>b.token?1:0).map(p=>({...p}));}
+  private proxyTarget(pid:string,handle:string,rights:number):QosResult<QosHandle>{
+    const p=this.processes.get(pid);
+    if(!p||p.state!=="running")return err("ENOENT","resource caretaker unavailable");
+    const h=this.handle(p,handle);if(!h.ok)return h;
+    const object=h.value.object;
+    const ownSignalRevoker=object==="proc:"+pid&&rights===QOS_RIGHTS.SIGNAL&&
+      (h.value.rights&(QOS_RIGHTS.SIGNAL|QOS_RIGHTS.REVOKE))===(QOS_RIGHTS.SIGNAL|QOS_RIGHTS.REVOKE);
+    if((!(h.value.rights&QOS_RIGHTS.GRANT)&&!ownSignalRevoker)||(rights&~h.value.rights)!==0)return err("EACCES","target lacks grant or requested rights");
+    const allowed=h.value.object.startsWith("fs:")?QOS_RIGHTS.READ|QOS_RIGHTS.WRITE:
+      h.value.object.startsWith("mem:")?QOS_RIGHTS.READ:h.value.object.startsWith("proc:")?QOS_RIGHTS.SIGNAL:0;
+    if(!rights||(rights&~allowed)!==0)return err("EACCES","unsupported proxy target or rights");
+    return h;
+  }
+  proxyObservation(pid:string,token:string){
+    const p=this.processes.get(pid),proxy=this.proxies.get(token);
+    if(!p||!proxy||p.owner!==proxy.holder)return null;
+    const owner=this.processes.get(proxy.ownerPid),h=owner?.handles.get(proxy.targetHandle);
+    const n=h?.object.startsWith("fs:")?this.vfs.get(h.object.slice(3)):null;
+    const target=h?.object.startsWith("proc:")?h.object.slice(5):null;
+    return {proxyVersion:proxy.version,caretakerVersion:this.processVersion(proxy.ownerPid)??null,
+      resourceVersion:this.handleVersion(proxy.ownerPid,proxy.targetHandle)??null,
+      baseRoot:n?.root??null,rootVersion:n?.version??null,targetProcessVersion:target?this.processVersion(target)??null:null};
+  }
+  proxyReadDescriptor(pid:string,token:string,path:string,version:string):QosResult<MemoryObject>{
+    const p=this.processes.get(pid),proxy=this.proxies.get(token);
+    if(!p||p.state!=="running"||!proxy||proxy.holder!==p.owner||!proxy.enabled||proxy.version!==version||!(proxy.rights&QOS_RIGHTS.READ))
+      return err("EACCES","proxy read not authorized");
+    const target=this.proxyTarget(proxy.ownerPid,proxy.targetHandle,proxy.rights);if(!target.ok)return target;
+    if(target.value.object.startsWith("mem:"))return this.memoryStat(proxy.ownerPid,target.value.id);
+    if(!target.value.object.startsWith("fs:"))return err("EACCES","not a byte resource");
+    const file=this.vfs.file(target.value.object.slice(3),path);if(!file.ok)return file;
+    const meta=this.memory.stat(file.value);
+    return meta?ok(meta):err("ENOENT","file metadata absent");
+  }
+  recordIdentity(op:QosCanonicalSyscallRequest["op"],outcome:QosResult<unknown>,eventHash:string,args:Record<string,unknown>){
+    if(!outcome.ok)return;
+    if(op==="proxy_create"||op==="proxy_set"){
+      const p=this.proxies.get((outcome.value as {token:string}).token);if(p)p.version=eventHash;
+    }else if(op==="proxy_use"&&["mkdir","unlink","put","signal"].includes(args.action as string)){
+      const token=args.token as string;
+      const uses=this.proxyUses.get(token)??new Set<string>();uses.add(eventHash);this.proxyUses.set(token,uses);
+    }
+  }
+  executeIdentity(pid:string,op:IdentityOp,args:Record<string,unknown>,allocation?:string):QosResult<unknown>{
+    const p=this.processes.get(pid);
+    if(!p||p.state!=="running")return err("ENOENT","caller is not running");
+    if(op==="id_info")return ok({uid:p.owner,pid,trust:"dyncap-tofu-continuity",superuser:false});
+    if(op==="id_groups")return ok({verifiedGroups:[],status:"group quorum contract unavailable (#103)"});
+    if(op==="group_action")return err("ENOTSUP","group actions require verified #103 membership snapshot and quorum");
+    if(op==="id_cap")return ok([...p.handles.values()].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0).map(h=>this.handleInfo(h)));
+    if(op==="id_chmod"||op==="id_chown"){
+      const h=this.handle(p,args.handle as string);if(!h.ok)return h;
+      if(h.value.id===p.root||h.value.object==="room")return err("EACCES","process root is not transferable or chmod-able");
+      if(!(h.value.rights&QOS_RIGHTS.REVOKE))return err("EACCES","handle requires REVOKE");
+      if(op==="id_chmod"){
+        const rights=args.rights as number;
+        if(!validRights(rights)||(rights&~h.value.rights)!==0)return err("EACCES","cannot widen rights");
+        const affected=new Set([h.value.id]);
+        let changed=true;while(changed){changed=false;for(const [id,parent] of this.lineage)if(parent&&affected.has(parent)&&!affected.has(id)){affected.add(id);changed=true;}}
+        for(const proc of this.processes.values())for(const [id,child] of proc.handles)if(affected.has(id)){
+          const narrowed=child.rights&rights;
+          proc.handles.set(id,{...child,rights:narrowed,revoked:child.revoked||narrowed===0});
+        }
+        return ok(this.handleInfo(p.handles.get(h.value.id)!));
+      }
+      const target=this.processes.get(args.target as string);
+      if(!target||target.state!=="running")return err("ENOENT","recipient unavailable");
+      if(target.pid===pid||!(h.value.rights&QOS_RIGHTS.GRANT)||!["fs:","mem:"].some(prefix=>h.value.object.startsWith(prefix)))return err("EACCES","transfer requires a grantable non-root resource handle");
+      // Move exactly this handle (not object ownership or existing grants).
+      // The ancestry remains intact; the former holder loses the handle.
+      p.handles.delete(h.value.id);target.handles.set(h.value.id,h.value);
+      return ok({handle:this.handleInfo(h.value),uid:target.owner,pid:target.pid});
+    }
+    if(op==="proxy_create"){
+      if(!allocation||this.proxies.size>=MAX_PROXIES)return err("EINVAL","proxy quota or allocation");
+      const rights=args.rights as number,holder=args.holder;
+      if(!isUid(holder)||!validRights(rights))return err("EINVAL","invalid proxy holder or mask");
+      const target=this.proxyTarget(pid,args.handle as string,rights);if(!target.ok)return target;
+      const token="proxy:"+allocation;
+      if(this.proxies.has(token))return err("EINVAL","proxy already allocated");
+      this.proxies.set(token,{token,owner:p.owner,ownerPid:pid,targetHandle:target.value.id,holder,rights,ceiling:rights,enabled:true,version:""});
+      // The holder receives only this indirection, never a raw target handle.
+      return ok({token,holder,rights});
+    }
+    const token=args.token as string,proxy=this.proxies.get(token);
+    if(!proxy)return err("ENOENT","proxy gone");
+    if(proxy.version!==args.proxyVersion)return err("EAGAIN","proxy version changed");
+    if(op==="proxy_set"){
+      if(proxy.owner!==p.owner||proxy.ownerPid!==pid)return err("EACCES","only proxy caretaker can change proxy");
+      const rights=args.rights as number;
+      if(!validRights(rights)||(rights&~proxy.rights)!==0)return err("EACCES","proxy rights can only narrow");
+      if(args.enabled===true){
+        const target=this.proxyTarget(pid,args.handle as string,rights);if(!target.ok)return target;
+      }
+      if(args.enabled===true)proxy.targetHandle=args.handle as string;
+      proxy.rights=rights;proxy.enabled=args.enabled as boolean;
+      return ok({token,enabled:proxy.enabled,rights});
+    }
+    if(op!=="proxy_use")return err("EINVAL","unsupported identity operation");
+    if(p.owner!==proxy.holder)return err("EACCES","proxy holder UID mismatch");
+    if(!proxy.enabled)return err("EACCES","proxy revoked");
+    const observation=this.proxyObservation(pid,token);
+    if(!observation||Object.entries(observation).some(([key,value])=>args[key]!==value))return err("EAGAIN","resource observation changed");
+    const target=this.proxyTarget(proxy.ownerPid,proxy.targetHandle,proxy.rights);if(!target.ok)return target;
+    const action=args.action;
+    if(["mkdir","unlink","put","signal"].includes(action as string)&&(this.proxyUses.get(token)?.size??0)>=4096)return err("EINVAL","proxy mutation history limit");
+    if(action==="read")return this.proxyReadDescriptor(pid,token,args.path as string,proxy.version);
+    if(action==="signal"){
+      if(!(proxy.rights&QOS_RIGHTS.SIGNAL)||!target.value.object.startsWith("proc:"))return err("EACCES","proxy lacks SIGNAL");
+      // Resource-side forwarding, not a copied handle. Never delegate KILL.
+      if(args.signal==="SIGKILL")return err("EACCES","SIGKILL not forwarded by proxy");
+      return this.signal(proxy.ownerPid,target.value.object.slice(5),args.signal as QosSignal,target.value.id);
+    }
+    if(target.value.object.startsWith("mem:")){
+      if(action!=="stat"||!(proxy.rights&QOS_RIGHTS.READ))return err("EACCES","memory proxy supports metadata read only");
+      return this.memoryStat(proxy.ownerPid,target.value.id);
+    }
+    if(!target.value.object.startsWith("fs:")||!(proxy.rights&QOS_RIGHTS.READ))return err("EACCES","namespace READ required");
+    const namespace=target.value.object.slice(3),n=this.vfs.get(namespace);
+    if(!n)return err("ENOENT","namespace absent");
+    if(action==="stat"||action==="ls")return this.vfs.inspect(namespace,args.path as string,action==="ls");
+    if(!(proxy.rights&QOS_RIGHTS.WRITE))return err("EACCES","proxy lacks WRITE");
+    const vop=action==="mkdir"?"fs_mkdir":action==="unlink"?"fs_unlink":action==="put"?"fs_put":null;
+    if(!vop)return err("EINVAL","unsupported proxy action");
+    let id:string|undefined;
+    if(action==="put"){
+      const data=this.memoryStat(pid,args.dataHandle as string);
+      if(!data.ok)return data;id=data.value.id;
+    }
+    const changed=this.vfs.mutate(namespace,n.root,n.version,vop,args.path as string,id);
+    return changed.ok?ok({namespace,root:changed.value.root}):changed;
+  }
+  private shellContexts=new Map<string,ShellContext>();
+  private shellJobs=new Map<string,ShellJob>();
+  shellContext(pid:string):ShellContext {
+    const c=this.shellContexts.get(pid)??newShellContext(this.processVersion(pid)??"");
+    return {...c,env:{...c.env}};
+  }
+  shellJob(pid:string,handle:string):ShellJob|null{
+    const p=this.processes.get(pid);
+    if(!p)return null;
+    const h=this.handle(p,handle);
+    if(!h.ok||!(h.value.rights&QOS_RIGHTS.READ)||!h.value.object.startsWith("proc:"))return null;
+    const j=this.shellJobs.get(h.value.object.slice(5));
+    return j&&j.parent===pid?JSON.parse(JSON.stringify(j)) as ShellJob:null;
+  }
+  shellList(pid:string){
+    const p=this.processes.get(pid);if(!p)return [];
+    return [...p.handles.keys()].sort().flatMap(h=>{const j=this.shellJob(pid,h);return j&&j.handle===h?[{...j,state:this.getProcess(j.pid)?.state,exitCode:this.getProcess(j.pid)?.exitCode}]:[];});
+  }
+  private terminateShellChildren(pid:string){
+    for(const j of this.shellJobs.values())if(j.parent===pid){
+      const child=this.processes.get(j.pid);
+      if(child&&(child.state==="running"||child.state==="suspended")){
+        child.state="exited";child.exitCode=-15;child.handles.clear();
+      }
+    }
+  }
+  recordShell(pid:string,op:QosCanonicalSyscallRequest["op"],outcome:QosResult<unknown>,eventHash:string){
+    if(!outcome.ok||!SHELL_OPS.includes(op as ShellOp))return;
+    if(op==="sh_config"){
+      const ctx=this.shellContexts.get(pid);if(ctx)ctx.version=eventHash;
+    }else{
+      const value=outcome.value as {pid?:string};
+      const j=value.pid?this.shellJobs.get(value.pid):undefined;
+      if(j)j.version=eventHash;
+    }
+  }
+  executeShell(pid:string,op:ShellOp,args:Record<string,unknown>,allocation?:string):QosResult<unknown>{
+    const p=this.processes.get(pid);
+    if(!p||p.state!=="running")return err("ENOENT","shell parent is not running");
+    const handle=args.handle as string,h=this.handle(p,handle);
+    if(!h.ok)return h;
+    const ctx=this.shellContext(pid);
+    if(op==="sh_config"||op==="sh_spawn"){
+      if(p.root!==handle)return err("EACCES","shell process root required");
+      const needed=QOS_RIGHTS.READ|QOS_RIGHTS.EXEC|QOS_RIGHTS.GRANT|QOS_RIGHTS.SIGNAL|QOS_RIGHTS.REVOKE;
+      if((h.value.rights&needed)!==needed)return err("EACCES","shell root lacks authority");
+      if(ctx.version!==args.shellVersion)return err("EAGAIN","shell context changed");
+      const namespaceHandle=args.namespaceHandle as string;
+      const ns=this.fsHandle(pid,namespaceHandle,QOS_RIGHTS.READ);if(!ns.ok)return ns;
+      const namespace=ns.value.object.slice(3),n=this.vfs.get(namespace);
+      if(!n||n.root!==args.baseRoot||n.version!==args.rootVersion)return err("EAGAIN","namespace changed");
+      let plan;try{plan=parsePipeline(args.source as string,ctx);}catch(e){return err("EINVAL",(e as Error).message);}
+      const [command,...argv]=plan.stages[0];
+      if(op==="sh_config"){
+        if(plan.stages.length!==1||plan.input||plan.output||!CONFIG_COMMANDS.includes(command as typeof CONFIG_COMMANDS[number]))return err("EINVAL","standalone configuration command required");
+        switch(command){
+          case "cd":{
+            if(argv.length!==1)return err("EINVAL","cd needs one path");
+            let path:string;try{path=shellPath(ctx.cwd,argv[0]);}catch{return err("EACCES","path escapes shell root");}
+            const info=this.vfs.inspect(namespace,path);
+            if(!info.ok)return info;
+            if((info.value as {kind:string}).kind==="file")return err("EINVAL","not a directory");
+            ctx.cwd=path;break;
+          }
+          case "set":case "export":{
+            if(argv.length!==1)return err("EINVAL","set NAME=value");
+            const at=argv[0].indexOf("="),key=argv[0].slice(0,at),value=argv[0].slice(at+1);
+            if(at<1||!shellVariable(key)||!boundedText(value)||new TextEncoder().encode(value).length>256)return err("EINVAL","invalid environment assignment");
+            if(!Object.hasOwn(ctx.env,key)&&Object.keys(ctx.env).length>=16)return err("EINVAL","environment limit");
+            ctx.env[key]=value;break;
+          }
+          case "unset":
+            if(argv.length!==1||!shellVariable(argv[0]))return err("EINVAL","unset needs one variable");
+            delete ctx.env[argv[0]];break;
+          case "exit":{
+            const code=argv.length===0?0:Number(argv[0]);
+            if(argv.length>1||!Number.isInteger(code)||code<0||code>255)return err("EINVAL","exit code must be 0..255");
+            const done=this.exit(pid,code);if(!done.ok)return done;break;
+          }
+        }
+        this.shellContexts.set(pid,ctx);return ok({cwd:ctx.cwd,env:{...ctx.env}});
+      }
+      if(!allocation||[...this.shellJobs.values()].filter(j=>j.parent===pid).length>=SHELL_MAX_JOBS)return err("EINVAL","job allocation or quota");
+      if(plan.stages.some(s=>CONFIG_COMMANDS.includes(s[0] as typeof CONFIG_COMMANDS[number])))return err("EINVAL","configuration commands cannot be piped or spawned");
+      if(plan.output&&!this.fsCanPut(pid,namespaceHandle,plan.output.path))return err("EACCES","redirection destination is not writable");
+      const checkInput=(path:string|null,text:unknown,readHandle:unknown,optional:boolean):QosResult<true>=>{
+        if(!boundedText(text))return err("EINVAL","input exceeds text bound");
+        if(path===null)return text===""&&readHandle===null?ok(true):err("EINVAL","unexpected input observation");
+        const file=this.vfs.file(namespace,path);
+        if(!file.ok)return optional&&file.errno==="ENOENT"&&text===""&&readHandle===null?ok(true):file;
+        if(typeof readHandle!=="string")return err("EACCES","verified file handle required");
+        const meta=this.memoryStat(pid,readHandle);
+        return meta.ok&&meta.value.id===file.value&&meta.value.id===shellHash(text)&&meta.value.size===new TextEncoder().encode(text).length
+          ?ok(true):err("EACCES","input content does not match authorized file object");
+      };
+      const input=checkInput(plan.input,args.input,args.inputHandle,false);if(!input.ok)return input;
+      const append=checkInput(plan.output?.append?plan.output.path:null,args.append,args.appendHandle,true);if(!append.ok)return append;
+      const childPid="job:"+allocation,jobHandle="h:job:"+allocation,childRoot="h:job-root:"+allocation;
+      if(this.processes.has(childPid)||this.lineage.has(jobHandle)||this.lineage.has(childRoot))return err("EINVAL","job already allocated");
+      const root=this.makeHandle("shell:image",QOS_RIGHTS.EXEC,handle,childRoot);
+      const control=this.makeHandle("proc:"+childPid,QOS_RIGHTS.READ|QOS_RIGHTS.EXEC|QOS_RIGHTS.SIGNAL|QOS_RIGHTS.REVOKE,handle,jobHandle);
+      const child:QosProcess={pid:childPid,name:command,owner:p.owner,parent:pid,state:"suspended",exitCode:null,root:root.id,handles:new Map([[root.id,root]]),pending:[]};
+      p.handles.set(control.id,control);this.processes.set(childPid,child);
+      const job:ShellJob={id:allocation,parent:pid,pid:childPid,handle:control.id,namespace,namespaceHandle,baseRoot:n.root,rootVersion:n.version,
+        plan,context:ctx,mode:"queued",stage:0,statuses:[],output:args.input as string,append:args.append as string,version:""};
+      this.shellJobs.set(childPid,job);return ok({pid:childPid,handle:this.handleInfo(control),stages:plan.stages.length});
+    }
+    const j=h.value.object.startsWith("proc:")?this.shellJobs.get(h.value.object.slice(5)):undefined;
+    if(!j||j.parent!==pid||j.version!==args.jobVersion)return err("EACCES","job capability or version missing");
+    const child=this.processes.get(j.pid);
+    if(!child)return err("ENOENT","job process absent");
+    if(op==="sh_wait"){
+      if(!(h.value.rights&QOS_RIGHTS.READ))return err("EACCES","job handle lacks READ");
+      const result=this.wait(pid,j.pid);return result.ok?ok({pid:j.pid,exitCode:result.value}):result;
+    }
+    if((h.value.rights&QOS_RIGHTS.EXEC)===0)return err("EACCES","job handle lacks EXEC");
+    if(op==="sh_control"){
+      if(!(h.value.rights&QOS_RIGHTS.SIGNAL))return err("EACCES","job handle lacks SIGNAL");
+      if(child.state!=="running"&&child.state!=="suspended")return err("EINVAL","job already complete");
+      const mode=args.mode as ShellJob["mode"];j.mode=mode;
+      child.state=mode==="queued"?"suspended":"running";
+      return ok({pid:j.pid,mode});
+    }
+    if(child.state!=="running")return err("EAGAIN","job is not running");
+    if(op==="sh_step"){
+      if(j.stage>=j.plan.stages.length)return err("EINVAL","all stages complete; finish required");
+      const result=stageResult(j.plan.stages[j.stage],j.output,j.context);
+      j.stage++;j.statuses.push(result.code);j.output=result.output;
+      return ok({pid:j.pid,stage:j.stage,code:result.code,output:result.output});
+    }
+    if(op!=="sh_finish"||j.stage!==j.plan.stages.length)return err("EAGAIN","pipeline not complete");
+    let code=j.statuses.find(c=>c!==0)??0,detail="completed";
+    const output=j.append+j.output;
+    if(j.plan.output){
+      const d=parseDescriptor(args.descriptor);
+      const authority=this.fsHandle(pid,j.namespaceHandle,QOS_RIGHTS.READ|QOS_RIGHTS.WRITE);
+      const n=this.vfs.get(j.namespace);
+      if(!boundedText(output)||!d||d.locator!==null||d.id!==shellHash(output)||d.size!==new TextEncoder().encode(output).length){code=74;detail="redirection output unavailable or invalid";}
+      else if(!authority.ok||authority.value.object!=="fs:"+j.namespace){code=13;detail="namespace right lost";}
+      else if(!n||n.root!==j.baseRoot||n.version!==j.rootVersion){code=11;detail="redirection root conflict";}
+      else if(this.memory.stat(d.id)&&this.memory.stat(d.id)!.size!==d.size){code=74;detail="content metadata conflict";}
+      else{
+        const changed=this.vfs.mutate(j.namespace,j.baseRoot,j.rootVersion,"fs_put",j.plan.output.path,d.id);
+        if(!changed.ok){code=13;detail=changed.detail;}
+        else{
+          this.memory.put(d);
+          // Root stamp is applied after the verified result, not supplied by caller.
+          detail="redirected";
+        }
+      }
+    }else if(args.descriptor!==null)return err("EINVAL","unexpected redirection descriptor");
+    const done=this.exit(j.pid,code);if(!done.ok)return done;
+    return ok({pid:j.pid,exitCode:code,detail,namespace:detail==="redirected"?j.namespace:null,output:j.plan.output?null:j.output,statuses:[...j.statuses]});
+  }
+
+
+  private fsHandle(pid:string,id:string,right:number):QosResult<QosHandle>{
+    const p=this.processes.get(pid);
+    if(!p||p.state!=="running")return err("ENOENT","caller is not running");
+    const h=this.handle(p,id);if(!h.ok)return h;
+    if(!h.value.object.startsWith("fs:")||(h.value.rights&right)!==right)return err("EACCES","namespace capability or right missing");
+    return h;
+  }
+  fsVersion(pid:string,handle:string){
+    const h=this.fsHandle(pid,handle,QOS_RIGHTS.READ);
+    if(!h.ok)return null;
+    const n=this.vfs.get(h.value.object.slice(3));
+    return n?{root:n.root,version:n.version}:null;
+  }
+  fsState(){return this.vfs.state();}
+  fsCanPut(pid:string,handle:string,path:string){
+    const h=this.fsHandle(pid,handle,QOS_RIGHTS.READ|QOS_RIGHTS.WRITE);
+    if(!h.ok)return false;
+    const id=h.value.object.slice(3),n=this.vfs.get(id);
+    return !!n&&this.vfs.clone().mutate(id,n.root,n.version,"fs_put",path,"0".repeat(64)).ok;
+  }
+  recordVfs(op:QosCanonicalSyscallRequest["op"],outcome:QosResult<unknown>,eventHash:string){
+    if(!outcome.ok)return;
+    if(op==="sh_finish"||op==="proxy_use"){
+      const namespace=(outcome.value as {namespace?:string|null})?.namespace;
+      if(namespace)this.vfs.stamp(namespace,eventHash);
+      return;
+    }
+    if(!["fs_init","fs_put","fs_mkdir","fs_unlink","fs_rename","fs_mount","fs_unmount"].includes(op))return;
+    const v=outcome.value as {namespace:string};
+    this.vfs.stamp(v.namespace,eventHash);
+  }
+  executeVfs(pid:string,op:VfsOp,args:Record<string,unknown>,allocation?:string):QosResult<unknown>{
+    const p=this.processes.get(pid);
+    if(!p||p.state!=="running")return err("ENOENT","caller is not running");
+    const handle=args.handle as string, allocated=`h:vfs:${allocation}`;
+    const all=QOS_RIGHTS.READ|QOS_RIGHTS.WRITE|QOS_RIGHTS.GRANT|QOS_RIGHTS.REVOKE;
+    if(op==="fs_init"){
+      if(!allocation||p.root!==handle)return err("EACCES","process root required");
+      const h=this.handle(p,handle);if(!h.ok)return h;
+      if((h.value.rights&all)!==all||this.lineage.has(allocated))return err("EACCES","namespace creation denied");
+      const n=this.vfs.create(allocation);if(!n.ok)return n;
+      const opened=this.makeHandle("fs:"+allocation,all,handle,allocated);p.handles.set(opened.id,opened);
+      return ok({namespace:allocation,root:n.value.root,handle:this.handleInfo(opened)});
+    }
+    const mutation=["fs_put","fs_mkdir","fs_unlink","fs_rename","fs_mount","fs_unmount"].includes(op);
+    const h=this.fsHandle(pid,handle,QOS_RIGHTS.READ|(mutation?QOS_RIGHTS.WRITE:0));
+    if(!h.ok)return h;
+    const namespace=h.value.object.slice(3),n=this.vfs.get(namespace);
+    if(!n)return err("ENOENT","namespace absent");
+    if(n.root!==args.baseRoot||n.version!==args.rootVersion)return err("EAGAIN","namespace base root/version conflict");
+    const path=args.path as string;
+    if(op==="fs_stat"||op==="fs_ls")return this.vfs.inspect(namespace,path,op==="fs_ls");
+    if(op==="fs_open"){
+      const file=this.vfs.file(namespace,path);if(!file.ok)return file;
+      if(!allocation||this.lineage.has(allocated)||!this.memory.stat(file.value))return err("EINVAL","file object or allocation invalid");
+      // Open returns a read-only immutable byte handle; writing is a COW namespace mutation.
+      const opened=this.makeHandle("mem:"+file.value,QOS_RIGHTS.READ,handle,allocated);p.handles.set(opened.id,opened);
+      return ok(this.handleInfo(opened));
+    }
+    if(op==="fs_grant"){
+      const rights=args.rights as number,recipient=this.processes.get(args.target as string);
+      if(!recipient||recipient.state!=="running")return err("ENOENT","recipient not running");
+      if(!allocation||this.lineage.has(allocated)||!validRights(rights)||!(rights&QOS_RIGHTS.READ)||
+        (rights&~all)!==0||!(h.value.rights&QOS_RIGHTS.GRANT)||(rights&~h.value.rights)!==0)return err("EACCES","cannot grant requested namespace rights");
+      const opened=this.makeHandle(h.value.object,rights,handle,allocated);recipient.handles.set(opened.id,opened);
+      return ok(this.handleInfo(opened));
+    }
+    let extra=args.destination as string|undefined,source:string|undefined;
+    if(op==="fs_put"){
+      const file=this.memoryHandle(pid,args.targetHandle as string,QOS_RIGHTS.READ);
+      if(!file.ok)return file;
+      extra=file.value.object.slice(4);
+      if(!this.memory.stat(extra))return err("ENOENT","file object absent");
+    }
+    if(op==="fs_mount"){
+      const mount=this.fsHandle(pid,args.targetHandle as string,QOS_RIGHTS.READ|QOS_RIGHTS.GRANT);
+      if(!mount.ok)return mount;
+      source=mount.value.object.slice(3);
+      const src=this.vfs.get(source);
+      if(!src||src.root!==args.sourceRoot||src.version!==args.sourceVersion)return err("EAGAIN","mount source version conflict");
+    }
+    const changed=this.vfs.mutate(namespace,n.root,n.version,op,path,extra,source);
+    return changed.ok?ok({namespace,root:changed.value.root}):changed;
+  }
+
+  private memoryRoots(): string[] {
+    const roots = new Set<string>();
+    for (const p of this.processes.values()) for (const h of p.handles.values())
+      if (!h.revoked && h.object.startsWith("mem:")) roots.add(h.object.slice(4));
+      else if(!h.revoked&&h.object.startsWith("fs:"))for(const id of this.vfs.fileIds(h.object.slice(3)))roots.add(id);
+    return [...roots].sort();
+  }
+  memoryView() { return this.memory.state(this.memoryRoots()); }
+  memoryFrontier(): string[] { return this.memory.frontier(); }
+  recordMemory(before: string, eventHash:string, operation?: MemoryOp):void {
+    if (operation && operation !== "mem_get" && operation !== "mem_stat") this.memory.commit(eventHash);
+    else if (before !== canonicalJson(this.memoryRoots())) this.memory.observe(eventHash);
+  }
+  memoryRootSnapshot():string { return canonicalJson(this.memoryRoots()); }
+
+  /** A put declares immutable content metadata; it does not certify byte availability. */
+  memoryPut(pid:string, rootId:string, descriptor:ObjectDescriptor, allocation:string):QosResult<QosHandleInfo> {
+    const caller=this.processes.get(pid);
+    if (!caller || caller.state!=="running") return err("ENOENT","caller is not running");
+    if (caller.root!==rootId) return err("EACCES","namespace root required");
+    const root=this.handle(caller,rootId);
+    if (!root.ok) return root;
+    const rights=QOS_RIGHTS.READ|QOS_RIGHTS.WRITE|QOS_RIGHTS.GRANT|QOS_RIGHTS.REVOKE;
+    if ((root.value.rights & rights)!==rights) return err("EACCES","root lacks memory rights");
+    const id=`h:memory:${allocation}`;
+    if (this.lineage.has(id)) return err("EINVAL","handle already allocated");
+    const validated=parseDescriptor(descriptor);
+    if (!validated || !this.memory.put(validated)) return err("EINVAL","invalid or conflicting content descriptor");
+    const h=this.makeHandle("mem:"+descriptor.id,rights,rootId,id);
+    caller.handles.set(h.id,h);
+    return ok(this.handleInfo(h));
+  }
+
+  private memoryHandle(pid:string,id:string,right:number):QosResult<QosHandle> {
+    const caller=this.processes.get(pid);
+    if (!caller || caller.state!=="running") return err("ENOENT","caller is not running");
+    const h=this.handle(caller,id);
+    if(!h.ok)return h;
+    if(!h.value.object.startsWith("mem:") || (h.value.rights & right)!==right) return err("EACCES","memory handle or right missing");
+    return h;
+  }
+  memoryStat(pid:string,id:string):QosResult<MemoryObject> {
+    const h=this.memoryHandle(pid,id,QOS_RIGHTS.READ);
+    if(!h.ok)return h;
+    const d=this.memory.stat(h.value.object.slice(4));
+    return d?ok(d):err("ENOENT","object metadata absent");
+  }
+  memoryRef(pid:string,id:string,rights:number,allocation:string):QosResult<QosHandleInfo> {
+    const h=this.memoryHandle(pid,id,QOS_RIGHTS.GRANT);
+    return h.ok?this.capDerive(pid,id,rights,`h:memory:${allocation}`):h;
+  }
+  memoryDrop(pid:string,id:string):QosResult<true> {
+    const h=this.memoryHandle(pid,id,0);
+    return h.ok?this.capClose(pid,id):h;
+  }
+  memoryLink(pid:string,from:string,to:string,remove:boolean):QosResult<true> {
+    const a=this.memoryHandle(pid,from,QOS_RIGHTS.WRITE),b=this.memoryHandle(pid,to,QOS_RIGHTS.READ);
+    if(!a.ok)return a;if(!b.ok)return b;
+    return this.memory.link(pid,a.value.object.slice(4),b.value.object.slice(4),remove)?ok(true):err("ENOENT","object metadata absent");
+  }
 
   scheduleView(): ScheduleView { return this.scheduler.view(); }
   schedulerFrontier(): string[] { return this.scheduler.frontier(); }
@@ -151,19 +612,19 @@ export class QosKernel {
     return version?.pid === pid ? version.hash : undefined;
   }
 
-  snapshotLiveHandles(): Map<string, { pid: string; revoked: boolean }> {
-    const out = new Map<string, { pid: string; revoked: boolean }>();
+  snapshotLiveHandles(): Map<string, { pid: string; revoked: boolean; rights:number }> {
+    const out = new Map<string, { pid: string; revoked: boolean; rights:number }>();
     for (const p of this.processes.values()) for (const h of p.handles.values())
-      out.set(h.id, { pid: p.pid, revoked: h.revoked });
+      out.set(h.id, { pid: p.pid, revoked: h.revoked, rights:h.rights });
     return out;
   }
 
   /** Stamp creations, closures and revocations only after verified replay. */
-  recordHandleVersions(before: Map<string, { pid: string; revoked: boolean }>, eventHash: string): void {
+  recordHandleVersions(before: Map<string, { pid: string; revoked: boolean; rights:number }>, eventHash: string): void {
     const after = this.snapshotLiveHandles();
     for (const [id, current] of after) {
       const prior = before.get(id);
-      if (!prior || prior.pid !== current.pid || prior.revoked !== current.revoked)
+      if (!prior || prior.pid !== current.pid || prior.revoked !== current.revoked || prior.rights!==current.rights)
         this.versions.set(id, { pid: current.pid, hash: eventHash });
     }
     for (const [id, prior] of before) if (!after.has(id))
@@ -281,7 +742,7 @@ export class QosKernel {
     const target = caller.handles.get(handleId);
     if (!target) return err("EBADF", "unknown handle");
     if (target.revoked) return err("EACCES", "handle is revoked");
-    if (!(target.rights & QOS_RIGHTS.REVOKE) && !(target.rights & QOS_RIGHTS.ADMIN)) {
+    if (!(target.rights & QOS_RIGHTS.REVOKE)) {
       return err("EACCES", "handle lacks REVOKE");
     }
 
@@ -329,6 +790,7 @@ export class QosKernel {
     target.state = "exited";
     target.exitCode = 0;
     target.handles.clear();
+    this.terminateShellChildren(pid);
     return ok(true);
   }
 
@@ -383,6 +845,7 @@ export class QosKernel {
       target.state = "exited";
       target.exitCode = signalExitCode(sig);
       target.handles.clear();
+      this.terminateShellChildren(targetPid);
     }
     return ok(true);
   }
@@ -411,6 +874,7 @@ export class QosKernel {
     p.state = "exited";
     p.exitCode = code;
     p.handles.clear();
+    this.terminateShellChildren(callerPid);
     return ok(true);
   }
 
@@ -428,6 +892,12 @@ export class QosKernel {
   cloneForReplay(): QosKernel {
     const copy = new QosKernel();
     copy.scheduler = this.scheduler.clone();
+    copy.memory = this.memory.clone();
+    copy.vfs = this.vfs.clone();
+    copy.proxies=new Map([...this.proxies].map(([id,p])=>[id,{...p}]));
+    copy.proxyUses=new Map([...this.proxyUses].map(([id,uses])=>[id,new Set(uses)]));
+    copy.shellContexts=new Map([...this.shellContexts].map(([pid,c])=>[pid,{...c,env:{...c.env}}]));
+    copy.shellJobs=new Map([...this.shellJobs].map(([pid,j])=>[pid,JSON.parse(JSON.stringify(j)) as ShellJob]));
     copy.nextPid = this.nextPid;
     copy.nextHandle = this.nextHandle;
     for (const [id, parent] of this.lineage) copy.lineage.set(id, parent);
@@ -448,6 +918,12 @@ export class QosKernel {
     return {
       abi: QOS_ABI_VERSION,
       scheduler: this.scheduler.state(),
+      memory: this.memoryView(),
+      vfs: this.fsState(),
+      proxies:this.proxyState(),
+      proxyUses:[...this.proxyUses.entries()].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([id,uses])=>[id,[...uses].sort()]),
+      shellContexts:[...this.shellContexts.entries()].sort(([a],[b])=>a<b?-1:a>b?1:0),
+      shellJobs:[...this.shellJobs.values()].sort((a,b)=>a.pid<b.pid?-1:a.pid>b.pid?1:0),
       nextPid: this.nextPid,
       nextHandle: this.nextHandle,
       processVersions: [...this.processVersions.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
@@ -519,8 +995,9 @@ export class QosKernel {
 export type QosCanonicalSyscallRequest = {
   schema: "qos.syscall/1";
   caller: string;
-  op: "getpid" | "getppid" | "cap_derive" | "cap_close" | "cap_revoke" | "signal_grant" | "signal" | SchedulerOp;
+  op: "getpid" | "getppid" | "cap_derive" | "cap_close" | "cap_revoke" | "signal_grant" | "signal" | SchedulerOp | MemoryOp | VfsOp | ShellOp | IdentityOp;
   args: Record<string, unknown>;
+  observed?:string[];
 };
 export type QosCanonicalSyscallTrace = {
   requestHash: string;
@@ -536,8 +1013,11 @@ function exactKeys(value: unknown, keys: string[]): value is Record<string, unkn
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 function parseSyscallRequest(payload: Record<string, unknown>, pid: string): QosCanonicalSyscallRequest | null {
-  if (!exactKeys(payload, ["schema", "caller", "op", "args"]) ||
-      payload.schema !== "qos.syscall/1" || payload.caller !== pid) return null;
+  const keys=["schema","caller","op","args"];
+  if(Object.hasOwn(payload,"observed"))keys.push("observed");
+  if (!exactKeys(payload,keys) || payload.schema !== "qos.syscall/1" || payload.caller !== pid) return null;
+  if(keys.includes("observed")&&(!Array.isArray(payload.observed)||payload.observed.length>4096||
+    !payload.observed.every((h,i,a)=>isObjectId(h)&&(i===0||a[i-1]<h))))return null;
   const args = payload.args;
   switch (payload.op) {
     case "getpid": case "getppid":
@@ -576,6 +1056,104 @@ function parseSyscallRequest(payload: Record<string, unknown>, pid: string): Qos
       if (payload.op === "sched_priority" && (typeof args.priority !== "number" || !Number.isSafeInteger(args.priority))) return null;
       break;
     }
+    case "mem_put": case "mem_get": case "mem_stat": case "mem_ref": case "mem_drop": case "mem_link": case "mem_unlink": {
+      const keys=["handle","memoryFrontier"];
+      if(args && typeof args==="object" && Object.hasOwn(args,"handleVersion"))keys.push("handleVersion");
+      if(payload.op==="mem_put")keys.push("descriptor");
+      if(payload.op==="mem_ref")keys.push("rights");
+      if(payload.op==="mem_link"||payload.op==="mem_unlink")keys.push("targetHandle","targetHandleVersion");
+      if(!exactKeys(args,keys)||typeof args.handle!=="string"||
+         !Array.isArray(args.memoryFrontier)||args.memoryFrontier.length>MAX_MEMORY_FRONTIER||
+         !args.memoryFrontier.every((v,i,a)=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v)&&(i===0||a[i-1]<v)))return null;
+      if(keys.includes("handleVersion")&&(typeof args.handleVersion!=="string"||!/^[0-9a-f]{64}$/.test(args.handleVersion)))return null;
+      if(payload.op==="mem_put"&&!parseDescriptor(args.descriptor))return null;
+      if(payload.op==="mem_ref"&&(typeof args.rights!=="number"||!Number.isSafeInteger(args.rights)))return null;
+      if(keys.includes("targetHandle")&&(typeof args.targetHandle!=="string"||typeof args.targetHandleVersion!=="string"||!/^[0-9a-f]{64}$/.test(args.targetHandleVersion)))return null;
+      break;
+    }
+    case "fs_init": case "fs_stat": case "fs_ls": case "fs_open": case "fs_put": case "fs_mkdir":
+    case "fs_unlink": case "fs_rename": case "fs_mount": case "fs_unmount": case "fs_grant": {
+      const keys=["handle"];
+      if(args&&typeof args==="object"&&Object.hasOwn(args,"handleVersion"))keys.push("handleVersion");
+      if(payload.op!=="fs_init")keys.push("baseRoot","rootVersion");
+      if(payload.op!=="fs_init"&&payload.op!=="fs_grant")keys.push("path");
+      if(payload.op==="fs_rename")keys.push("destination");
+      if(payload.op==="fs_put"||payload.op==="fs_mount")keys.push("targetHandle","targetHandleVersion");
+      if(payload.op==="fs_mount")keys.push("sourceRoot","sourceVersion");
+      if(payload.op==="fs_grant")keys.push("target","targetVersion","rights");
+      if(!exactKeys(args,keys)||typeof args.handle!=="string"||args.handle.length>256)return null;
+      for(const k of ["handleVersion","baseRoot","rootVersion","targetVersion","targetHandleVersion","sourceRoot","sourceVersion"])
+        if(keys.includes(k)&&!isObjectId(args[k]))return null;
+      for(const k of ["path","destination","targetHandle","target"])
+        if(keys.includes(k)&&(typeof args[k]!=="string"||(args[k] as string).length>1024))return null;
+      if(keys.includes("rights")&&(typeof args.rights!=="number"||!Number.isSafeInteger(args.rights)))return null;
+      break;
+    }
+    case "sh_config": case "sh_spawn": case "sh_control": case "sh_step": case "sh_finish": case "sh_wait": {
+      const keys=["handle"];
+      if(args&&typeof args==="object"&&Object.hasOwn(args,"handleVersion"))keys.push("handleVersion");
+      const starting=payload.op==="sh_config"||payload.op==="sh_spawn";
+      if(starting)keys.push("namespaceHandle","namespaceVersion","baseRoot","rootVersion","shellVersion","source");
+      else keys.push("jobVersion","target","targetVersion");
+      if(payload.op==="sh_spawn")keys.push("input","inputHandle","inputVersion","append","appendHandle","appendVersion");
+      if(payload.op==="sh_control")keys.push("mode");
+      if(payload.op==="sh_finish")keys.push("descriptor","memoryFrontier");
+      if(!exactKeys(args,keys)||typeof args.handle!=="string"||args.handle.length>256)return null;
+      for(const k of ["handleVersion","namespaceVersion","baseRoot","rootVersion","shellVersion","jobVersion","targetVersion"])
+        if(keys.includes(k)&&!isObjectId(args[k]))return null;
+      if(starting&&(typeof args.namespaceHandle!=="string"||args.namespaceHandle.length>256||!boundedText(args.source)))return null;
+      if(!starting&&(typeof args.target!=="string"||args.target.length>256))return null;
+      if(payload.op==="sh_spawn"){
+        for(const name of ["input","append"]){
+          if(!boundedText(args[name]))return null;
+          const h=args[name+"Handle"],v=args[name+"Version"];
+          if(h===null?v!==null:(typeof h!=="string"||h.length>256||!isObjectId(v)))return null;
+        }
+      }
+      if(payload.op==="sh_control"&&!["queued","foreground","background"].includes(args.mode as string))return null;
+      if(payload.op==="sh_finish"&&((args.descriptor!==null&&!parseDescriptor(args.descriptor))||
+        !Array.isArray(args.memoryFrontier)||args.memoryFrontier.length>MAX_MEMORY_FRONTIER||
+        !args.memoryFrontier.every((v,i,a)=>isObjectId(v)&&(i===0||a[i-1]<v))))return null;
+      break;
+    }
+    case "id_info":case "id_groups":case "group_action":
+      if(!exactKeys(args,[]))return null;break;
+    case "id_cap":
+      if(!exactKeys(args,["authorityFrontier"])||!Array.isArray(args.authorityFrontier)||args.authorityFrontier.length>4096||
+          !args.authorityFrontier.every((v,i,a)=>isObjectId(v)&&(i===0||a[i-1]<v)))return null;
+      break;
+    case "id_chmod":case "id_chown":case "proxy_create":case "proxy_set":{
+      const disabled=payload.op==="proxy_set"&&!!args&&typeof args==="object"&&(args as Record<string,unknown>).enabled===false;
+      const keys=disabled?[]:["handle","handleVersion"];
+      if(payload.op==="id_chmod")keys.push("rights","authorityFrontier");
+      if(payload.op==="id_chown")keys.push("target","targetVersion");
+      if(payload.op==="proxy_create")keys.push("rights","holder");
+      if(payload.op==="proxy_set")keys.push("rights","token","proxyVersion","enabled","observedUses");
+      if(!exactKeys(args,keys)||(!disabled&&(typeof args.handle!=="string"||args.handle.length>256||!isObjectId(args.handleVersion))))return null;
+      if(keys.includes("rights")&&(typeof args.rights!=="number"||!validRights(args.rights)))return null;
+      if(payload.op==="id_chown"&&(typeof args.target!=="string"||args.target.length>256||!isObjectId(args.targetVersion)))return null;
+      if(payload.op==="proxy_create"&&!isUid(args.holder))return null;
+      if(payload.op==="proxy_set"&&(!isProxyToken(args.token)||!isObjectId(args.proxyVersion)||typeof args.enabled!=="boolean"))return null;
+      for(const key of ["authorityFrontier","observedUses"]){
+        if(keys.includes(key)&&(!Array.isArray(args[key])||args[key].length>4096||!args[key].every((v,i,a)=>isObjectId(v)&&(i===0||a[i-1]<v))))return null;
+      }
+      break;
+    }
+    case "proxy_use":{
+      const keys=["token","action","proxyVersion","caretakerVersion","resourceVersion","baseRoot","rootVersion","targetProcessVersion"];
+      if(!args||typeof args!=="object"||Array.isArray(args))return null;
+      const a=args as Record<string,unknown>;
+      if(a.action==="signal")keys.push("signal");
+      else keys.push("path");
+      if(a.action==="put")keys.push("dataHandle","dataVersion");
+      if(!exactKeys(args,keys)||!isProxyToken(args.token)||!PROXY_ACTIONS.includes(args.action as typeof PROXY_ACTIONS[number])||!isObjectId(args.proxyVersion))return null;
+      for(const key of ["caretakerVersion","resourceVersion","baseRoot","rootVersion","targetProcessVersion"])
+        if(args[key]!==null&&!isObjectId(args[key]))return null;
+      if(keys.includes("path")&&(typeof args.path!=="string"||args.path.length>1024))return null;
+      if(keys.includes("signal")&&!QOS_SIGNALS.includes(args.signal as QosSignal))return null;
+      if(keys.includes("dataHandle")&&(typeof args.dataHandle!=="string"||args.dataHandle.length>256||!isObjectId(args.dataVersion)))return null;
+      break;
+    }
     default: return null;
   }
   return payload as QosCanonicalSyscallRequest;
@@ -587,6 +1165,17 @@ function executeCanonicalSyscall(kernel: QosKernel, request: QosCanonicalSyscall
     case "sched_step": case "yield": case "sched_wake": return kernel.schedulerTurn(pid, request.op);
     case "sleep": return kernel.schedulerTurn(pid, request.op, request.args.ticks as number);
     case "sched_priority": return kernel.schedulerTurn(pid, request.op, request.args.priority as number);
+    case "mem_put": return requestHash===undefined?err("EINVAL","request hash required"):kernel.memoryPut(pid,request.args.handle as string,parseDescriptor(request.args.descriptor)!,requestHash);
+    case "mem_get": case "mem_stat": return kernel.memoryStat(pid,request.args.handle as string);
+    case "mem_ref": return requestHash===undefined?err("EINVAL","request hash required"):kernel.memoryRef(pid,request.args.handle as string,request.args.rights as number,requestHash);
+    case "mem_drop": return kernel.memoryDrop(pid,request.args.handle as string);
+    case "mem_link": case "mem_unlink": return kernel.memoryLink(pid,request.args.handle as string,request.args.targetHandle as string,request.op==="mem_unlink");
+    case "fs_init": case "fs_stat": case "fs_ls": case "fs_open": case "fs_put": case "fs_mkdir": case "fs_unlink": case "fs_rename": case "fs_mount": case "fs_unmount": case "fs_grant":
+      return kernel.executeVfs(pid,request.op,request.args,requestHash);
+    case "sh_config": case "sh_spawn": case "sh_control": case "sh_step": case "sh_finish": case "sh_wait":
+      return kernel.executeShell(pid,request.op,request.args,requestHash);
+    case "id_info":case "id_groups":case "id_cap":case "id_chmod":case "id_chown":case "proxy_create":case "proxy_set":case "proxy_use":case "group_action":
+      return kernel.executeIdentity(pid,request.op,request.args,requestHash);
     case "getpid": return kernel.getpid(pid);
     case "getppid": return kernel.getppid(pid);
     case "cap_derive": return kernel.capDerive(pid, request.args.handle as string, request.args.rights as number, requestHash === undefined ? undefined : `h:request:${requestHash}`);
@@ -608,6 +1197,35 @@ function syscallVersionsMatch(kernel: QosKernel, request: QosCanonicalSyscallReq
   if (SCHEDULER_OPS.includes(request.op as SchedulerOp))
     return canonicalJson(args.scheduleFrontier) === canonicalJson(kernel.schedulerFrontier());
   if (typeof args.handle === "string" && args.handleVersion !== kernel.handleVersion(pid, args.handle)) return false;
+  if(MEMORY_OPS.includes(request.op as MemoryOp)){
+    if(canonicalJson(args.memoryFrontier)!==canonicalJson(kernel.memoryFrontier()))return false;
+    if(typeof args.targetHandle==="string"&&args.targetHandleVersion!==kernel.handleVersion(pid,args.targetHandle))return false;
+  }
+  if(VFS_OPS.includes(request.op as VfsOp)){
+    if(typeof args.targetHandle==="string"&&args.targetHandleVersion!==kernel.handleVersion(pid,args.targetHandle))return false;
+    if(request.op==="fs_grant"&&args.targetVersion!==kernel.processVersion(args.target as string))return false;
+  }
+  if(SHELL_OPS.includes(request.op as ShellOp)){
+    if(request.op==="sh_config"||request.op==="sh_spawn"){
+      if(args.namespaceVersion!==kernel.handleVersion(pid,args.namespaceHandle as string)||args.shellVersion!==kernel.shellContext(pid).version)return false;
+      for(const name of ["input","append"])if(typeof args[name+"Handle"]==="string"&&args[name+"Version"]!==kernel.handleVersion(pid,args[name+"Handle"] as string))return false;
+    }else{
+      const job=kernel.shellJob(pid,args.handle as string);
+      if(!job||job.pid!==args.target||job.version!==args.jobVersion||args.targetVersion!==kernel.processVersion(job.pid))return false;
+      if(request.op==="sh_finish"&&canonicalJson(args.memoryFrontier)!==canonicalJson(kernel.memoryFrontier()))return false;
+    }
+  }
+  if(request.op==="id_cap"||request.op==="id_chmod")
+    return canonicalJson(args.authorityFrontier)===canonicalJson(kernel.handleFrontier(pid,request.op==="id_chmod"?args.handle as string:undefined));
+  if(request.op==="id_chown")return args.targetVersion===kernel.processVersion(args.target as string);
+  if(request.op==="proxy_set")return args.proxyVersion===kernel.proxyVersion(args.token as string)&&
+    (args.observedUses as string[]).every(hash=>kernel.proxyUseKnown(args.token as string,hash));
+  if(request.op==="proxy_use"){
+    if(args.proxyVersion!==kernel.proxyVersion(args.token as string))return false;
+    const observed=kernel.proxyObservation(pid,args.token as string);
+    if(observed&&Object.entries(observed).some(([k,v])=>args[k]!==v))return false;
+    if(typeof args.dataHandle==="string"&&args.dataVersion!==kernel.handleVersion(pid,args.dataHandle))return false;
+  }
   if (request.op === "signal" || request.op === "signal_grant")
     return args.targetVersion === kernel.processVersion(args.target as string);
   return true;
@@ -690,10 +1308,11 @@ export function replayQosKernel(events: QosEvent[], forkedSources: Iterable<stri
         rejectSyscall(event, "conflicting or invalid process-start"); continue;
       }
       const before = kernel.snapshotLiveHandles();
+      const beforeMemory = kernel.memoryRootSnapshot();
       const beforeProcesses = kernel.snapshotProcessState();
       const result = kernel.createProcess({ name, owner: event.source, pid: event.process, rootId: `h:start:${event.hash}` });
       if (!result.ok) rejectSyscall(event, result.detail ?? result.errno);
-      else { kernel.recordHandleVersions(before, event.hash); kernel.recordProcessVersions(beforeProcesses, event.hash); kernel.recordScheduler(event.hash); starts.set(event.process, event); applied.push(event.hash); }
+      else { kernel.recordHandleVersions(before, event.hash); kernel.recordProcessVersions(beforeProcesses, event.hash); kernel.recordScheduler(event.hash); kernel.recordMemory(beforeMemory,event.hash); starts.set(event.process, event); applied.push(event.hash); }
       continue;
     }
     if (event.type === "syscall-request" || event.type === "syscall-result") {
@@ -710,7 +1329,7 @@ export function replayQosKernel(events: QosEvent[], forkedSources: Iterable<stri
         const request = parseSyscallRequest(event.payload, event.process);
         if (!request) { rejectSyscall(event, "invalid or unsupported syscall payload"); continue; }
         if (!syscallVersionsMatch(kernel, request)) {
-          rejectSyscall(event, "missing, stale or foreign handle/process/scheduler version"); continue;
+          rejectSyscall(event, "missing, stale or foreign handle/process/scheduler/memory version"); continue;
         }
         requests.set(event.hash, { event, request });
         applied.push(event.hash);
@@ -727,17 +1346,18 @@ export function replayQosKernel(events: QosEvent[], forkedSources: Iterable<stri
         rejectSyscall(event, "unmatched or repeated syscall result"); continue;
       }
       if (!syscallVersionsMatch(kernel, pending.request)) {
-        rejectSyscall(event, "handle/process/scheduler version changed before result"); continue;
+        rejectSyscall(event, "handle/process/scheduler/memory version changed before result"); continue;
       }
       const before = kernel.snapshotLiveHandles();
+      const beforeMemory = kernel.memoryRootSnapshot();
       const beforeProcesses = kernel.snapshotProcessState();
       const trial = kernel.cloneForReplay();
       const outcome = executeCanonicalSyscall(trial, pending.request, requestHash);
       if (canonicalJson(outcome) !== canonicalJson(payload.outcome)) {
-        rejectSyscall(event, "syscall outcome differs from deterministic execution"); continue;
+        rejectSyscall(event, VFS_OPS.includes(pending.request.op as VfsOp)&&!outcome.ok&&outcome.errno==="EAGAIN"?"VFS conflict: "+outcome.detail:"syscall outcome differs from deterministic execution"); continue;
       }
       // Refusals are traceable but cannot publish speculative mutation.
-      if (outcome.ok) { trial.recordHandleVersions(before, event.hash); trial.recordProcessVersions(beforeProcesses, event.hash); trial.recordScheduler(event.hash, SCHEDULER_OPS.includes(pending.request.op as SchedulerOp)); kernel = trial; }
+      if (outcome.ok) { trial.recordVfs(pending.request.op,outcome,event.hash); trial.recordShell(event.process,pending.request.op,outcome,event.hash); trial.recordIdentity(pending.request.op,outcome,event.hash,pending.request.args); trial.recordHandleVersions(before, event.hash); trial.recordProcessVersions(beforeProcesses, event.hash); trial.recordScheduler(event.hash, SCHEDULER_OPS.includes(pending.request.op as SchedulerOp)); trial.recordMemory(beforeMemory,event.hash,MEMORY_OPS.includes(pending.request.op as MemoryOp)?pending.request.op as MemoryOp:pending.request.op==="sh_finish"&&(outcome.value as {namespace?:string}).namespace?"mem_put":undefined); kernel = trial; }
       consumed.add(requestHash);
       syscalls.push({ requestHash, resultHash: event.hash, caller: event.process, op: pending.request.op,
                       args: { ...pending.request.args }, outcome, position });
@@ -755,10 +1375,11 @@ export function replayQosKernel(events: QosEvent[], forkedSources: Iterable<stri
     }
     const transition = event.type === "process-suspend" ? "suspend" : event.type === "process-resume" ? "resume" : "terminate";
     const before = kernel.snapshotLiveHandles();
+    const beforeMemory = kernel.memoryRootSnapshot();
     const beforeProcesses = kernel.snapshotProcessState();
     const result = kernel.replayLifecycle(event.process, transition);
     if (!result.ok) rejected.push({ hash: event.hash, reason: result.detail ?? result.errno });
-    else { kernel.recordHandleVersions(before, event.hash); kernel.recordProcessVersions(beforeProcesses, event.hash); kernel.recordScheduler(event.hash); applied.push(event.hash); }
+    else { kernel.recordHandleVersions(before, event.hash); kernel.recordProcessVersions(beforeProcesses, event.hash); kernel.recordScheduler(event.hash); kernel.recordMemory(beforeMemory,event.hash); applied.push(event.hash); }
   }
   return { kernel, applied, rejected, missingDependencies: order.missingDependencies, cyclicHashes: order.cyclicHashes, syscalls, pendingSyscalls: [...requests.keys()].filter(hash => !consumed.has(hash)) };
 }

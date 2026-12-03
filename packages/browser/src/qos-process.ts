@@ -552,10 +552,12 @@ export class QosEventLog {
     const verified = await verifyEnvelope(prior, this.roomId, event as unknown as Record<string, unknown>, event.dyncap);
     if (verified.kind === "invalid") return this.reject(event, verified.reason);
     if (verified.kind === "anchor-mismatch") {
+      this.forkEvidence.set(event.hash + ":" + event.dyncap.witness, event);
       this.quarantined.add(event.source);
       return { ok: false, fork: true, reason: "anchor mismatch" };
     }
     if (verified.kind === "fork") {
+      this.forkEvidence.set(event.hash + ":" + event.dyncap.witness, event);
       this.quarantined.add(event.source);
       return { ok: false, fork: true, reason: `fork at seq ${verified.seq}` };
     }
@@ -592,6 +594,12 @@ export class QosEventLog {
     return JSON.parse(JSON.stringify(canonicalEventOrder(accepted).ordered)) as QosEvent[];
   }
 
+  /** Full admission evidence, including quarantined branches and partial dependencies.
+   * Preserve insertion order of accepted events before fork evidence. */
+  checkpointEvents():QosEvent[]{
+    return JSON.parse(JSON.stringify([...this.eventsByHash.values(),...this.forkEvidence.values()])) as QosEvent[];
+  }
+
   eventsFor(process: string): QosEvent[] {
     return this.events().filter((event) => event.process === process);
   }
@@ -621,7 +629,7 @@ export function compareEvents(a: QosEvent, b: QosEvent): number {
     compareStrings(a.hash, b.hash);
 }
 
-export type QosDependencyKind = "prev" | "grant" | "request" | "handle-version" | "process-version" | "scheduler-frontier";
+export type QosDependencyKind = "prev" | "grant" | "request" | "handle-version" | "process-version" | "scheduler-frontier" | "memory-frontier" | "vfs-version" | "shell-version" | "proxy-version" | "observed-receipt";
 export interface QosDependency { hash: string; kind: QosDependencyKind }
 /** Only schema-defined references are causal, never arbitrary payload strings. */
 export function eventDependencies(event: QosEvent): QosDependency[] {
@@ -633,7 +641,7 @@ export function eventDependencies(event: QosEvent): QosDependency[] {
     refs.push({ hash: event.payload.requestHash, kind: "request" });
   }
   if (event.type === "syscall-request" && event.payload?.schema === "qos.syscall/1" &&
-      typeof event.payload.op === "string" && ["cap_derive", "cap_close", "cap_revoke", "signal_grant", "signal"].includes(event.payload.op) &&
+      typeof event.payload.op === "string" && ["cap_derive", "cap_close", "cap_revoke", "signal_grant", "signal", "mem_put", "mem_get", "mem_stat", "mem_ref", "mem_drop", "mem_link", "mem_unlink"].includes(event.payload.op) &&
       isRecord(event.payload.args) && typeof event.payload.args.handleVersion === "string" &&
       HEX64.test(event.payload.args.handleVersion)) {
     refs.push({ hash: event.payload.args.handleVersion, kind: "handle-version" });
@@ -650,6 +658,44 @@ export function eventDependencies(event: QosEvent): QosDependency[] {
       event.payload.args.scheduleFrontier.length <= 4096) {
     for (const hash of event.payload.args.scheduleFrontier) if (typeof hash === "string" && HEX64.test(hash))
       refs.push({hash,kind:"scheduler-frontier"});
+  }
+  if(event.type==="syscall-request"&&event.payload?.schema==="qos.syscall/1"&&
+     typeof event.payload.op==="string"&&["mem_put","mem_get","mem_stat","mem_ref","mem_drop","mem_link","mem_unlink"].includes(event.payload.op)&&isRecord(event.payload.args)){
+    const args=event.payload.args;
+    if(Array.isArray(args.memoryFrontier)&&args.memoryFrontier.length<=4096)
+      for(const hash of args.memoryFrontier)if(typeof hash==="string"&&HEX64.test(hash))refs.push({hash,kind:"memory-frontier"});
+    if((event.payload.op==="mem_link"||event.payload.op==="mem_unlink")&&typeof args.targetHandleVersion==="string"&&HEX64.test(args.targetHandleVersion))
+      refs.push({hash:args.targetHandleVersion,kind:"handle-version"});
+  }
+  if(event.type==="syscall-request"&&event.payload?.schema==="qos.syscall/1"&&
+     typeof event.payload.op==="string"&&["fs_init","fs_stat","fs_ls","fs_open","fs_put","fs_mkdir","fs_unlink","fs_rename","fs_mount","fs_unmount","fs_grant"].includes(event.payload.op)&&isRecord(event.payload.args)){
+    const args=event.payload.args;
+    for(const key of ["handleVersion","targetHandleVersion","targetVersion","rootVersion","sourceVersion"]){
+      const hash=args[key];
+      if(typeof hash==="string"&&HEX64.test(hash))refs.push({hash,kind:key==="targetVersion"?"process-version":key.endsWith("Version")&&(key==="rootVersion"||key==="sourceVersion")?"vfs-version":"handle-version"});
+    }
+  }
+  if(event.type==="syscall-request"&&event.payload?.schema==="qos.syscall/1"&&
+     typeof event.payload.op==="string"&&["sh_config","sh_spawn","sh_control","sh_step","sh_finish","sh_wait"].includes(event.payload.op)&&isRecord(event.payload.args)){
+    const args=event.payload.args;
+    if(event.payload.op==="sh_finish"&&Array.isArray(args.memoryFrontier)&&args.memoryFrontier.length<=4096)
+      for(const hash of args.memoryFrontier)if(typeof hash==="string"&&HEX64.test(hash))refs.push({hash,kind:"memory-frontier"});
+    for(const key of ["handleVersion","namespaceVersion","inputVersion","appendVersion","rootVersion","shellVersion","jobVersion","targetVersion"]){
+      const hash=args[key];if(typeof hash==="string"&&HEX64.test(hash))refs.push({hash,kind:key==="rootVersion"?"vfs-version":key==="targetVersion"?"process-version":key==="shellVersion"||key==="jobVersion"?"shell-version":"handle-version"});
+    }
+  }
+  if(event.type==="syscall-request"&&event.payload?.schema==="qos.syscall/1"&&typeof event.payload.op==="string"&&
+     ["id_cap","id_chmod","id_chown","proxy_create","proxy_set","proxy_use"].includes(event.payload.op)&&isRecord(event.payload.args)){
+    const args=event.payload.args;
+    for(const key of ["authorityFrontier","observedUses"])
+      if(Array.isArray(args[key])&&args[key].length<=4096)for(const hash of args[key])if(typeof hash==="string"&&HEX64.test(hash))refs.push({hash,kind:key==="observedUses"?"proxy-version":"handle-version"});
+    for(const key of ["handleVersion","targetVersion","proxyVersion","caretakerVersion","resourceVersion","rootVersion","targetProcessVersion","dataVersion"]){
+      const hash=args[key];if(typeof hash==="string"&&HEX64.test(hash))refs.push({hash,kind:key==="proxyVersion"?"proxy-version":key==="rootVersion"?"vfs-version":["targetVersion","caretakerVersion","targetProcessVersion"].includes(key)?"process-version":"handle-version"});
+    }
+  }
+  if(event.type==="syscall-request"&&event.payload?.schema==="qos.syscall/1"&&
+    Array.isArray(event.payload.observed)&&event.payload.observed.length<=4096){
+    for(const hash of event.payload.observed)if(typeof hash==="string"&&HEX64.test(hash))refs.push({hash,kind:"observed-receipt"});
   }
   return refs;
 }
