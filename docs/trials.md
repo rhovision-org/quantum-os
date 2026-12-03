@@ -4,31 +4,54 @@
 > [Governance](../Governance.md), [Collective Optimization](../Collective_Optimization.md)
 > and [The EIES legacy](../EIES_Legacy.md).
 
-**This page is a research plan, not a result.** It says what we think is true about collective
-intelligence, what a room can and cannot test, which use cases a trial can carry, and how to take
-part. Nothing here is evidence yet. No trial has produced a result we would act on.
+**This page is a research plan, not a result.** It says what we are trying to do, what the theory
+does and does not give us, which of our tools a trial can test, and how to take part. Nothing here is
+evidence yet. No trial has produced a result we would act on.
+
+## The mission
+
+> *"The aim is humanity acting with collective intelligence rather than collective stupidity."*
+> — Jim, 2026-11-30, quoted at the head of
+> [Social_Principles.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Social_Principles.md)
+
+That is the whole of it. Everything else on this page is instrumentation.
+
+rhovision builds tools for groups that have to decide something real: rooms where peers hold a shared
+process, governance where trust is earned and can be withdrawn, and a game theory that says what a
+group's payoff has to look like before cooperation stops being a losing move. The tools are the easy
+part to claim and the hard part to know. **A tool that has not been sat in by a group that disagreed
+is a hypothesis with a user interface.** These trials are how we find out.
+
+The motivating failure has a name. Groups routinely do worse than their members — they anchor on the
+first speaker, they launder a bad idea through consensus, they let one loud or coercive member set the
+terms, and they call the result agreement. We call the outcome *collective stupidity*, and the
+participant who extracts private gain by degrading everyone else's contribution **the bully**. The
+research programme is a set of specific, falsifiable claims about how much of that is fixable by
+design rather than by hoping for better people.
+
+**None of this is proven about people.** What is proved is about models, and the next section is
+careful about which is which.
 
 ## The split: what is proved, and what is being tested
 
 The [Quantum Logical Framework](https://github.com/rhovision-org/quantum-logical-framework) proves
 results about *models*. A room is not a model. Every sentence below that reads like a claim about
-people is a conjecture about people, and the theorem it leans on is only about a finite
-construction.
+people is a conjecture about people, and the theorem it leans on is only about a finite construction.
 
-| | QLF | a QuantumOS trial |
+| | QLF | a trial |
 |---|---|---|
 | Object | a finite model | people and agents in a room |
 | Claim status | proved, in the stated model | conjecture |
 | When it fails | the proof is wrong | the reading is wrong for that setting |
 | Who decides | Lean | the pre-registered kill condition |
 
-That separation is the whole point of running trials instead of asserting. It also means a failed
-trial costs us a *reading*, not a theorem: the theorems stand either way, because they never claimed
-anything about rooms in the first place.
+That separation is the point of running trials instead of asserting. A failed trial costs us a
+*reading*, not a theorem: the theorems stand either way, because they never claimed anything about
+rooms in the first place.
 
-## What the theory actually says
+## What the theory says about a group
 
-Five results carry the research programme. Each is proved, no axioms, in
+Five results carry the social programme. Each is proved, no axioms, in
 [`QLF_SocialPrinciples`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/lean/QLF_SocialPrinciples.lean);
 the prose is [`Social_Principles.md`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Social_Principles.md)
 and [`Cooperative_Intelligence.md`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Cooperative_Intelligence.md).
@@ -42,33 +65,178 @@ and [`Cooperative_Intelligence.md`](https://github.com/rhovision-org/quantum-log
   contributions that no single contribution can close. This changes the aggregation problem Arrow
   considered without contradicting him.
 - **C39 — voluntary collective intelligence.** Collective intelligence is free, independent minds
-  voluntarily synthesizing diverse perspectives, never enforced uniformity. Anchored ideation adds
-  no information; forks preserve dissent; scoped, revocable delegation never does worse than a single
+  voluntarily synthesizing diverse perspectives, never enforced uniformity. Anchored ideation adds no
+  information; forks preserve dissent; scoped, revocable delegation never does worse than a single
   delegate.
 - **CC0/CC3 — consensus is not evidence, provenance is conserved.** Unanimity with no observation
   among its sources cannot discriminate the world, and a unanimous false consensus stays possible at
   every size.
 
-Together these say something testable: **a group gets more from difference than from agreement, and
-more from composition than from voting.** That is the claim the trials exist to attack.
+Together: **a group gets more from difference than from agreement, and more from composition than from
+voting.** That is the claim the trials exist to attack.
 
-## Four claims a trial can falsify
+## The game theory, in order
 
-The first row is already pre-registered in
+This is the part that decides whether "beat the bully" is a slogan or an engineering target. It is
+worth going through in order, because each rung is short and the last one is the surprise. Full
+treatment, with every anchor and the honest boundary:
+[`Game_Theory_QLF.md`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Game_Theory_QLF.md).
+Its one-line summary: **conflict is not in the substrate — it is in the question.**
+
+### 1. A game, and what "solving" one means
+
+A game here is the ordinary thing: players, options, and a payoff to each player for each combination
+of options. A *Nash equilibrium* is a combination where no single player gains by changing only their
+own option. Most of the trouble in group decision-making starts by treating "what everyone agreed to"
+as if it were that.
+
+### 2. Which games a free-action substrate can even express
+
+A game has a free-action functional **if and only if it is a potential game** — the Monderer–Shapley
+square condition, proved in both directions, for two players and at any number of players
+(`free_action_iff_four_cycle`). A potential game is one where a single shared function of everyone's
+options tracks every player's incentive to move.
+
+That is a real restriction, and it took three killed representations to find out how real. The lesson
+recorded there: **a payoff that is the multiplicity of a shared closure is always a potential game**,
+because a closure is a shared event with no private payoff inside it to capture at a partner's expense.
+
+### 3. The equilibrium *is* a closure
+
+Under that functional, a Nash equilibrium is a ZFA closure (`nash_iff_closure`). Free-action descent
+terminates on any finite state space, a unilateral improvement raises the potential
+(`improve_increases_potential`), and every finite two-player potential game has a pure Nash
+equilibrium (`exists_nash_of_potential`).
+
+So "the room settled on something nobody wants to unilaterally deviate from" is not a metaphor here.
+It is the same statement as "the process closed."
+
+### 4. But the room settles on the *safe* answer, not the *best* one
+
+Least free action selects the **risk-dominant** convention, never the welfare-optimal one
+(`risk_dominance_is_potential_order`). A room that anneals toward a low-energy consensus is
+conservative, reliably and on any schedule. The canonical case is the Stag Hunt: two equilibria, one
+safe and one better, and the group picks safe.
+
+This is the important negative result. **A well-built consensus mechanism can be counted on to find
+the timid answer.**
+
+### 5. The remedy is the objective, not the temperature
+
+To maximise welfare `W = u₁ + u₂`, change what the closure *is*: pay every player the total. Then the
+game is common-interest, hence potential with potential `W` (`welfare_game_potential`), its closures
+are the local welfare optima (`welfare_nash_iff_local_optimum`), and least free action *is* welfare
+maximisation. Pre-registered and run with `--optimize --welfare`: three Stag Hunts go from **0 % to
+100 %** payoff-dominant, and the Prisoner's Dilemma becomes **100 % cooperation** — under a welfare
+payoff, cooperation is dominant.
+
+That last line is the closest thing to a theorem about the bully. **Make the closure joint and
+defection stops being the best reply.** Groves/VCG alignment, read as "score candidates by the shared
+objective."
+
+### 6. Why a device either works or does not
+
+The prediction is a step function, not a slope. A commitment device — a public `/lemma`, a
+trust-weighted score, a commitment round — works **iff it moves the basin threshold `p*` across ½**
+(Kandori–Mailath–Rob, cited not reproven). Devices do not help a little. They flip a room or they do
+nothing.
+
+### 7. Where the theory stops
+
+The characterization, Nash = closure, pure-equilibrium existence and the welfare theorem are proved at
+any number of players. The *selection* results are 2 × 2 by nature. Young's stochastic-stability
+theorem is cited, not reproven. The lattice inequality behind "like-with-like is the worst partner" is
+measured, not proven. Nothing in this section models a bully who holds more power than the rules, and
+nothing in it models trust or Sybil resistance at all.
+
+### What "beat the bully" means, operationally
+
+A bully, for trial purposes, is **a participant whose best reply is to take a private gain by lowering
+others' closures**. The theory gives two levers, and the tools give a third:
+
+| Lever | What it does | Status |
+|---|---|---|
+| **Joint closure** | score by the shared objective, so cooperation is the best reply | proved in the model: Prisoner's Dilemma at 100 % cooperation under welfare payoffs |
+| **Commitment** | a public, signed commitment flips coordination *if* it crosses the basin threshold | predicted as a step; the human experiment is open (quantum-os #137) |
+| **Accountability and exit** | trust that is earned and can be withdrawn, censure, forkable dissent, voluntary exit | **design, not theorem** — see [Governance](../Governance.md) and rhogov below |
+
+The third lever is where honesty matters. Censuring a bad actor, slashing a voucher, forking a record
+and leaving a room are charter commitments and product decisions. They are not consequences of ZFA,
+and a page that blurred that distinction would be the exact failure this section exists to prevent.
+
+## Six claims a trial can falsify
+
+The C39 row is already pre-registered in
 [`Social_Principles.md`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Social_Principles.md#the-experiment)
-and is the primary trial. The rest are proposals whose metrics must be frozen in their own commit
-before anyone looks at data.
+and is the primary trial. The Stag Hunt row is pre-registered in
+[Game_Theory_QLF §7](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Game_Theory_QLF.md)
+against quantum-os #137. The rest are proposals whose metrics must be frozen in their own commit
+before anyone reads data.
 
 | Claim | What is measured | Kill condition |
 |---|---|---|
-| **Blind ideation improves collective intelligence** (C39) | the number of distinct, independently sourced contributions the room's final closure uses, counted by provenance; secondarily, the fraction of rooms that close on a checkable answer | if blind does not exceed anchored beyond the spread between rooms *within* each arm, the reading is rejected for that setting |
+| **Blind ideation improves collective intelligence** (C39) | distinct, independently sourced contributions the room's final closure uses, counted by provenance; secondarily, the fraction of rooms closing on a checkable answer | blind does not exceed anchored beyond the spread between rooms *within* each arm |
+| **A room converges on the safe convention**, and a commitment round flips it **only** when it crosses the threshold (Stag Hunt, #137) | Stag share per round, raw and trust-weighted, before and after the first commitment | the room does not track the safe convention; or a commitment flips it while the threshold is not crossed; or crosses the threshold and nothing changes |
 | **Identical repertoires add nothing** (C34) | distinct pooled responses against the disturbance ledgers a room faces | a room of clones closing a disturbance no single member closes |
 | **Composition closes what voting cannot** (C38) | obligations closed by a combination of contributions where no single one suffices | no such case in the sample |
-| **Voluntary exit does not hollow out a room** (social resilience) | needs closed and obligations closed locally rather than escalated, after a member leaves with their record intact versus removed | no difference in either direction |
+| **Welfare scoring changes the reply** | cooperation rate under a private payoff versus the shared objective, same question, matched rooms | no difference, or a difference in the wrong direction |
+| **Voluntary exit does not hollow out a room** | needs closed, and obligations closed locally rather than escalated, after a member leaves with their record intact versus removed | no difference in either direction |
 
-Note what the third row is *not*: a claim that composition always beats voting. C38 says synthesis
-exceeds selection for some obligations; it does not say which ones, or that synthesis is available
-for a given set of contributions.
+Note what rows three and four are *not*: a claim that composition always beats voting, or that clones
+are always useless. C38 says synthesis exceeds selection for *some* obligations. It does not say which
+ones.
+
+## The silent observer: required, not optional
+
+**Every trial runs with an observer in the room.** This is the instrument the whole plan depends on,
+and it already exists.
+
+An observer is *a perspective, not a participant*: it has no proactive duties, posts nothing
+unprompted, and answers only when addressed. It never steers, never nudges a quiet member, never
+synthesizes, never takes sides. That silence is what makes its record worth having.
+
+The move that makes it a research instrument rather than a meeting transcript: **the text of
+`/observer start` is the pre-registration.** It becomes the record's first event, signed by whoever
+typed it, on file before a single round is played. The predictions are committed ahead of the data by
+the same mechanism that records the data.
+
+- **Start:** `/observer start <label> [payoffs a,b,c,d] [stag=<option>] [hare=<option>] [predict: …; …]`
+- **Stop:** `/observer stop` — materializes a `qos-game/1` record.
+- **Read:** `/observer summarize` (an AI reading that cites the exact event range), `/observer publish`
+  (posts it so the room can `/lemma` it), `/observer games`, `/observer status`.
+
+Between start and stop it appends **every envelope it receives** — polls with every ballot *and* both
+tallies (raw and trust-weighted), estimate rounds, lemmas, chat, `/qlf-action` proposals — timestamped
+on receipt with the sender's dyncap attribution:
+
+```
+<state>/rooms/<room>/games/<ts>-<label>.events.jsonl   raw {t, from, msg} — the data, never edited
+<state>/rooms/<room>/games/<ts>-<label>.json           the record, with both tallies
+<state>/rooms/<room>/games/<ts>-<label>.summary.md     the AI reading, citing the event range
+```
+
+Analysis lives in QLF: [`game_log_analysis.py`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/game_log_analysis.py)
+scores a record against its own pre-registered predictions and returns **held / killed / not
+testable** — including "not testable", which is the outcome most tools cannot bring themselves to
+report.
+
+**Bringing one.** Headless, beside the peers: `node agent.mjs --role observer` (in
+[scripts/qos-cli](../scripts/qos-cli/README.md)), or in the browser `/agent add` with the `observer`
+role. It runs on your own key and provider, like any agent.
+
+**The constraint you have to design around.** An observer joining to watch **counts as a peer**, and
+the public signaling server rate-limits the handshake. Measured there, same room, same code: **7 peers
+→ 0 of 6 channels open**, 5 → 1 of 4, 4 → 3 of 3. Four is the most seen to work. So three humans plus
+an observer is the practical maximum on the free server; beyond that, run your own signaling server or
+stagger the joins.
+
+A session with no observer is not a trial. It is a rehearsal, and it is worth running as one — but it
+cannot settle anything, because there is no record of what was predicted before the room spoke.
+
+**Not the same thing as [Rho Observer](https://github.com/rhovision-org/rho-observer).** That project
+watches several Rholo nodes and reports which finalized block an application should trust. Both are
+called observer; one records a group, the other checks a chain. Do not cite one when you mean the
+other.
 
 ## Use cases a trial can carry
 
@@ -76,67 +244,67 @@ A use case is only worth a trial if it can produce a measurement. These can.
 
 | Use case | What the room does | What a trial can show | What it cannot show |
 |---|---|---|---|
-| **Decision with a checkable answer** | estimate, poll, then probe for consensus on a question with a right answer (a Fermi estimate, a forecast, a quantity to compute) | whether the group converges on truth, and how much the convergence owes to independence | anything about open questions, where "closed on it" is undefined |
-| **Prioritization and scheduling** | anneal over candidates with `/facil optimize`, score trust-weighted, settle on a closure | that a room reaches a defensible ordering, and the cost of getting there | optimality — this is a metaheuristic, not a solver |
-| **Contested deliberation** | `/consent` with a fixed objection window; objections, withdrawals and abstentions stay in the record | whether preserved dissent changes the outcome, and whether a reasoned objection is ever *answered* | whether the group was right |
+| **Coordination under risk** | play a Stag Hunt with real stakes; add a commitment round halfway | whether the room tracks the safe convention, and whether one commitment flips it | whether people are "cooperative" in general |
+| **Decision with a checkable answer** | estimate, poll, then probe for consensus on a question with a right answer (a Fermi estimate, a quantity to compute) | whether the group converges on truth, and how much the convergence owes to independence | anything about open questions, where "closed on it" is undefined |
 | **Idea generation** | `/ideate open`, `/ideate commit`, `/ideate reveal`, then `/ideate poll` | the C39 comparison directly, on the substrate built to test it | independence itself — a sealed round removes anchoring, not shared bias |
-| **Onboarding a group to a shared tool** | a [collaborative learning](../CollaborativeLearningCaseStudy.md) session where every peer runs the same commands against their own kernel | where groups actually get blocked, and whether the block is the person or the design | whether the tool is *good*, only whether it is learnable |
-| **Multi-stakeholder governance** | the [RhoGov pilot kit](../scripts/rhogov-pilot-kit/README.md), a two-week bounded decision with frozen measurement | whether a group can hold a commitment for two weeks under a cap | anything about organizations at scale from a single cohort |
+| **Contested deliberation** | `/consent` with a fixed objection window; objections, withdrawals and abstentions stay in the record | whether preserved dissent changes the outcome, and whether a reasoned objection is ever *answered* | whether the group was right |
+| **Prioritization and scheduling** | anneal over candidates with `/facil optimize`, score trust-weighted, settle on a closure | that a room reaches a defensible ordering, and the cost of getting there | optimality — a metaheuristic, not a solver |
+| **Multi-stakeholder governance** | the [RhoGov pilot kit](../scripts/rhogov-pilot-kit/README.md), a two-week bounded decision with frozen measurement | whether a group holds a commitment for two weeks under a cap | anything about organizations at scale from one cohort |
 | **Agents in the room** | a facilitator, scribe or skeptic with a human-sponsored, revocable grant | whether an agent changes who participates, and whether anyone can revoke it mid-flight | whether the agent is trustworthy in general |
-| **Analogical listening** | a listener that extends a partial mapping instead of averaging (the 2 × 2 × 2 factorial now in preparation) | whether a listener closes a relation a vote cannot | semantic truth — the proof is about the mapping, not the meaning |
-| **Knowledge work with dissent** | wiki pages that can be forked under an author's own name | whether dissent survives a ratified decision | whether the dissent was correct |
+| **Onboarding a group to a shared tool** | a [collaborative learning](../CollaborativeLearningCaseStudy.md) session where every peer runs the same commands against their own kernel | where groups actually get blocked, and whether the block is the person or the design | whether the tool is *good*, only whether it is learnable |
+| **Dissent-preserving knowledge work** | wiki pages that can be forked under an author's own name | whether dissent survives a ratified decision | whether the dissent was correct |
+
+## The tools, and what a trial owes each one
+
+The mission is not carried by one repo. These are the pieces a trial can be run against — and **each
+of them still needs a session with an observer in the room** before we claim anything about it.
+
+| Tool | What it is | What a trial can test in it |
+|---|---|---|
+| [**quantum-os**](https://github.com/rhovision-org/quantum-os) | P2P rooms: a shared ZFA process, decisions, polls, lemmas, agents | everything above — it is the room the other tools run inside |
+| [**rhogov**](https://github.com/rhovision-org/rhogov) | On-chain governance on Rholo: communities, groups, ranked and approval votes, liquid democracy, web of trust, censure, inbox | whether trust-weighted voting changes a real outcome; whether censure is ever used, and on what; whether a delegation is revoked or left standing |
+| [**rgov**](https://github.com/rhovision-org/rgov) | The 2017–21 liquid-democracy demo that rhogov succeeds; does not run against current contracts | historical only — a prior, not a live trial target |
+| [**r-gen**](https://github.com/rhovision-org/r-gen) | Rholang contracts + Lean model for the CoEngineers/Ingenesist vision: work becomes a claim, validation is its quality | whether a group validates each other's claims honestly when the stake is their own — **devnet, no real value** |
+| [**FreeTrust**](https://github.com/rhovision-org/FreeTrust) | Umbrella vision for voluntary web-of-trust identity; maps each capability to the project that now builds it | which link in the trust chain a group actually relies on, and which one it ignores |
+| [**rho-observer**](https://github.com/rhovision-org/rho-observer) | Read-only multi-node finality evidence — which block should an app read | not a group trial: a network-evidence trial, run alongside |
+
+The remaining on-chain tool suite — `r-share` (booking and rental primitives), `r-sure` (insurance
+syndicates and claims), `r-cash` (payments), `r-print` (newspaper and magazine primitives), `r-bridge`
+(cross-chain), `r-wallet`, `BYOID` (verifiable credentials), `rho-weave`, `rho-forge` and
+`rhobuilder*` — is **unassessed**. Each is a candidate for one bounded session. A tool joins this
+table with a preregistered question and an observer record, and not before.
 
 ## How one trial runs
 
-Borrowed from the [pilot kit](../scripts/rhogov-pilot-kit/README.md), which already encodes these
-as a measurement contract. The parts that matter generally:
+Borrowed from the [pilot kit](../scripts/rhogov-pilot-kit/README.md), which already encodes these as a
+measurement contract. The parts that matter generally:
 
-1. **Pre-register before you look.** Freeze the question, the arms, the metric and the kill condition
-   in a commit or a file. Data read before preregistration is not a trial.
+1. **Pre-register before you look.** Freeze the question, the arms, the metric and the kill condition.
+   In a room this is not a separate step: it is the text of `/observer start`, which the observer
+   records as the first signed event. Data read before preregistration is not a trial.
 2. **Fix the window in advance.** 14 days for a governance pilot; a single session for an ideation
    comparison. Issue creation does not start the window — agreement does.
-3. **Measure the first attempt.** Record retries, but a later success never replaces the first
-   attempt. Assistance disqualifies a qualifying success.
-4. **Self-report is not verification.** Evidence has to be receipt-checked or observed by someone
-   else. Disputed or unavailable evidence stays unresolved, and unresolved is not failure.
-5. **Three distinct people on the same step is a design finding.** It triggers an advisory review;
-   one person's repeated attempts count once.
+3. **Measure the first attempt.** Record retries, but a later success never replaces the first attempt.
+   Assistance disqualifies a qualifying success.
+4. **Self-report is not verification.** Evidence has to be receipt-checked or observed by someone else.
+   Unresolved is not failure.
+5. **Three distinct people on the same step is a design finding.** It triggers an advisory review; one
+   person's repeated attempts count once.
 6. **Count team hours**, including recruitment, preparation and review. Hitting the cap pauses the
    pilot for a human decision rather than quietly extending it.
-7. **Amend by appending.** A change adds a linked version; the original targets stay fixed for that
-   pilot. A different cohort or target is a different pilot.
+7. **Amend by appending.** A change adds a linked version; the original targets stay fixed. A different
+   cohort or target is a different pilot.
 
 ## Data, consent and privacy
 
 Rooms are local-first, and browsers keep their own records:
 
-- **Storage is not encrypted.** Use pseudonyms. Do not enter wallet secrets or identifying details
-  about participants.
-- **Agree who may see raw observations** before the session, not after.
-- **Export and hand over a JSON backup** when moving records between browsers or to a reviewer.
-  Hosted and offline copies are separate.
+- **Storage is not encrypted.** Use pseudonyms. Do not enter wallet secrets or identifying details.
+- **Agree who may see raw observations** before the session, not after. An observer's `.events.jsonl`
+  is raw: it holds every message and every ballot.
+- **Export and hand over the record** when a trial ends; the observer's record is the one to keep.
 - A participant can leave, and leaving withdraws no governance delegation automatically — that takes
-  its own command.
-
-## Where the code stands
-
-The substrate these trials need is in review, not in `work`. This page is submitted as a draft and
-is meant to land **after** the pieces it summarizes.
-
-| Capability | Command | Pull request |
-|---|---|---|
-| Charter: voluntary collective intelligence | surfaces under `/facil chair` | #374 |
-| Sealed ideation (the C39 arm) | `/ideate open\|commit\|reveal\|poll\|status` | #375 |
-| Voluntary, revocable membership and self-exit | `/gov member`, `/room leave` | #381 |
-| Human-sponsored grants for privileged agent actions | owner-bound grant/revoke | #382 |
-| Consent decisions with reasoned objections | `/consent` | #383 |
-| Signed deliberation evidence and scoped trust views | provenance on room records | #384 |
-| Pareto efficiency rules | — | #404 |
-| Listener controller, 2 × 2 × 2 factorial | — | #322, #394 |
-| Cooperative closure: provenance, certificates, listener | — | #356 |
-
-Until those land, the honest description of a trial run today is *a rehearsal*: the mechanics work,
-the measurement does not yet have its substrate.
+  its own command. Say so when you invite people, since C39's exit right is the point.
 
 ## How to participate
 
@@ -148,45 +316,58 @@ people who will disagree competently.
 | Role | What you do | Time |
 |---|---|---|
 | **Participant** | join a room, answer the question, commit before reading others | one session |
+| **Observer** | run `--role observer`, type the pre-registration, stay silent, keep the record | one session |
 | **Facilitator** | open the round, hold the window, keep the kill condition in view | one session, plus prep |
-| **Scribe** | record the arm, the metric, the anomalies and the team hours | the session |
-| **Skeptic** | argue that the result is an artifact — anchoring, self-selection, one loud person | the session |
-| **Reviewer** | check the evidence against the preregistration after the fact | an hour, later |
-| **Builder** | fix what the trial exposes; the [Contributing](#contributing-what-is-actually-useful) list is real | open-ended |
+| **Skeptic** | argue the result is an artifact — anchoring, self-selection, one loud person, novelty | the session |
+| **Reviewer** | score the record against the preregistration; accept *not testable* as an answer | an hour, later |
+| **Builder** | fix what the trial exposes | open-ended |
 
 **What to bring:** a question with a checkable answer, or a real decision you actually have to make;
-three or more people; about 90 minutes; and a willingness to be recorded under a pseudonym.
+two other people (three humans plus an observer is the practical room on the free server); about 90
+minutes; and a willingness to be recorded under a pseudonym.
 
 **First session, concretely:**
 
-1. Open a room: <https://rhovision-org.github.io/quantum-os/> — no account, the link is the room.
-2. Share the link. Confirm everyone appears in **Peers**.
-3. `/ideate open <your question>` to start a sealed round.
-4. Everyone `/ideate commit` before anyone `/ideate reveal`. This ordering is the experiment.
+1. Start the observer: `node agent.mjs --role observer` beside the peers, or `/agent add` with the
+   `observer` role in the browser.
+2. Open a room: <https://rhovision-org.github.io/quantum-os/> — no account, the link is the room. Share
+   it; confirm everyone appears in **Peers**.
+3. `/observer start <label> predict: …` — **this is the pre-registration.** Say what you expect before
+   anyone speaks.
+4. `/ideate open <your question>`; everyone `/ideate commit` before anyone `/ideate reveal`. That
+   ordering is the experiment.
 5. `/ideate poll` to decide among the revealed ideas, then `/lemma` the outcome and `/persist` it.
-6. Export, and file what happened.
+6. `/observer stop`, then `/observer summarize` and `/observer publish` so the room can `/lemma` the
+   reading.
+7. Keep the record, and file what happened.
 
-**Report it** as an issue with: the question, the arm, the metric as frozen, the raw export, what
-surprised you, and what the kill condition says. A trial that kills its own hypothesis is a
-successful trial and we will say so in the issue.
+**Report it** as an issue with: the question, the arm, the metric as frozen, the observer record, what
+surprised you, and what the summary says against the prediction. A trial that kills its own hypothesis
+is a successful trial, and we will say so in the issue.
 
-**Contribute theory:** the doc mismatches are as valuable as the proofs. If a page in QLF
-overstates what the Lean actually shows, that is a bug — the
+**Contribute theory:** doc mismatches are as valuable as proofs. If a page in QLF overstates what the
+Lean shows, that is a bug — the
 [contributing list](https://github.com/rhovision-org/quantum-logical-framework#contributing) is
 exactly that request.
 
 ## What this page will not do
 
 - It will not claim results. There are none yet.
-- It will not turn a norm into a theorem. Exit, forking and no-compelled-labor are **commitments** of
-  the charter, not consequences of ZFA.
-- It will not claim that blindness equals independence. Sealing a round removes anchoring; shared
-  priors survive it.
+- It will not turn a norm into a theorem. Exit, forking, censure and no-compelled-labor are
+  **commitments** of the charter and product decisions, not consequences of ZFA.
+- It will not claim we can beat a bully who holds the platform. These tools give a group a record and a
+  lever; they do not give it power it does not have. A group that cannot exit, fork or withhold is not
+  protected by a proof about closures.
+- It will not claim that blindness equals independence. Sealing a round removes anchoring; shared priors
+  survive it.
 - It will not model trust. Trust calibration and Sybil resistance are not in the theory yet, and a
   room's trust weights are a design choice, not a result.
+- It will not let an observer steer. If an observer's summary changes what the room does before the
+  trial closes, the trial is void — that is what "silent" is protecting.
 
 ## See also
 
+[Game_Theory_QLF.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Game_Theory_QLF.md) ·
 [Cooperative_Intelligence.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Cooperative_Intelligence.md) ·
 [Social_Principles.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Social_Principles.md) ·
 [Requisite_Variety.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Requisite_Variety.md) ·
@@ -197,6 +378,7 @@ exactly that request.
 [Collective Optimization](../Collective_Optimization.md) ·
 [Room Best Practices](../Room_Best_Practices.md) ·
 [Live Testing](../Live_Testing.md) ·
+[agents](../scripts/qos-cli/README.md) ·
 [sealed ideation](sealed-ideation.md) ·
 [success frameworks](success-frameworks.md) ·
 [commands](commands.md)
