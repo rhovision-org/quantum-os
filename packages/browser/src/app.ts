@@ -924,9 +924,9 @@ function saveNotes(): void {
   localStorage.setItem(`qos-channel-subs-${room}`,     JSON.stringify(Array.from(channelSubscriptions)));
 }
 
-function saveDyncap(): void {
+function saveDyncap(ctx = activeRoom): void {
   if (dyncapState) localStorage.setItem("qos-dyncap-state", serializeState(dyncapState));
-  localStorage.setItem(`qos-dyncap-chains-${activeRoom.roomId}`, serializeChain(dyncapChains));
+  localStorage.setItem(`qos-dyncap-chains-${ctx.roomId}`, serializeChain(ctx.dyncapChains));
 }
 
 async function loadDyncap(): Promise<void> {
@@ -958,12 +958,14 @@ function signedBroadcast(envelope: Record<string, unknown>): void {
 function signedSend(peerId: string, envelope: Record<string, unknown>): boolean {
   // For direct sends we return synchronously (false if no peer/channel);
   // signing is queued and fires on the same channel.
-  if (!qpeer) return false;
+  const ctx = activeRoom, peer = ctx.qpeer, identity = dyncapState;
+  if (!peer) return false;
   signQueue = signQueue.then(async () => {
-    if (!qpeer || !dyncapState) return;
-    const dyncap = await signEnvelope(dyncapState, activeRoom.roomId, envelope);
-    saveDyncap();
-    qpeer.send(peerId, { ...envelope, dyncap });
+    if (!identity || dyncapState !== identity || ctx.qpeer !== peer) return;
+    const dyncap = await signEnvelope(identity, ctx.roomId, envelope);
+    if (dyncapState !== identity || ctx.qpeer !== peer) return;
+    saveDyncap(ctx);
+    peer.send(peerId, { ...envelope, dyncap });
   }).catch(() => { /* swallow */ });
   return true;
 }
@@ -8137,6 +8139,7 @@ async function connect(): Promise<void> {
   // after connect() returns — by which point `net` (built just below, from
   // `newPeer` itself) is assigned. See docs/connection.md "posix-net".
   let net: PosixNet;
+  const receivedJournal = new Set<string>();
   const newPeer = new QOSPeer({
     signalingUrl,
     roomId,
@@ -9269,6 +9272,29 @@ async function connect(): Promise<void> {
           if (changed) { saveGroups(); renderGroups(); }
           return;
         }
+        if (d.kind === "qos-journal-sync") {
+          if (ctx.qpeer !== newPeer || receivedJournal.has(from)) return;
+          const author = ctx.dyncapChains.get(from);
+          if (!author || author.contested) return;
+          const qos = qosCommandFor(ctx);
+          if (!qos) return;
+          receivedJournal.add(from);
+          const report = (message: string) => {
+            if (ctx.qpeer !== newPeer) return;
+            const previousRoom = activeRoom;
+            setActiveRoom(ctx);
+            try { addMessage("", message, "system"); } finally { setActiveRoom(previousRoom); }
+          };
+          if (d.events === null) {
+            report("Peer QOS journal exceeds the automatic recovery limit");
+            return;
+          }
+          void qos.recoverPeerJournal(from, author.anchor, d.events).then(added => {
+            if (added === null) report("Refused part or all of a peer QOS journal");
+            else if (added > 0) report(`Recovered ${added} QOS events from a peer`);
+          }).catch(() => report("Peer QOS journal recovery failed"));
+          return;
+        }
         if (d.kind === "qos-event") {
           const qos = qosCommandFor(ctx);
           if (!qos) return;
@@ -9369,6 +9395,16 @@ async function connect(): Promise<void> {
         peers.add(peerId);
         renderPeers();
         signedSend(peerId, { kind: "name", name: myName });
+        const identity = dyncapState;
+        const qos = qosCommandFor(ctx);
+        if (qos) {
+          // Queue the author handshake first. Wait for persisted history without
+          // holding up the remaining room sync or using another room's transport.
+          void Promise.all([signQueue, qos.ownJournalForPeer()]).then(([, events]) => {
+            if (ctx.qpeer !== newPeer || dyncapState !== identity || events?.length === 0) return;
+            newPeer.send(peerId, { kind: "qos-journal-sync", events });
+          }).catch(() => { /* An unreadable local journal cannot supply history. */ });
+        }
         // The conversation so far, as this browser saw it, so a joiner reads
         // the room from where it is rather than from an empty screen.
         const said = transcriptForSync(chatLinesForSync());
@@ -9455,6 +9491,7 @@ async function connect(): Promise<void> {
         try {
           pendingLeaves.delete(id);
           peers.delete(id);
+          receivedJournal.delete(id);
           // Their bytes left with them: availability is about who is here, and
           // a departed holder listed as one is the broken link this design is
           // built to avoid.

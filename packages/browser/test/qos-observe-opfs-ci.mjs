@@ -12,29 +12,36 @@ const url=origin+"/quantum-os/?signal="+encodeURIComponent("wss://127.0.0.1:5173
 
 const browser=await chromium.launch({headless:true,args:["--no-sandbox","--disable-dev-shm-usage"]});
 const context=await browser.newContext({ignoreHTTPSErrors:true});
+const readerContext=await browser.newContext({ignoreHTTPSErrors:true});
 let rpc=0,stage="initialize";
 const checks=[];
 const check=(label,c)=>{assert.ok(c,label);checks.push(label);console.log("PASS: "+label);};
 // All HTTP requests outside the disposable browser origin are refused. Count
 // attempted RPCs during the actual local command/reload acceptance interval.
 let countRpc=false;
-await context.route("**/*",async route=>{
+const routeRequest=async route=>{
  const u=new URL(route.request().url());
  if(countRpc&&(u.pathname.includes("/api/")||u.pathname.startsWith("/rnode")))rpc++;
  if(u.protocol==="http:"||u.protocol==="https:"){
    if(u.origin!==origin){await route.abort();return;}
  }
  await route.continue();
-});
-async function open(){
- const page=await context.newPage();
+};
+await context.route("**/*",routeRequest);
+await readerContext.route("**/*",routeRequest);
+async function open(profile=context,connect=true){
+ const page=await profile.newPage();
  await page.goto(url,{waitUntil:"domcontentloaded",timeout:45000});
  await page.waitForFunction(()=>document.querySelector("#my-id")?.textContent?.startsWith("cap:peer:")??false,null,{timeout:60000});
+ if(!connect)return page;
+ await joinRoom(page);
+ return page;
+}
+async function joinRoom(page){
  if(!await page.locator("#status-dot").evaluate(n=>n.classList.contains("connected"))){
    await page.locator("#connect-btn").click();
  }
  await page.waitForFunction(()=>document.querySelector("#status-dot")?.classList.contains("connected")??false,null,{timeout:30000});
- return page;
 }
 async function command(page,text,needle){
  const prior=await page.locator("#messages .msg").allTextContents();
@@ -87,8 +94,22 @@ try{
  const restored=await command(page,"/restore checkpoint","restored branch checkpoint ·");
  check("snapshot persists and verifies across page destruction",restored.includes(base.digest));
  check("restore never replaces original persisted history",(await journal(page)).raw===after.raw);
+ stage="empty peer journal";
+ const reader=await open(readerContext,false);
+ check("independent peer starts without a local checkpoint",await reader.evaluate(()=>
+   !Object.keys(localStorage).some(key=>key.startsWith("qos-journal-v1:"))));
+ await joinRoom(reader);
+ await reader.getByText(/^Recovered \d+ QOS events from a peer$/).waitFor({timeout:30000});
+ const authorHashes=JSON.parse(after.raw).map(event=>event.hash).sort();
+ const readerHashes=JSON.parse((await journal(reader)).raw).map(event=>event.hash).sort();
+ check("independent peer received the same admitted event set",JSON.stringify(readerHashes)===JSON.stringify(authorHashes));
+ check("independent peer reconstructed the author's state digest",(await stat(reader)).digest===live.digest);
+ check("serving peer history leaves the author's journal unchanged",(await journal(page)).raw===after.raw);
+ await reader.close();
+ const reopened=await open(readerContext);
+ check("peer-recovered journal survives a fresh page",(await stat(reopened)).digest===live.digest);
  check("inspection and isolated recovery issue zero chain RPC",rpc===0);
  await writeFile("qos285-opfs-evidence.json",JSON.stringify({schema:"qos.recovery.browser-witness/1",commit:process.env.GITHUB_SHA,run_id:process.env.GITHUB_RUN_ID,
- base_digest:base.digest,live_digest:live.digest,chain_rpc_attempts:rpc,checks,verdict:"PASS",scope:"actual browser snapshot and local isolated replay continuation; original journal preserved"},null,2)+"\n");
+ base_digest:base.digest,live_digest:live.digest,chain_rpc_attempts:rpc,checks,verdict:"PASS",scope:"Browser snapshot, isolated replay, and journal recovery from its connected author"},null,2)+"\n");
 }catch(e){console.error("browser recovery failed at "+stage+": "+e.name);throw e;}
-finally{await context.close();await browser.close();}
+finally{await readerContext.close();await context.close();await browser.close();}
