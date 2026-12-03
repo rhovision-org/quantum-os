@@ -34,7 +34,7 @@ import { newDynCapState, signEnvelope, serializeState, deserializeState } from "
 import { makeAdvisor } from "./facilitator-advisor.mjs";
 import { loadProvider } from "./ai-providers/index.mjs";
 import { loadSkill, listSkills, standardSkills } from "./skills.mjs";
-import { answerFromKnowledge } from "./facilitator-faq.mjs";
+import { answerFromKnowledge, VOLUNTARY_CHARTER_NOTICE } from "./facilitator-faq.mjs";
 import { createGameRecorder, compactForPrompt, trustWeightsFromGroups } from "./game-log.mjs";
 import { ROLES, DEFAULT_ROLE, resolveRole, dutiesOf, attendOf } from "./agent-roles.mjs";
 import { mentionContext } from "./mentions.mjs";
@@ -876,7 +876,7 @@ export async function run(args) {
     if (!advisor.enabled) { reply(`I'd need AI mode to chair — start me with \`--ai\` and a provider (\`--ai-backend claude-code\` for a Claude plan, \`deepseek\` with \`DEEPSEEK_API_KEY\`, or \`ANTHROPIC_API_KEY\`).`, "chairnoai", 20_000); return; }
     chair = { topic: topic.slice(0, 200), phaseIdx: 0, phase: PHASES[0], startedAt: Date.now(), phaseStartedAt: Date.now(), collected: Object.fromEntries(COLLECT_PHASES.map((p) => [p, []])), synthesis: {}, busy: false };
     console.log(`${TAG} chair: started "${chair.topic}"`);
-    reply(PHASE_PROMPT.define(chair.topic), null, 0);
+    reply(`${PHASE_PROMPT.define(chair.topic)}\n\n${VOLUNTARY_CHARTER_NOTICE}`, null, 0);
   }
   // Synthesize the phase being left (neutral summary), post it, and stash it for closure.
   async function synthesizePhase(phase) {
