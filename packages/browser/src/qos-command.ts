@@ -29,6 +29,18 @@ import {
   type QosTransport,
 } from "./qos-process.js";
 
+// Keep a single batch well below the encrypted relay frame limit.
+const JOURNAL_SYNC_MAX_EVENTS = 64;
+const JOURNAL_SYNC_MAX_BYTES = 64 * 1024;
+function journalBatchFits(events: unknown[]): boolean {
+  if (events.length > JOURNAL_SYNC_MAX_EVENTS) return false;
+  try {
+    return new TextEncoder().encode(JSON.stringify(events)).byteLength <= JOURNAL_SYNC_MAX_BYTES;
+  } catch {
+    return false;
+  }
+}
+
 export interface QosCommandHost {
   roomId: string;
   identity: DynCapState;
@@ -122,6 +134,48 @@ export class QosCommand {
   async view(ref: string): Promise<QosProcessView | null> {
     const entry = this.resolve(ref);
     return entry ? this.room.view(entry.id) : null;
+  }
+
+  /** null means the author's history exceeds the one-frame transfer budget. */
+  async ownJournalForPeer(): Promise<QosEvent[] | null> {
+    await this.restored;
+    const events = this.room.log.events().filter(event => event.source === this.host.identity.anchor);
+    return journalBatchFits(events) ? events : null;
+  }
+
+  /** The caller supplies the room transport's pinned anchor for this peer. */
+  recoverPeerJournal(from: string, anchor: string, input: unknown): Promise<number | null> {
+    if (!Array.isArray(input) || !journalBatchFits(input)) return Promise.resolve(null);
+    const events: QosEvent[] = [];
+    for (const raw of input) {
+      const event = parseQosEvent(raw);
+      if (!event || event.source !== anchor || event.dyncap.anchor !== anchor) return Promise.resolve(null);
+      events.push(event);
+    }
+
+    const recovery = this.commandQueue.then(async () => {
+      await this.restored;
+      let added = 0;
+      let refused = false;
+      let forked = false;
+      for (const event of events) {
+        const result = await this.room.log.ingest(event);
+        if (!result.ok) {
+          refused = true;
+          forked ||= result.fork === true;
+        } else if (!result.duplicate) {
+          added++;
+          this.track(event, from);
+        }
+      }
+      if (added || forked) {
+        this.saveJournal();
+        await this.reconcileDevices();
+      }
+      return refused ? null : added;
+    });
+    this.commandQueue = recovery.then(() => undefined, () => undefined);
+    return recovery;
   }
 
   /** Feed one inbound QOS envelope. Returns true when it was accepted or known. */
