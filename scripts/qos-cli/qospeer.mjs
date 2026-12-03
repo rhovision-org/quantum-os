@@ -1,3 +1,4 @@
+import { SyncBudget } from "../../packages/browser/src/sync-bounds.mjs";
 // Reusable persistent QuantumOS peer for Node — the reconnecting analog of
 // packages/browser/src/peer.ts, on `ws` + `werift`.
 //
@@ -78,6 +79,7 @@ export class QOSPeer {
     this.roster = new Set();              // who the server says is in the room
     this.pins = new Set();                // peers we always want a direct link to
     this.pruneTimers = new Map();         // grace-then-close timers, see _reconcilePrune
+    this.syncIngressBudget=new SyncBudget();
     this.seenRelay = new Set();           // flood dedupe, see _handleRelay
     this._relayCounter = 0;
     // Per-instance nonce: `${peerId}:${counter}` alone is not unique across a
@@ -350,6 +352,7 @@ export class QOSPeer {
     this._openChain = this._openChain.then(async () => {
       const obj = await open(key, msg.from, msg.payload);
       if (obj === null || this._disconnected) return;
+      if(!this.syncIngressBudget.admit(msg.from,obj))return;
       this.config.onMessage?.(msg.from, obj);
     }).catch((e) => this.config.onError?.(e));
   }
@@ -538,6 +541,7 @@ export class QOSPeer {
       // A tagged flood — either a broadcast, or a directed send() to a peer
       // we have no direct link to. Untagged is a direct message, unchanged.
       if (d && typeof d === "object" && typeof d._relayId === "string") { this._handleRelay(remoteId, d); return; }
+      if(!this.syncIngressBudget.admit(remoteId,d))return;
       this.config.onMessage?.(remoteId, d);
     };
     // werift exposes inbound as `onMessage` (an Event); browsers use `onmessage`.
@@ -557,6 +561,7 @@ export class QOSPeer {
   _handleRelay(fromPeerId, data) {
     const relayId = data._relayId;
     if (this.seenRelay.has(relayId)) return;
+    if(!this.syncIngressBudget.admit(fromPeerId,data))return;
     this.seenRelay.add(relayId);
     if (this.seenRelay.size > SEEN_RELAY_MAX) this.seenRelay.clear();
 

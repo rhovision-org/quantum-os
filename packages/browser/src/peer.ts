@@ -1,3 +1,4 @@
+import { SyncBudget } from "./sync-bounds.mjs";
 import { generateCapability, validateCapability } from "./zfa.js";
 import { roomIdFor, deriveRoomKey, seal, open } from "./room-crypto.js";
 
@@ -737,6 +738,7 @@ export class QOSPeer {
       const obj = await open(key, msg.from, msg.payload);
       if (obj === null) { console.warn(`[qos-peer] dropped a frame from ${msg.from.slice(-8)} that did not open`); return; }
       if (this._disconnected) return;
+      if(!this.syncIngressBudget.admit(msg.from,obj))return;
       this.config.onMessage?.(msg.from, obj);
     }).catch((e) => console.warn("[qos-peer] open failed", e));
   }
@@ -1372,6 +1374,7 @@ export class QOSPeer {
         this.handleRelay(peerId, data as Record<string, unknown>);
         return;
       }
+      if(!this.syncIngressBudget.admit(peerId,data))return;
       this.config.onMessage?.(peerId, data);
     };
   }
@@ -1386,9 +1389,11 @@ export class QOSPeer {
    * peers who aren't the target. `_from` is who actually sent it — not
    * `fromPeerId`, which is only the last hop.
    */
+  private readonly syncIngressBudget=new SyncBudget();
   private handleRelay(fromPeerId: string, data: Record<string, unknown>): void {
     const relayId = data._relayId as string;
     if (this.seenRelay.has(relayId)) return;
+    if(!this.syncIngressBudget.admit(fromPeerId,data))return;
     this.seenRelay.add(relayId);
     if (this.seenRelay.size > QOSPeer.SEEN_RELAY_MAX) this.seenRelay.clear();
 

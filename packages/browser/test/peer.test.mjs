@@ -526,6 +526,20 @@ many.disconnect();
         !("_relayId" in relayDelivered[0].d) && !("_hops" in relayDelivered[0].d),
         JSON.stringify(relayDelivered[0].d));
 
+  // The actual relay receive path rejects an excessive sync before the
+  // application and before any onward send, even for a third-party target.
+  relayDelivered.length=0;sentTo.set("nb1",[]);sentTo.set("nb2",[]);
+  const fixture={name:"bounded fixture",twists:"^v"};
+  solo.handleRelay("nb1",{kind:"sync-lemmas",entries:Array(257).fill(fixture),
+    _relayId:"sync-rejected",_hops:2,_from:"far1",_relayTo:"somewhere"});
+  check("oversized sync is neither delivered nor forwarded",
+    relayDelivered.length===0&&sentTo.get("nb2").length===0,"oversize");
+  solo.handleRelay("nb1",{kind:"sync-lemmas",entries:[fixture],
+    _relayId:"sync-allowed",_hops:2,_from:"far1"});
+  check("legacy bounded sync still relays and delivers normally",
+    relayDelivered.length===1&&sentTo.get("nb2").length===1,"bounded");
+  relayDelivered.length=0;
+
   // A bulk send needs a direct channel: megabytes do not flood through
   // neighbors, and never through the relay.
   sentTo.set("nb1", []); sentTo.set("nb2", []);
@@ -609,6 +623,17 @@ many.disconnect();
   deliver({ type: "data", roomId: wire, from: "cp-other", payload: await seal(otherKey, "cp-other", { kind: "chat", text: "x" }) });
   await settle();
   check("a frame from another room's key does not open", got.length === 0, JSON.stringify(got));
+
+  const syncEntry={name:"bounded fixture",twists:"^v"};
+  deliver({type:"data",roomId:wire,from:"cp-other",payload:await seal(key,"cp-other",
+    {kind:"sync-lemmas",entries:Array(257).fill(syncEntry)})});
+  await settle();
+  check("sealed oversized snapshot is rejected before the app",got.length===0,JSON.stringify(got));
+  deliver({type:"data",roomId:wire,from:"cp-other",payload:await seal(key,"cp-other",
+    {kind:"sync-lemmas",entries:[syncEntry]})});
+  await settle();
+  check("sealed bounded snapshot still reaches the app",got.length===1&&got[0].d.kind==="sync-lemmas",JSON.stringify(got));
+  got.length=0;
 
   // Presence and the handshake come from the server, not from WebRTC.
   ready.length = 0;
