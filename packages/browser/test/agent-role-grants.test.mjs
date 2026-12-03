@@ -11,6 +11,10 @@ import { build } from "esbuild";
 
 import { roleControlBytes } from "../src/agent-role-wire.mjs";
 import { createAgentRoleGrants } from "../../../scripts/qos-cli/agent-role-grants.mjs";
+// The sandbox below evaluates real slices of agent.mjs, so anything those slices
+// close over has to exist in its context. The charter notice is imported from the
+// FAQ module rather than restated, so the test cannot drift from the real text.
+import { VOLUNTARY_CHARTER_NOTICE } from "../../../scripts/qos-cli/facilitator-faq.mjs";
 
 const bundle = await build({
   entryPoints: [fileURLToPath(new URL("../../../scripts/qos-cli/rholang-client.mjs", import.meta.url))],
@@ -126,6 +130,7 @@ test("ordinary facilitation and attributed publication do not require a sponsor"
     chair: null, CMD: "facil", TAG: "[fixture]", myName: "Facilitator",
     PHASES: ["define", "closure"], COLLECT_PHASES: ["define"],
     PHASE_PROMPT: { define: topic => "Define: " + topic },
+    VOLUNTARY_CHARTER_NOTICE,
     advisor: { enabled: true, advise: async () => "This is a proposal." },
     cap: text => text, path, stateDir: "/fixture", roomHex: "room",
     identity: { peerId: "facilitator-peer" }, console: { log() {}, error() {} },
