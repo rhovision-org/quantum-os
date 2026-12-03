@@ -476,6 +476,31 @@ Rules the ruleset enforces on `main`: no deletion, no force-push, a PR is requir
 checks (`Document network`, `Rust tests`, `WASM build + TypeScript`) must pass. There are no bypass
 actors, so this applies to admins too. Auto-merge and delete-branch-on-merge are on.
 
+#### Running a sync: never put `work` on the PR
+
+`delete_branch_on_merge` is on, so **a sync PR whose head is `work` deletes `work` when it merges**.
+That is not hypothetical: #410 did exactly that, and GitHub then auto-retargeted 16 open PRs from
+`work` to `main` (restored by hand, and `work` recreated at `main`'s tip — content was identical
+because the sync had just merged). Sync from a throwaway branch instead:
+
+```bash
+git fetch origin
+git switch -c "sync/main-$(date +%Y%m%d)" origin/work
+git push -u origin HEAD
+gh pr create --base main --head "sync/main-$(date +%Y%m%d)" \
+  --title "Sync work into main" --body "..."
+gh pr merge <n> --merge        # deletes sync/main-YYYYMMDD; work survives
+```
+
+If `work` is ever deleted anyway, recreate it at `main`'s tip and retarget open PRs back:
+
+```bash
+gh api -X POST repos/rhovision-org/quantum-os/git/refs \
+  -f ref=refs/heads/work -f sha="$(git rev-parse origin/main)"
+gh pr list --state open --json number,baseRefName \
+  -q '.[] | select(.baseRefName=="main") | .number' | xargs -I{} gh pr edit {} --base work
+```
+
 **Stacked PRs: retargeting is not re-testing.** A PR's checks are attached to its head commit, so
 changing its base with `gh pr edit <n> --base work` does **not** re-run CI — a stale green will sit
 next to a base it was never tested against. After retargeting, **rebase and push** (a new commit
