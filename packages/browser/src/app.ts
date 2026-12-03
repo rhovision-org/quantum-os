@@ -936,9 +936,9 @@ function saveNotes(): void {
   localStorage.setItem(`qos-channel-subs-${room}`,     JSON.stringify(Array.from(channelSubscriptions)));
 }
 
-function saveDyncap(): void {
+function saveDyncap(ctx = activeRoom): void {
   if (dyncapState) localStorage.setItem("qos-dyncap-state", serializeState(dyncapState));
-  localStorage.setItem(`qos-dyncap-chains-${activeRoom.roomId}`, serializeChain(dyncapChains));
+  localStorage.setItem(`qos-dyncap-chains-${ctx.roomId}`, serializeChain(ctx.dyncapChains));
 }
 
 async function loadDyncap(): Promise<void> {
@@ -964,7 +964,7 @@ function signedBroadcast(envelope: Record<string, unknown>): void {
     if(!identity){peer.broadcast(envelope);return;}
     const dyncap=await signEnvelope(identity,ctx.roomId,envelope);
     if(ctx.qpeer!==peer||dyncapState!==identity)return;
-    inRoom(ctx,saveDyncap);
+    saveDyncap(ctx);
     peer.broadcast({...envelope,dyncap});
   }).catch(() => { /* swallow signing errors so the queue keeps moving */ });
 }
@@ -972,14 +972,14 @@ function signedBroadcast(envelope: Record<string, unknown>): void {
 function signedSend(peerId: string, envelope: Record<string, unknown>): boolean {
   // For direct sends we return synchronously (false if no peer/channel);
   // signing is queued and fires on the same channel.
-  const ctx=activeRoom, peer=qpeer, identity=dyncapState;
+  const ctx = activeRoom, peer = ctx.qpeer, identity = dyncapState;
   if (!peer) return false;
   signQueue = signQueue.then(async () => {
-    if(!identity||ctx.qpeer!==peer||dyncapState!==identity)return;
-    const dyncap=await signEnvelope(identity,ctx.roomId,envelope);
-    if(ctx.qpeer!==peer||dyncapState!==identity)return;
-    inRoom(ctx,saveDyncap);
-    peer.send(peerId,{...envelope,dyncap});
+    if (!identity || dyncapState !== identity || ctx.qpeer !== peer) return;
+    const dyncap = await signEnvelope(identity, ctx.roomId, envelope);
+    if (dyncapState !== identity || ctx.qpeer !== peer) return;
+    saveDyncap(ctx);
+    peer.send(peerId, { ...envelope, dyncap });
   }).catch(() => { /* swallow */ });
   return true;
 }
