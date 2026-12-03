@@ -190,11 +190,252 @@ Like the daemon, it only relays what is live — run it long-lived for a standin
 link (it auto-reconnects), and pair it with a memory daemon per room for
 durable cross-room state. See [`../../Room_Bridges.md`](../../Room_Bridges.md).
 
+## Relay chat to an external stdio worker (`exec-worker.mjs`)
+
+Some tools should be able to announce a verifiable artifact and collect a
+verification result without q-os learning a new event type. `exec-worker.mjs`
+(issue [#364](https://github.com/rhovision-org/quantum-os/issues/364)) is a
+generic carrier for that: it joins a room as an ordinary peer, sends only
+`{kind:"name"}` and `{kind:"chat"}`, and relays a small JSONL protocol between
+chat and an external command over stdin/stdout. It publishes no lemma or anchor,
+writes no chain state, and gives the command no capability: the child gets a
+minimal environment (never `QOS_*`, so never the room capability), and the relay
+envelope is scrubbed for `cap:` tokens in both directions — including after JSON
+decoding. It
+does not depend on any particular tool — azoth, the motivating producer, is only
+the default suggestion. The worker is **trusted local code**: it runs with your
+filesystem and network access, and the carrier is not a sandbox (see the safety
+note at the end of this section).
+
+```bash
+# Publish a packet's messages and an independent verify-result, then relay any
+# qos-relay/1 request a peer posts. (The azoth worker is a follow-up in azoth.)
+node exec-worker.mjs \
+  --room "cap:room:…" \
+  --name "qos-pump" \
+  --packet artifacts/qos/qos-pump \
+  --rgen antoine=artifacts/rgen/antoine \
+  --command "python -m azoth.qos worker --stdio"
+
+# Offline: no room, no dependencies — feed chat lines on stdin, read rendered
+# lines on stdout:
+node exec-worker.mjs --dry-run --packet <dir> --command "<worker>"
+```
+
+Rooms are p2p, so the packet is published when a peer is present. If none is
+reached within `--wait` (default 15000 ms) the relay exits `2`.
+
+### The carrier (`qos-relay/1`)
+
+An application envelope inside ordinary chat, **not** a `qos.event/1` type:
+
+```
+[<packet> <msg> <kind>] <text> qos-relay/1 {"schema":"qos-relay/1","packet":…,
+  "packet_hash":…,"msg":…,"kind":…,"refs":[…],"requires_response":…,"text":…,
+  "meta":{…}}                    ← optional taxonomy
+```
+
+A chat line containing **exactly one** `qos-relay/1 ` marker is parsed. When it
+asks for a response (`requires_response: true`), the decoded envelope is
+re-serialized and written to the worker's stdin as one JSONL line. This is
+**semantic JSON forwarding**, not byte-verbatim forwarding: the relay validates
+the decoded object and sends that object, so duplicate keys cannot be smuggled
+past validation. Informational `announce` / `claim` / `result` lines are not
+forwarded, so two relays in one room do not echo each other.
+
+Validation fails closed and is reported on stderr. The envelope must carry all
+of `schema`, `packet`, `packet_hash`, `msg`, `kind`, `refs`, `requires_response`
+and `text`, with:
+
+- `packet` a non-empty id (`[A-Za-z0-9]` then `[A-Za-z0-9._:/-]`, ≤128);
+- `packet_hash` empty or 64 hex digits;
+- `msg` a non-empty id that does not use the relay's reserved `ctl:` prefix
+  (≤120 chars inbound, leaving room for the `-reply` suffix);
+- `kind` a short word (≤56 inbound, leaving room for `-result`);
+- `refs` an array of at most 64 ids;
+- `requires_response` a boolean;
+- `text` one line (no CR/LF/NUL) and without the carrier marker;
+- `meta`, if present, a valid taxonomy (a present `null` is malformed).
+
+Unknown top-level keys are allowed and preserved for forward compatibility, but
+they are scanned at every depth for capability tokens and for the prototype keys
+`__proto__` / `constructor` / `prototype`. A capability token that only appears
+after JSON decoding (for example `"cap:room:…"`) is refused. A missing or
+duplicate marker is refused because the framing would be ambiguous. Bad JSON, an
+unknown schema and over-size lines are refused too. `--max-bytes` defaults to
+4096 — azoth's own chat-line contract — and clamps to 64 KiB.
+
+Correlation is per request, not per message id. Each forwarded request carries a
+relay-generated `relay` object:
+
+```json
+"relay": { "id": "r:7", "from": "cap:peer:…" }
+```
+
+`relay.id` is the correlation token the worker echoes as its response `id`; the
+room's `msg` stays the message id used for the `-reply`. `relay.from` is the
+requester's ephemeral peer id, so the worker can attribute the request. Because
+each request gets its own id, two peers (or the same peer) reusing a `msg` are
+independent — one peer cannot squat another's id. A completed or timed-out relay
+id is retired for five minutes so a late or duplicate response is recognised and
+dropped. If the worker does not answer within `--request-timeout` (default 60000
+ms), the relay posts an `error` reply and frees the slot.
+
+Relay control requests use the reserved `ctl:<n>` space, so a room message named
+`verify`, `render` or `shutdown` cannot collide with one.
+
+The room capability never enters the worker and is never logged. The requester's
+peer id in `relay.from` is an identity already visible to every room member, not
+a capability; the room capability, dyncap seed and grants are never passed.
+
+### Optional taxonomy (`meta`)
+
+Tools are **strongly recommended** to classify what they send, so Q-OS can
+organise tasks, claims, sign-offs and the rest instead of receiving
+indistinguishable text. It is optional: a line without `meta` is still ordinary
+relay chat. It is **not** a `qos.event/1` type, a new wire kind, or a proof — it
+is a label the relay validates, never an authority.
+
+```json
+"meta": {
+  "schema": "qos-relay-taxonomy/1",
+  "category": "claim",
+  "about": "C01",
+  "status": "supported",
+  "title": "Base shaft power",
+  "owner": "A. Originator",
+  "checker": "B. Checker",
+  "verdict": "supported",
+  "attributes": { "card": "water at 20 C", "eos": "incompressible", "state": "base" }
+}
+```
+
+- `schema` — exactly `qos-relay-taxonomy/1`.
+- `category` — one of `announce`, `task`, `claim`, `challenge`, `sign-off`,
+  `verify-request`, `verify-result`, `decision`. Use `task` for azoth's
+  `work-item`; the envelope's own `kind` stays the tool's word.
+- `about` — **required**; the stable id of the object classified (`C01`, `W01`,
+  `R01`, a packet id, a message id). `envelope.msg` remains the message id.
+- `in_reply_to` — optional; the `msg` of the message this answers.
+- `status`, `title`, `owner`, `checker`, `signer`, `verdict` — optional strings
+  (≤ 256 chars). Recommended `status`: `task` open/claimed/done/blocked; `claim`
+  supported/partial/unsupported/withdrawn; `verify-result` verified/failed;
+  `announce` ready/updated; `challenge` open/answered; `sign-off`
+  signed/rejected; `decision` proposed/agreed/rejected.
+- `attributes` — optional flat map (≤ 16 keys), scalar string/number/boolean
+  values only, for tool-specific fields (`card`, `eos`, `state`, …).
+
+Validation is **fail closed only when a tool opts in**: an absent `meta` is
+fine; a present one must have the schema, a known category, an `about` id
+(alphanumeric, then up to 127 chars of `[A-Za-z0-9._:-]`), short text fields,
+and a canonical meta object of at most 2048 bytes. A present `null` is
+malformed — omit the key entirely when there is nothing to classify. A malformed
+opted-in line is dropped with a stderr reason. `__proto__` / `constructor` /
+`prototype` keys, deep nesting, control characters, nested attribute values and
+over-size fields are refused. A `cap:` anywhere in the line is still refused
+(azoth's own rule), including one that only appears after JSON decoding.
+
+The relay passes `meta` through on forwarded requests and on `render` messages,
+logs a one-line taxonomy count after a render
+(`taxonomy: announce=1 claim=3 task=2; unclassified=0`), and after ten untagged
+requests logs a one-time hint. A tagged `challenge` / `verify-request` gets a
+tagged `verify-result` reply (`about` copied from the request, `in_reply_to` the
+request's `msg`, `status` verified/failed, scalar counts); an untagged request
+gets an untagged reply. The startup `verify` is always tagged; if `render`
+yielded no packet id it falls back to `about: "packet"` (a placeholder, not an
+azoth packet id).
+
+### The worker (`qos.worker/1`)
+
+One JSON object per line on stdout; diagnostics on stderr:
+
+```json
+{"schema":"qos.worker/1","id":"ctl:1","op":"hello","args":{}}   // relay → worker (control)
+{"schema":"qos.worker/1","id":"ctl:1","ok":true,"result":{…}}    // worker → relay
+
+{"schema":"qos-relay/1",…,"relay":{"id":"r:7","from":"cap:peer:…"}}  // relay → worker (application)
+{"schema":"qos.worker/1","id":"r:7","ok":true,"result":{…}}          // worker → relay
+```
+
+Control ids are `ctl:<n>` and never collide with room message ids; an
+application request is answered by echoing `relay.id` as `id` (a worker that
+echoes the room `msg` still works while that msg is unambiguous, with a
+diagnostic). The relay
+drives `hello` at startup; with `--packet` it asks for `render` (posts the
+packet's messages) and `verify` (posts one `verify-result`) once a peer is
+present; and `shutdown` on exit. A response to a room message is rendered back
+as `qos-relay/1` using the request's packet/hash/refs and a `-reply` message id
+— a `verify-request` or `challenge` becomes a `verify-result`. If the request
+carried `meta`, the reply carries a paired `verify-result` `meta`; an untagged
+request gets an untagged reply.
+
+Every response line is validated before it may resolve anything: the schema must
+be `qos.worker/1`, `id` a non-empty string, and `ok` a boolean. A numeric id or a
+stringly `ok` is ignored with a diagnostic. A reply's packet/hash are bound to
+the request: if the worker reports a different packet or hash, the relay posts an
+`error` reply and withholds the evidence rather than silently relabelling it
+(when the request carried no hash, the worker's returned hash is used as its
+evidence and documented as such). An invalid worker-supplied `meta` is logged
+and replaced by the derived (or no) taxonomy rather than dropping the result.
+
+A result may instead be a complete `qos-relay/1` envelope. It is validated,
+bound to the request's packet/hash exactly like a structured reply (a mismatch
+is an `error` reply, never a relabelled result), and because it is a **reply** it
+is always posted terminal (`requires_response: false`), so two relays cannot
+echo each other. (That policy applies to replies to forwarded requests, not to a
+packet's own `render` messages, which may legitimately be requests.)
+
+Input to the worker is bounded at 256 KiB / 256 queued lines; beyond that the
+relay drops with a diagnostic. A worker that stops draining stdin for about 15
+seconds ends the relay instead of growing without bound. Shutdown never waits
+for stdin drainage: it writes a best-effort `shutdown`, ends stdin, and starts
+the 2 s exit deadline immediately, then SIGTERM / SIGKILL.
+
+The default command is `python -m azoth.qos worker --stdio`. It is a suggestion:
+the relay never imports the tool. `--command` is split into argv **without a
+shell** — quotes group, a backslash escapes; there is no expansion, globbing,
+pipe or redirection.
+
+Options: `--room` (or `QOS_ROOM`), `--name`, `--packet <dir>`,
+`--rgen <id=path>` (repeatable), `--command <string>`, `--pass-env <NAME>`
+(repeatable), `--signal <url>`, `--max-bytes <n>`, `--wait <ms>`,
+`--request-timeout <ms>` (default 60000), `--dry-run`, `--help`.
+Exit codes: `0` clean shutdown, `1` config/spawn/protocol error, `2` no peer in
+time.
+
+**Environment and the worker boundary.** The child is spawned with a fresh
+allowlist-only environment: `PATH`, `HOME`, `TMP`/`TEMP`/`TMPDIR`, `LANG`/
+`LANGUAGE`/`LC_*`, `TZ`, and the Windows process basics. `QOS_*` variables are
+never inherited, because they can carry capabilities — `QOS_ROOM` is the room
+itself. `--pass-env NAME` deliberately opts one more variable in, but refuses any
+`QOS_*` name and any value containing `cap:` (and never echoes the value). A
+virtualenv may need `--pass-env PYTHONPATH` or `--pass-env VIRTUAL_ENV`.
+
+This is capability hygiene, **not a sandbox**. The worker runs as the invoking
+user with the same filesystem and network access and can read the parent
+process; `hello`'s `network:false` is self-reported, and the relay does not
+enforce issue #364's read-only / root / network rules. Run only commands you
+trust.
+
+The forwarded request's `relay.from` is the requester's peer id — an ephemeral
+identity already visible to every room member, not the room capability. It is
+the only `cap:`-prefixed value the worker receives; the relay envelope's own
+fields are cap-scrubbed in both directions.
+
+Honest limits: chat is a stop-gap carrier until the shell/service surfaces
+exist (quantum-os#281/#284); the relay gives no history and no delivery
+guarantee, and it adds no task, assignment, result, claim or sign-off event to
+the core. The taxonomy is a **label, not a verification**: the relay checks its
+shape, never that an `owner`, `checker`, `signer` or `verdict` is true, and any
+peer can claim any category — treat it as untrusted chat metadata. The browser
+does not yet render the taxonomy; the relay contract is the first layer.
+
 ## Verify offline (no network, no deps)
 
 ```bash
 node selftest.mjs        # ZFA: 200 peer caps + closure facts + parseTwists
 node dyncap.selftest.mjs # dyncap: sign→verify chain, canonicalization, fork detection, state round-trip
+node exec-worker.selftest.mjs                # relay protocol/taxonomy/framing + env isolation, correlation, output bounds, and a never-reading worker
 node facilitator-faq.mjs --selftest          # /facil ask answers QOS/decision basics without AI
 node facilitator-advisor.selftest.mjs        # advisor failures surface (incl. a Claude session limit)
 node skills.selftest.mjs                     # activity skills parse, load by name/path, reach the advisor's prompt
@@ -217,6 +458,7 @@ which runs the real server over real sockets).
 ```bash
 npm install && node loopback.mjs            # two Node peers over a local relay: sealed chat over the control plane + a werift↔werift link for bulk
 node qos-cli.e2e.mjs                        # the one-shot CLI lands in the hashed room and exchanges sealed chat with a real QOSPeer
+node exec-worker.e2e.mjs                    # live room: announce + tagged verify-result + tagged challenge, two peers on one msg, QOS_ROOM isolation, no-peer exit 2
 node media-reject.selftest.mjs              # a data-only agent rejects a call's audio/video, keeps the data channel
 node turn-relay.selftest.mjs                # the default-relay auto-fetch (GET /turn) merges, falls back, and never overrides an explicit config
 node werift-patched.selftest.mjs            # RTCCertificate.getFingerprints() is memoized (issue #125) and still returns the right value

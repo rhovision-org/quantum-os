@@ -103,6 +103,23 @@ jobs:
       - name: Agent fork grants selftest
         run: node scripts/qos-cli/fork-host.selftest.mjs
 
+      # The exec-worker relay's qos-relay/1 / qos.worker/1 contract. Its dry-run
+      # mode lazy-imports qospeer.mjs only when joining a room, so this needs
+      # neither ws/werift nor a network: it drives a fake worker through
+      # hello → render → verify → shutdown over real pipes, plus the isolation,
+      # correlation, framing, output-bound and never-reading-worker cases.
+      - name: External worker relay selftest
+        run: node scripts/qos-cli/exec-worker.selftest.mjs
+
+      # The reviewer ran these by hand; make the parse check permanent (and
+      # keep the e2e itself parseable for the integration job below).
+      - name: External worker scripts parse
+        run: |
+          node --check scripts/qos-cli/exec-worker-protocol.mjs
+          node --check scripts/qos-cli/exec-worker.mjs
+          node --check scripts/qos-cli/exec-worker.selftest.mjs
+          node --check scripts/qos-cli/exec-worker.e2e.mjs
+
       # The faucet's HTTP face (faucet-http.mjs) against a stub send — the
       # per-address cooldown, the per-client hourly cap, X-Forwarded-For as
       # the client, the JSON/CORS shape a wallet codes against. Dependency-
@@ -300,6 +317,34 @@ jobs:
       # apart from one that answered (classifyDeployStatus).
       - name: Render expr test
         run: node packages/browser/test/render-expr.test.mjs
+
+  # The real room boundary needs ws + werift, so it is a separate job rather
+  # than part of the dependency-free wasm job. It joins an in-process relay
+  # (mini-relay.mjs) as both the external worker relay and a QOSPeer driver:
+  # announce, tagged verify, tagged challenge, QOS_ROOM isolation, clean
+  # shutdown, and the no-peer exit 2.
+  exec-worker-integration:
+    name: Exec-worker room integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Install qos-cli dependencies
+        working-directory: scripts/qos-cli
+        # package-lock.json is intentionally gitignored in this directory, so a
+        # fresh checkout has no lockfile for `npm ci` (or setup-node's npm
+        # cache) to use.
+        run: npm install --no-audit --no-fund
+
+      - name: Exec-worker room e2e
+        working-directory: scripts/qos-cli
+        run: node exec-worker.e2e.mjs
 
   docs:
     name: Document network
