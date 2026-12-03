@@ -496,6 +496,12 @@ let qpeer: QOSPeer | null = null;
 // Per-room `/qos` controller. It is created lazily once the dyncap identity is
 // ready and dropped when that identity is replaced (a /login restore).
 const qosCommands = new Map<string, QosCommand>();
+// Capability negotiation is per connection, never inferred from a display name
+// or persisted across rooms. Legacy peers ignore the extra name-envelope field.
+const recoveryPeers = new WeakMap<QOSPeer, Set<string>>();
+function supportsQosRecovery(peer: QOSPeer, target: string): boolean {
+  return recoveryPeers.get(peer)?.has(target) === true;
+}
 // Personal goals belong to the dyncap identity, not the room. Recreated when
 // /login replaces the identity; never written into room state.
 let goalStore: GoalStore | null = null;
@@ -1009,7 +1015,14 @@ function qosCommandFor(ctx: RoomContext): QosCommand | null {
     identity: dyncapState,
     transport: {
       broadcast: (data, opts) => { ctx.qpeer?.broadcast(data, opts); },
-      send: (target, data, opts) => ctx.qpeer ? ctx.qpeer.send(target, data, opts) : false,
+      send: (target, data, opts) => {
+        const peer = ctx.qpeer;
+        if (!peer) return false;
+        if (typeof data === "object" && data !== null &&
+            (data as {kind?: string}).kind === "qos-checkpoint" &&
+            (!supportsQosRecovery(peer, target) || ctx.dyncapChains.get(target)?.contested !== false)) return false;
+        return peer.send(target, data, opts);
+      },
     },
     say: (text) => {
       const prev = activeRoom;
@@ -4083,7 +4096,7 @@ function handleCommand(raw: string): string[] {
       myNameEl.value = myName;
       localStorage.setItem("qos-name", myName);
       renderPeers();
-      if (qpeer) signedBroadcast({ kind: "name", name: myName });
+      if (qpeer) signedBroadcast({ kind: "name", name: myName, qosRecovery: 1 });
       sys(`✓ name set to "${myName}"`);
       break;
     }
@@ -7204,7 +7217,7 @@ function handleCommand(raw: string): string[] {
         localStorage.setItem("qos-vault", vault); // keep it available on this browser too
         reconcileGroups(myPeerId(), restored.anchor);   // re-link my group membership to the restored anchor
         renderPeers();
-        if (qpeer) signedBroadcast({ kind: "name", name: myName });
+        if (qpeer) signedBroadcast({ kind: "name", name: myName, qosRecovery: 1 });
         addMessage("", `✓ identity restored — anchor ${restored.anchor.slice(0, 16)}…${myName ? ` (${myName})` : ""}`, "system");
         addMessage("", "peers who knew this identity — and groups you belong to — will re-recognize you as it re-announces.", "system");
       })();
@@ -8140,6 +8153,28 @@ async function connect(): Promise<void> {
   // `newPeer` itself) is assigned. See docs/connection.md "posix-net".
   let net: PosixNet;
   const receivedJournal = new Set<string>();
+  const negotiatedRecovery = new Set<string>();
+  const offeredJournal = new Set<string>();
+  const remoteRecoveryReady = new Set<string>();
+  const confirmedRecovery = new Set<string>();
+  const offerJournal = (peerId: string) => {
+    if (!negotiatedRecovery.has(peerId) || !remoteRecoveryReady.has(peerId)) return;
+    confirmedRecovery.add(peerId);
+    if (offeredJournal.has(peerId)) return;
+    const author = ctx.dyncapChains.get(peerId);
+    if (!author || author.contested) return;
+    const identity = dyncapState;
+    const qos = qosCommandFor(ctx);
+    if (!qos) return;
+    offeredJournal.add(peerId);
+    void Promise.all([signQueue, qos.ownJournalForPeer()]).then(([, events]) => {
+      const current = ctx.dyncapChains.get(peerId);
+      if (ctx.qpeer !== newPeer || dyncapState !== identity ||
+          !confirmedRecovery.has(peerId) || !current || current.contested ||
+          current.anchor !== author.anchor || events?.length === 0) return;
+      newPeer.send(peerId, { kind: "qos-journal-sync", events });
+    }).catch(() => { /* An unreadable local journal cannot supply history. */ });
+  };
   const newPeer = new QOSPeer({
     signalingUrl,
     roomId,
@@ -8228,6 +8263,18 @@ async function connect(): Promise<void> {
             }
             addMessage("", `${peerLabel(from)} ${status.trim()} — showing its claimed name with ⚠; treat its identity as unverified`, "system");
             return;
+          }
+          // A legacy or unsigned name is never an opt-in to recovery traffic.
+          if (d.qosRecovery === 1 && d.dyncap && ctx.qpeer === newPeer &&
+              ctx.dyncapChains.get(from)?.contested === false) {
+            if (!negotiatedRecovery.has(from)) {
+              negotiatedRecovery.add(from);
+              // Acknowledge only after verification. The remote must have seen
+              // our name before it can acknowledge us; do not race the async
+              // name verifier with a journal on the other transport path.
+              newPeer.send(from, {kind: "qos-recovery-ready", version: 1});
+            }
+            offerJournal(from);
           }
           peerNames.set(from, nm);
           if (nm.trim()) lastKnownNames.set(from, nm);   // sticky cache — survives flaps so the label persists across reconnects
@@ -9272,12 +9319,20 @@ async function connect(): Promise<void> {
           if (changed) { saveGroups(); renderGroups(); }
           return;
         }
+        if (d.kind === "qos-recovery-ready") {
+          if (ctx.qpeer === newPeer && d.version === 1) {
+            remoteRecoveryReady.add(from);
+            offerJournal(from);
+          }
+          return;
+        }
         if (d.kind === "qos-checkpoint") {
-          if (ctx.qpeer === newPeer) qosCommandFor(ctx)?.receiveCheckpoint(from, d.snapshot);
+          if (ctx.qpeer === newPeer && negotiatedRecovery.has(from) &&
+              ctx.dyncapChains.get(from)?.contested === false) qosCommandFor(ctx)?.receiveCheckpoint(from, d.snapshot);
           return;
         }
         if (d.kind === "qos-journal-sync") {
-          if (ctx.qpeer !== newPeer || receivedJournal.has(from)) return;
+          if (ctx.qpeer !== newPeer || !negotiatedRecovery.has(from) || receivedJournal.has(from)) return;
           const author = ctx.dyncapChains.get(from);
           if (!author || author.contested) return;
           const qos = qosCommandFor(ctx);
@@ -9398,17 +9453,9 @@ async function connect(): Promise<void> {
         // socket blip does not re-serve the room's whole state.
         peers.add(peerId);
         renderPeers();
-        signedSend(peerId, { kind: "name", name: myName });
-        const identity = dyncapState;
-        const qos = qosCommandFor(ctx);
-        if (qos) {
-          // Queue the author handshake first. Wait for persisted history without
-          // holding up the remaining room sync or using another room's transport.
-          void Promise.all([signQueue, qos.ownJournalForPeer()]).then(([, events]) => {
-            if (ctx.qpeer !== newPeer || dyncapState !== identity || events?.length === 0) return;
-            newPeer.send(peerId, { kind: "qos-journal-sync", events });
-          }).catch(() => { /* An unreadable local journal cannot supply history. */ });
-        }
+        signedSend(peerId, { kind: "name", name: myName, qosRecovery: 1 });
+        // Recovery payloads are sent only after the remote name handshake
+        // explicitly advertises support; live events and chat are unchanged.
         // The conversation so far, as this browser saw it, so a joiner reads
         // the room from where it is rather than from an empty screen.
         const said = transcriptForSync(chatLinesForSync());
@@ -9496,6 +9543,10 @@ async function connect(): Promise<void> {
           pendingLeaves.delete(id);
           peers.delete(id);
           receivedJournal.delete(id);
+          negotiatedRecovery.delete(id);
+          offeredJournal.delete(id);
+          remoteRecoveryReady.delete(id);
+          confirmedRecovery.delete(id);
           // Their bytes left with them: availability is about who is here, and
           // a departed holder listed as one is the broken link this design is
           // built to avoid.
@@ -9560,6 +9611,7 @@ async function connect(): Promise<void> {
     hasSocketChannel: (peerId, kind) => newPeer.hasSocketChannel(peerId, kind),
     sendSocketFrame: (peerId, kind, data) => newPeer.sendSocketFrame(peerId, kind, data),
   });
+  recoveryPeers.set(newPeer, confirmedRecovery);
   setQpeer(newPeer);
   setPosixNet(net);
   newPeer.connect();
@@ -11485,7 +11537,7 @@ async function init(): Promise<void> {
     myName = myNameEl.value.trim();
     localStorage.setItem("qos-name", myName);
     renderPeers();
-    if (qpeer) signedBroadcast({ kind: "name", name: myName });
+    if (qpeer) signedBroadcast({ kind: "name", name: myName, qosRecovery: 1 });
   });
 
   await loadZfa();
