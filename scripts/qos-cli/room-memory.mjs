@@ -229,7 +229,11 @@ function mergeGroup(raw) {
     groups.set(id, ex);
   }
   for (const [peer, key] of peerKeys) bindMembershipPeer(ex, peer, key);
-  let changed = mergeMembershipSnapshot(ex, roomId, raw.membership?.records) || added;
+  const evidence = [
+    ...(Array.isArray(raw.membership?.records) ? raw.membership.records : []),
+    ...(Array.isArray(raw.membership?.deferred) ? raw.membership.deferred.slice(0,64) : []),
+  ];
+  let changed = mergeMembershipSnapshot(ex, roomId, evidence) || added;
   if (!ex.membership) {
     for (const [pid, m] of Object.entries(raw.members ?? {})) {
       if (!m || ["__proto__", "constructor", "prototype"].includes(pid)) continue;
