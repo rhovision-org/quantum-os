@@ -456,6 +456,32 @@ Broadcasting: commands that broadcast their output via `{kind: "qlf", cmd, arg, 
 
 ## Development workflow
 
+### Branch model: one gateway, one exit
+
+**Nothing targets `main` except the periodic sync.** Feature work lands on `work`, and `work` is
+merged into `main` in one reviewed batch — the pattern in the history as `Merge pull request #NNN
+from rhovision-org/work` (#353, #368, #408).
+
+| Branch | Takes | Protected |
+|---|---|---|
+| `work` | every feature PR, stacked or not | no — but CI must be green before merging |
+| `main` | only `work`, via a sync PR | **yes** — ruleset "main: PR plus the three checks" |
+
+Why the gateway exists rather than merging feature PRs straight to `main`: the batch is the first
+place that *composition* is tested. #374 (charter notice) and #382 (agent-grants VM sandbox) were
+each green alone and red together — see #407. On `work` that costs a fix; on `main` it would be a
+release regression.
+
+Rules the ruleset enforces on `main`: no deletion, no force-push, a PR is required, and the three
+checks (`Document network`, `Rust tests`, `WASM build + TypeScript`) must pass. There are no bypass
+actors, so this applies to admins too. Auto-merge and delete-branch-on-merge are on.
+
+**Stacked PRs: retargeting is not re-testing.** A PR's checks are attached to its head commit, so
+changing its base with `gh pr edit <n> --base work` does **not** re-run CI — a stale green will sit
+next to a base it was never tested against. After retargeting, **rebase and push** (a new commit
+re-triggers CI) or re-run the workflow, then merge. This is how #382 reached `work` green and broke
+it.
+
 ### Local dev
 
 ```bash
