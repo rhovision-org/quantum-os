@@ -71,6 +71,7 @@ export function createMembershipProtocol({ digest, verifyRoomRecord }) {
     const departures = new Map();
     const pending = new Map();
     const applied = [];
+    const waiting = [];
     const votes = new Map();
     const metadata = new Map(Object.values(existing).filter(m => m.roomKey).map(m => [m.roomKey, m]));
     const root = log.root;
@@ -107,7 +108,13 @@ export function createMembershipProtocol({ digest, verifyRoomRecord }) {
         pending.delete(d.invite);
       } else if (d.op === "succeed") {
         const policy = succession(group,seats);
-        if (!policy || !me || !seats.has(d.target) || d.snapshot !== policy.snapshot) continue;
+        if (!me || !seats.has(d.target)) continue;
+        if (!policy || d.snapshot !== policy.snapshot) {
+          // A vote can arrive before the last admin's exit. Keep evidence,
+          // not authority, until the bound membership snapshot is replayed.
+          waiting.push(record);
+          continue;
+        }
         const byAuthor = votes.get(d.snapshot) ?? new Map();
         const previous = byAuthor.get(record.author);
         // Conflicting votes never create an extra vote. An observed earlier
@@ -123,7 +130,12 @@ export function createMembershipProtocol({ digest, verifyRoomRecord }) {
       } else {
         const subject = d.op === "exit" ? record.author : d.target;
         if (d.op === "remove" && (me?.role !== "admin" || subject === root?.author)) continue;
-        if (!seats.delete(subject)) continue;
+        if (!seats.delete(subject)) {
+          // A valid self-exit may overtake the acceptance it terminates.
+          // It never grants authority while waiting for that earlier event.
+          if (d.op === "exit" && !departures.has(subject)) waiting.push(record);
+          continue;
+        }
         departures.set(subject, record.signature);
         for (const [id, invite] of pending) {
           if (invite.data.target === subject || invite.author === subject) pending.delete(id);
@@ -139,7 +151,7 @@ export function createMembershipProtocol({ digest, verifyRoomRecord }) {
       const merged = keep ? { ...member, peerId: current.peerId, anchor: current.anchor, revAddr: current.revAddr } : member;
       if (!Object.hasOwn(members, merged.peerId)) members[merged.peerId] = merged;
     }
-    return { members, pending, departures, applied, seq,
+    return { members, pending, departures, applied, waiting, seq,
       succession: succession(group,seats) };
   }
 
@@ -179,11 +191,12 @@ export function createMembershipProtocol({ digest, verifyRoomRecord }) {
     }
     if (records.size === before) return false;
     const projection = replay(log, group.members, [...records.values()], group.id);
-    // Retain a bounded set of validly signed replies whose invitation has not
-    // arrived. They are NOT admitted membership history and grant no seat.
-    // Once the referenced invitation is known, replay decides their validity.
-    const deferred = [...records.values()].filter(r =>
-      (r.data.op==="accept"||r.data.op==="decline") && !records.has(r.data.invite))
+    // Retain bounded, independently verified but not admitted evidence.
+    // Missing causal records can arrive later or via a room-memory carrier.
+    // A deferred receipt is never an active seat, vote, or delegation.
+    const candidates = [...projection.waiting, ...[...records.values()].filter(r =>
+      (r.data.op==="accept"||r.data.op==="decline") && !records.has(r.data.invite))];
+    const deferred = [...new Map(candidates.map(r=>[r.signature,r])).values()]
       .sort((a,b)=>less(a.signature,b.signature)).slice(0,MAX_DEFERRED);
     const ids = list => list.map(r=>r.signature).join();
     if (ids(projection.applied) === ids(log.records) && ids(deferred) === ids(priorDeferred)) return false;

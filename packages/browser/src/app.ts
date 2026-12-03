@@ -10401,7 +10401,7 @@ function mergeGroupFromSync(raw: unknown): boolean {
   const id = String(r.id ?? "");
   if (!id || isRetracted("group", id)) return false;
   const inMembers = syncedMembers(r.members);
-  const membership = r.membership as { root?: unknown; baseline?: unknown; records?: unknown } | undefined;
+  const membership = r.membership as { root?: unknown; baseline?: unknown; records?: unknown; deferred?: unknown } | undefined;
   const inVaults = (r.vaults && typeof r.vaults === "object") ? r.vaults as Record<string, { handle?: string; anchor?: string; blob?: string; at?: number }> : {};
   const inDeleg = (r.delegations && typeof r.delegations === "object") ? r.delegations as Record<string, Partial<Delegation>> : {};
   const inTopic = (r.topicDelegations && typeof r.topicDelegations === "object") ? r.topicDelegations as Record<string, Record<string, Partial<Delegation>>> : {};
@@ -10424,7 +10424,11 @@ function mergeGroupFromSync(raw: unknown): boolean {
   }
 
   for (const [peer, key] of activeRoom.groupPeerKeys) bindMembershipPeer(existing, peer, key);
-  let changed = mergeMembershipSnapshot(existing, activeRoom.roomId, membership?.records) || isNew;
+  const membershipEvidence = [
+    ...(Array.isArray(membership?.records) ? membership.records : []),
+    ...(Array.isArray(membership?.deferred) ? membership.deferred.slice(0,64) : []),
+  ];
+  let changed = mergeMembershipSnapshot(existing, activeRoom.roomId, membershipEvidence) || isNew;
   for (const [peer, key] of activeRoom.groupPeerKeys) {
     const member = Object.values(existing.members).find(m => m.roomKey === key);
     if (member && member.peerId !== peer && !existing.members[peer]) {
@@ -11841,6 +11845,10 @@ function handleGroupMembership(g: Group, args: string[], say: (s: string) => voi
   const apply = (event: MembershipEvent, result: string) => {
     const record = signer.sign(event);
     if (!mergeMembership(g, ctx.roomId, [record])) { say("This membership action is no longer available."); return; }
+    if (!g.membership?.records.some(r => r.signature === record.signature)) {
+      refreshMembership(g);
+      say("Membership evidence retained, but this action has not been admitted."); return;
+    }
     if (event.op === "accept") {
       const current = Object.values(g.members).find(m => m.roomKey === signer.author);
       if (current && !g.members[me]) rekeyMember(g, current.peerId, me);
