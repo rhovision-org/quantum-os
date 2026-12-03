@@ -360,7 +360,7 @@ const nonceByUrl = new Map();
  * revVault transfer may send nothing at all — a known rnode-build gap, see
  * CLAUDE.md's rholang "Known gaps").
  */
-export async function deployTerm(cfg, term, { waitAttempts = 6 } = {}) {
+export async function deployTerm(cfg, term, { waitAttempts = 6, canSubmit = () => true } = {}) {
   if (!cfg.key) return { ok: false, message: "no deploy key configured" };
 
   // A caller that knows the slot's next nonce (e.g. a wiki anchor's seq) can
@@ -382,6 +382,7 @@ export async function deployTerm(cfg, term, { waitAttempts = 6 } = {}) {
     shardId: status.shardId || cfg.shard,
   };
   const { deployer, signature } = signDeployData(data, cfg.key);
+  if (!canSubmit()) return { ok: false, message: "Deploy authorization expired or was revoked before submission." };
   const reply = await postJson(cfg, "/api/deploy", { data, deployer, signature, sigAlgorithm: "secp256k1" });
   const text = typeof reply === "string" ? reply : JSON.stringify(reply);
   const ok = /success/i.test(text);

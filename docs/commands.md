@@ -586,6 +586,31 @@ Getting an AI agent into the room. An agent is a headless peer (`scripts/qos-cli
 - **Skills** are an activity's **rules and context** as a Markdown file. Every agent has the [standard set](../scripts/qos-cli/skills/README.md) (brainstorm, debate, retrospective, story-round, twenty-questions, word-chain) with no flag: in the room `/<role> use <skill>` starts one. `--skill <name>[,<name>]` makes one the starting activity, or adds an absolute path to your own `.md` on the agent's computer. It reaches `add-agent.sh` as `SKILL=` and the agent as `--skill`; the rules ride in every prompt the agent's AI sees, so a skill needs an AI (`--ai none` refuses one). In the room, `/<role> rules` shows them and `/<role> play <move>` takes a turn.
 - Roles: `facilitator` (default), `skeptic`, `scribe`, `greeter`, `observer`. A first word that is not a role is the start of the name (`/agent add Socrates`). Names are restricted to letters, digits, space, `.`, `_`, `-` so they quote into the shell line safely.
 
+#### Room action grants
+
+The agent's human owner can sponsor one action for that resident agent and room.
+
+| Command | Effect |
+|---|---|
+| `/agent role-grant <action> <minutes> [agent] \| <purpose>` | Authorize one action for 1 to 10,080 minutes. |
+| `/agent role-grants [agent]` | List active, expired, and revoked room grants. |
+| `/agent role-revoke <action> [agent]` | Revoke that action immediately, including across reconnects and restarts. |
+
+Use `faucet` for the configured test faucet through room commands or its optional
+HTTP endpoint. Example:
+
+```text
+/agent role-grant faucet 90 | Fund demonstration wallets
+```
+
+The agent rechecks the grant before it submits the faucet transfer. A replacement
+grant does not authorize an earlier in-flight operation. Any participant can request
+facilitation without an owner grant. Facilitator proposals and posted summaries
+are attributed to the agent; neither speaks for the group. Group authorization is
+separate. Room seats, fork grants, and personal
+commitments have their own rules. A fork starts without room action grants.
+Each person makes their own commitment to act.
+
 **Forking an agent into another room.** The browser that ran `/agent add` is that agent's **owner** (an owner capability rides in the copied line's environment). The owner can let someone in a *different* room have a copy:
 
 - `/agent grant [agent] [uses N] [days D]` asks the agent for a **fork grant** (`cap:fork:…`; default 1 use, 7 days; at most 20 and 30), and copies `/agent fork cap:fork:…` to the clipboard to hand on.
