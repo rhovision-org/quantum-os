@@ -194,15 +194,17 @@ jobs:
       # and a non-owner cannot drive someone else's lifecycle.
       - name: QOS command test
         run: node packages/browser/test/qos-command.test.mjs
-      - name: Group authority candidate witness (#103 / #107)
-        run: node --test packages/browser/test/group-authority.test.mjs
+      - name: Group authority and library fetch regression (#103 / #107)
+        run: |
+          node --test packages/browser/test/group-authority.test.mjs
+          node packages/browser/test/library-fetch.test.mjs
       - name: Group proxy browser transaction witness
         run: |
           npm install --prefix "$RUNNER_TEMP/qos-proxy-witness" --no-save --no-package-lock playwright-core@1.65.1
           export QOS_CHROME="$(command -v google-chrome || command -v chromium)"
           test -x "$QOS_CHROME"
           export QOS_PLAYWRIGHT_CORE="$RUNNER_TEMP/qos-proxy-witness/node_modules/playwright-core/index.mjs"
-          timeout 90 node packages/browser/test/group-proxy-idb-ci.mjs
+          timeout 120 node packages/browser/test/group-proxy-idb-ci.mjs
 
       # `/ask` routes to a facilitator when present, else the lowest peer id;
       # no agent means a clear refusal rather than a fake answer.

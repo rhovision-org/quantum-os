@@ -167,3 +167,20 @@ test("admission change during validation invalidates the resource transaction",a
   assert.deepEqual(result,{ok:false,reason:"stale"});
   const row=await store.load(resource);assert.equal(row.proxy.enabled,true);assert.equal(row.spent.length,0);
 });
+
+test("group-to-user transfer enables only the new local owner and expiry cannot widen",async t=>{
+  const store=durable(t),caretaker=new GroupProxyCaretaker(store);
+  const moved=mutation({owner:{kind:"user",anchor:d},expires:1000});
+  const a1=await prepare(store,moved);
+  assert.ok((await caretaker.applyGroup(a1,moved)).ok);
+  const changed={...moved,enabled:false};
+  assert.deepEqual(await caretaker.applyUser(resource,a,1,changed),{ok:false,reason:"owner"});
+  assert.deepEqual(await caretaker.applyUser(resource,d,0,changed),{ok:false,reason:"stale"});
+  assert.deepEqual(await caretaker.applyUser(resource,d,1,{...moved,expires:null}),{ok:false,reason:"forbidden"});
+  assert.deepEqual(await caretaker.applyUser(resource,d,1,{...moved,expires:1001}),{ok:false,reason:"forbidden"});
+  assert.deepEqual(await caretaker.applyUser(resource,d,1,{...moved,owner}),{ok:false,reason:"forbidden"});
+  assert.ok((await caretaker.applyUser(resource,d,1,changed)).ok);
+  store.reopen();
+  assert.equal((await store.load(resource)).proxy.holder,holder);
+  assert.equal((await store.load(resource)).proxy.enabled,false);
+});

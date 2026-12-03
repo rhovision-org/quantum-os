@@ -21,6 +21,11 @@
 import type { QOSPeer } from "./peer.js";
 import { hashBlob, openPart, dropPart, fmtSize, type PartWriter } from "./library.js";
 
+/** A resource-authorized private read, pinned to one caretaker revision. */
+export type ProxySource =
+  | {ok:true; file:File; contentHash:string; check:()=>Promise<string|null>}
+  | {ok:false; why:string};
+
 /** What a fetch needs from the app. */
 export interface FetchHost {
   peer(): QOSPeer | null;
@@ -28,6 +33,10 @@ export interface FetchHost {
   label(peerId: string): string;
   /** The bytes we hold for a hash, for serving someone else's ask. */
   bytesFor(hash: string): Promise<File | null>;
+  /** No private target is ever looked up by the raw public hash path. */
+  proxyFor?(id:string,from:string):Promise<ProxySource>;
+  /** A private download must not be announced or added to the room library. */
+  receivedProxy?(file:File):Promise<void>|void;
   /** A verified arrival: keep it, and tell the room we are now a holder. */
   received(hash: string, file: File, name: string, mime: string): Promise<void>;
 }
@@ -35,10 +44,11 @@ export interface FetchHost {
 export interface LibraryFetch {
   /** Ask one holder for one hash. */
   want(hash: string, from: string, name: string): void;
+  wantProxy(id:string,from:string):void;
   /** Give up on one fetch, or all of them. */
   cancel(hash?: string): void;
   /** Handle a `lib-*` envelope. True when it was ours. */
-  inbound(from: string, d: Record<string, unknown>): boolean;
+  inbound(from: string, d: Record<string, unknown>, direct?:boolean): boolean;
   /** How many fetches are in flight. */
   active(): number;
 }
@@ -64,6 +74,17 @@ const PROGRESS_EVERY = 0.2;
 /** How long an unanswered ask stays outstanding before it can be asked again. */
 const ASK_TIMEOUT_MS = 60_000;
 
+const HEX=/^[0-9a-f]{64}$/;
+const MAX_PRIVATE_TRANSFERS=4;
+const MAX_QUEUED_PARTS=256;
+const randomRequest=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,"0")).join("");
+interface PrivateAsk {
+  id:string; request:string; from:string; peer:QOSPeer; session:object;
+  timer?:ReturnType<typeof setTimeout>;
+  queue:Promise<void>; pending:number;
+  part?:PartWriter; contentHash?:string; name?:string; mime?:string;
+  size:number; total:number; next:number;
+}
 interface Incoming {
   from: string;
   name: string;
@@ -78,6 +99,8 @@ interface Incoming {
 
 export function createLibraryFetch(host: FetchHost): LibraryFetch {
   const incoming = new Map<string, Incoming>();
+  const privateAsked=new Map<string,PrivateAsk>();
+  const privateServing=new Set<string>();
   /**
    * What we asked for, and of whom.
    *
@@ -141,6 +164,137 @@ export function createLibraryFetch(host: FetchHost): LibraryFetch {
     host.say(`↑ sent ${file.name} to ${host.label(to)}  (${fmtSize(file.size)})`);
   }
 
+  // Private proxy transfers use the existing bounded chunking, OPFS partial
+  // writer and SHA-256 verification. The request names a stable proxy, not a
+  // public content hash; all frames must stay on the selected direct channel.
+  function directCurrent(peer:QOSPeer,from:string,session:object):boolean {
+    return host.peer()===peer&&peer.directChannelIdentity(from)===session;
+  }
+  async function serveProxy(to:string,id:string,request:string):Promise<void>{
+    const peer=host.peer(),session=peer?.directChannelIdentity(to);
+    if(!peer||!session||!host.proxyFor)return;
+    const key=to+":"+request;
+    const send=(data:Record<string,unknown>)=>directCurrent(peer,to,session)&&
+      peer.send(to,{...data,hash:id,request,proxy:true},{bulk:true});
+    const deny=(why:string)=>send({kind:"lib-deny",why});
+    if(privateServing.has(key))return;
+    if(privateServing.size>=MAX_PRIVATE_TRANSFERS){deny("busy");return;}
+    privateServing.add(key);
+    const deadline=Date.now()+10*60_000;
+    try{
+      const source=await host.proxyFor(id,to);
+      if(!source.ok){deny(source.why);return;}
+      const {file,contentHash,check}=source;
+      if(file.size<=0||file.size>FETCH_MAX||!HEX.test(contentHash)){deny("invalid");return;}
+      const total=Math.ceil(file.size/BIN_CHUNK);
+      const initial=await check();
+      if(initial){deny(initial);return;}
+      if(!send({kind:"lib-head",contentHash,name:file.name,mime:file.type||"application/octet-stream",size:file.size,total}))return;
+      for(let i=0;i<total;i++){
+        if(!directCurrent(peer,to,session))return;
+        while(peer.maxBufferedAmount()>(1<<20)){
+          if(Date.now()>deadline||!directCurrent(peer,to,session))return;
+          await new Promise(resolve=>setTimeout(resolve,30));
+        }
+        if(Date.now()>deadline){deny("timeout");return;}
+        const chunk=toB64(await file.slice(i*BIN_CHUNK,(i+1)*BIN_CHUNK).arrayBuffer());
+        // Check after I/O, immediately before sending. Already delivered
+        // bytes cannot be unshared; no promise of instantaneous global revoke.
+        const refused=await check();
+        if(refused){deny(refused);return;}
+        if(!send({kind:"lib-part",seq:i,data:chunk}))return;
+      }
+    }catch{deny("unavailable");}
+    finally{privateServing.delete(key);}
+  }
+  function forgetPrivate(w:PrivateAsk):boolean{
+    if(privateAsked.get(w.id)!==w)return false;
+    privateAsked.delete(w.id);
+    clearTimeout(w.timer);
+    return true;
+  }
+  async function discardPrivate(w:PrivateAsk):Promise<void>{
+    try{await w.part?.abort();}finally{w.part=undefined;await dropPart(w.request);}
+  }
+  function abandonPrivate(w:PrivateAsk,why:string):void{
+    if(!forgetPrivate(w))return;
+    host.say("private fetch: "+why);
+    // If a write/open is already in progress, cleanup follows that write.
+    void w.queue.then(()=>discardPrivate(w),()=>discardPrivate(w)).catch(()=>{});
+  }
+  function refreshPrivate(w:PrivateAsk):void{
+    clearTimeout(w.timer);
+    w.timer=setTimeout(()=>abandonPrivate(w,"timed out"),ASK_TIMEOUT_MS);
+  }
+  async function privateFrame(w:PrivateAsk,d:Record<string,unknown>):Promise<void>{
+    if(privateAsked.get(w.id)!==w)return;
+    if(d.kind==="lib-deny"){
+      const why=String(d.why??"");
+      const allowed=["revoked","gone","forbidden","stale","invalid","busy","timeout","unavailable"];
+      abandonPrivate(w,allowed.includes(why)?why:"refused");return;
+    }
+    if(d.kind==="lib-head"){
+      if(w.part)throw Error("duplicate header");
+      if(typeof d.contentHash!=="string"||!HEX.test(d.contentHash)||
+         typeof d.size!=="number"||!Number.isSafeInteger(d.size)||d.size<=0||d.size>FETCH_MAX||
+         d.total!==Math.ceil(d.size/BIN_CHUNK))throw Error("invalid header");
+      w.size=d.size;w.total=d.total as number;w.contentHash=d.contentHash;
+      w.name=String(d.name??"file").slice(0,200);w.mime=String(d.mime??"application/octet-stream").slice(0,100);
+      w.part=(await openPart(w.request))??undefined;
+      if(!w.part)throw Error("storage refused");
+      if(privateAsked.get(w.id)===w)refreshPrivate(w);
+      return;
+    }
+    if(d.kind!=="lib-part")return;
+    if(!w.part||d.seq!==w.next||typeof d.data!=="string"||d.data.length>Math.ceil(BIN_CHUNK/3)*4)
+      throw Error("invalid or out-of-order chunk");
+    const chunk=fromB64(d.data);
+    const size=Math.min(BIN_CHUNK,w.size-w.next*BIN_CHUNK);
+    if(chunk.byteLength!==size)throw Error("chunk length mismatch");
+    await w.part.write(chunk);
+    if(privateAsked.get(w.id)!==w)return;
+    w.next++;
+    refreshPrivate(w);
+    if(w.next!==w.total)return;
+    const file=await w.part.close();w.part=undefined;
+    if(!file||file.size!==w.size)throw Error("incomplete private file");
+    // Detach bytes before deleting the OPFS part. Verify the detached
+    // snapshot that will actually be downloaded, not a mutable file handle.
+    const copy=new File([await file.arrayBuffer()],w.name??"file",{type:w.mime});
+    if(await hashBlob(copy)!==w.contentHash)throw Error("content hash mismatch");
+    if(!forgetPrivate(w))return;
+    try{await host.receivedProxy?.(copy);host.say("private fetch verified (not published)");}
+    catch{host.say("private fetch verified, but download failed");}
+    finally{await dropPart(w.request);}
+  }
+  function inboundPrivate(from:string,d:Record<string,unknown>,direct:boolean):boolean{
+    if(!direct||typeof d.hash!=="string"||!HEX.test(d.hash)||
+       typeof d.request!=="string"||!HEX.test(d.request))return true;
+    const id=d.hash;
+    const base=["kind","hash","request","proxy"];
+    const extra=d.kind==="lib-want"?[]:d.kind==="lib-head"?["contentHash","name","mime","size","total"]:
+      d.kind==="lib-part"?["seq","data"]:d.kind==="lib-deny"?["why"]:null;
+    if(!extra||Object.keys(d).length!==base.length+extra.length||
+       ![...base,...extra].every(k=>Object.hasOwn(d,k)))return true;
+    if(d.kind==="lib-head"&&(typeof d.name!=="string"||d.name.length>200||
+       typeof d.mime!=="string"||d.mime.length>100))return true;
+    if(d.kind==="lib-deny"&&(typeof d.why!=="string"||d.why.length>32))return true;
+    if(d.kind==="lib-want"){void serveProxy(from,id,d.request);return true;}
+    const w=privateAsked.get(id);
+    if(!w||w.from!==from||w.request!==d.request||!directCurrent(w.peer,from,w.session))return true;
+    if(!["lib-head","lib-part","lib-deny"].includes(String(d.kind)))return true;
+    if(w.pending>=MAX_QUEUED_PARTS){abandonPrivate(w,"receive queue limit");return true;}
+    // Queue headers and chunks together so OPFS writes cannot race a header,
+    // a final digest, or another write. The copied frame has bounded size.
+    if(d.kind==="lib-part"&&(typeof d.data!=="string"||d.data.length>Math.ceil(BIN_CHUNK/3)*4)){
+      abandonPrivate(w,"oversized chunk");return true;
+    }
+    w.pending++;
+    w.queue=w.queue.then(()=>privateFrame(w,d)).catch(()=>abandonPrivate(w,"invalid transfer or storage failure"))
+      .finally(()=>{w.pending--;});
+    return true;
+  }
+
   /** Stop a fetch and leave nothing behind. */
   async function abandon(hash: string, why: string): Promise<void> {
     asked.delete(hash);
@@ -186,12 +340,31 @@ export function createLibraryFetch(host: FetchHost): LibraryFetch {
       setTimeout(() => { if (!incoming.has(hash)) asked.delete(hash); }, ASK_TIMEOUT_MS);
     },
 
+    wantProxy(id,from){
+      const peer=host.peer(),session=peer?.directChannelIdentity(from);
+      if(!peer||!session||!host.receivedProxy||!HEX.test(id)){
+        host.say("private fetch requires the selected direct peer and a proxy token");return;
+      }
+      if(privateAsked.has(id)||privateAsked.size>=MAX_PRIVATE_TRANSFERS){
+        host.say("private fetch already active or at capacity");return;
+      }
+      const w:PrivateAsk={id,request:randomRequest(),from,peer,session,queue:Promise.resolve(),pending:0,size:0,total:0,next:0};
+      privateAsked.set(id,w);
+      if(!peer.send(from,{kind:"lib-want",hash:id,request:w.request,proxy:true},{bulk:true})){
+        abandonPrivate(w,"peer unavailable");return;
+      }
+      refreshPrivate(w);
+      host.say("private fetch requested");
+    },
+
     cancel(hash) {
+      for(const w of privateAsked.values())if(!hash||w.id===hash)abandonPrivate(w,"cancelled");
       const targets = hash ? [hash] : [...new Set([...incoming.keys(), ...asked.keys()])];
       for (const h of targets) { asked.delete(h); void abandon(h, "cancelled"); }
     },
 
-    inbound(from, d) {
+    inbound(from, d, direct=false) {
+      if(d.proxy===true)return inboundPrivate(from,d,direct);
       const kind = String(d.kind ?? "");
       const hash = String(d.hash ?? "").toLowerCase();
       if (!kind.startsWith("lib-")) return false;
@@ -200,6 +373,7 @@ export function createLibraryFetch(host: FetchHost): LibraryFetch {
       if (kind === "lib-want") { void serve(from, hash); return true; }
 
       if (kind === "lib-deny") {
+        if(asked.get(hash)?.from!==from)return true;
         void abandon(hash, `${host.label(from)} does not have it`);
         return true;
       }
@@ -251,6 +425,6 @@ export function createLibraryFetch(host: FetchHost): LibraryFetch {
       return true;
     },
 
-    active: () => incoming.size,
+    active: () => incoming.size+privateAsked.size,
   };
 }

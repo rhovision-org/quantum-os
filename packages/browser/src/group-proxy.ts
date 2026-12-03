@@ -53,7 +53,8 @@ function validRow(row:CaretakerRow|null,id:string):row is CaretakerRow {
 function validChange(p:Proxy, row:CaretakerRow,c:ProxyChange):boolean {
   return !!c&&Object.keys(c).sort().join(",")==="enabled,expires,owner,rights,target"&&
     validOwner(c.owner)&&row.targets.includes(c.target)&&validRights(c.rights)&&
-    (c.rights&~p.rights)===0&&typeof c.enabled==="boolean"&&validExpiry(c.expires);
+    (c.rights&~p.rights)===0&&typeof c.enabled==="boolean"&&validExpiry(c.expires)&&
+    (p.expires===null||(c.expires!==null&&c.expires<=p.expires));
 }
 function available(p:Proxy,holder:string,right:number,now:number):Refusal|null {
   if(p.holder!==holder)return "forbidden";
@@ -64,6 +65,25 @@ function available(p:Proxy,holder:string,right:number,now:number):Refusal|null {
 
 export class GroupProxyCaretaker {
   constructor(private store:AtomicCaretakerStore,private now:()=>number=Date.now){}
+  /** Local resource-owner action, never an identity asserted by a remote
+   * requester. Group ownership cannot be changed through this path.
+   */
+  async applyUser(id:string,actor:string,version:number,change:ProxyChange):Promise<Result<Proxy>> {
+    const c=structuredClone(change);
+    const row=await this.store.load(id);
+    if(!row)return refuse("gone");
+    if(!validRow(row,id))return refuse("invalid");
+    const p=row.proxy;
+    if(p.owner.kind!=="user"||p.owner.anchor!==actor)return refuse("owner");
+    if(p.version!==version)return refuse("stale");
+    if(!validChange(p,row,c)||c.owner.kind!=="user")return refuse("forbidden");
+    if(!validVersion(row.revision+1)||!validVersion(p.version+1))return refuse("capacity");
+    const next:Proxy={...p,...c,version:p.version+1};
+    if(!await this.store.compareAndSwap(id,row.revision,{...row,revision:row.revision+1,proxy:next,admission:null}))
+      return refuse("stale");
+    return {ok:true,value:structuredClone(next)};
+  }
+
   /** Only the resource-local admitted view supplies approvals. The request
    * contains an action and exact change; never an authority snapshot.
    */
@@ -94,24 +114,29 @@ export class GroupProxyCaretaker {
     return {ok:true,value:structuredClone(next)};
   }
 
-  /** Resource provider callback: target never becomes a holder capability.
-   * Check before and after asynchronous I/O so an intervening known revoke,
-   * transfer, narrowing, expiry or admission update cannot return bytes.
-   * The caller must not provide a separate raw-target bypass.
+  /** Internal resource-side observation; never send the target as a capability.
+   * The revision is also checked after asynchronous I/O and before each send.
    */
-  async use<T>(id:string,holder:string,right:number,read:(target:string)=>Promise<T>):Promise<Result<T>> {
+  async inspectUse(id:string,holder:string,right:number,revision?:number):Promise<Result<{target:string;revision:number}>> {
     const row=await this.store.load(id);
     if(!row)return refuse("gone");
     if(!validRow(row,id))return refuse("invalid");
     const error=available(row.proxy,holder,right,this.now());
     if(error)return refuse(error);
-    const value=await read(row.proxy.target);
-    const after=await this.store.load(id);
-    if(!after)return refuse("gone");
-    if(!validRow(after,id))return refuse("invalid");
-    const current=available(after.proxy,holder,right,this.now());
-    if(current)return refuse(current);
-    if(after.revision!==row.revision)return refuse("stale");
+    if(revision!==undefined&&row.revision!==revision)return refuse("stale");
+    return {ok:true,value:{target:row.proxy.target,revision:row.revision}};
+  }
+
+  /** Resource provider callback: target never becomes a holder capability.
+   * Check before and after asynchronous I/O. A caller must not provide a
+   * separate raw-target bypass.
+   */
+  async use<T>(id:string,holder:string,right:number,read:(target:string)=>Promise<T>):Promise<Result<T>> {
+    const before=await this.inspectUse(id,holder,right);
+    if(!before.ok)return before;
+    const value=await read(before.value.target);
+    const after=await this.inspectUse(id,holder,right,before.value.revision);
+    if(!after.ok)return after;
     return {ok:true,value};
   }
 }
