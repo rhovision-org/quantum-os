@@ -1,4 +1,4 @@
-export const ROLE_ACTIONS = Object.freeze(["chair", "publish-summary", "faucet"]);
+export const ROLE_ACTIONS = Object.freeze(["faucet"]);
 export const ROLE_OPERATIONS = Object.freeze(["role-grant", "role-grants", "role-revoke"]);
 export const ROLE_CONTROL_WINDOW_MS = 60_000;
 export const MAX_ROLE_GRANT_MINUTES = 7 * 24 * 60;

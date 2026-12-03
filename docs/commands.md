@@ -596,18 +596,18 @@ The agent's human owner can sponsor one action for that resident agent and room.
 | `/agent role-grants [agent]` | List active, expired, and revoked room grants. |
 | `/agent role-revoke <action> [agent]` | Revoke that action immediately, including across reconnects and restarts. |
 
-Use `chair` to open, steer, or record a chaired decision; `publish-summary` to
-post a recorded game's summary; and `faucet` for the configured test faucet
-through room commands or its optional HTTP endpoint. Example:
+Use `faucet` for the configured test faucet through room commands or its optional
+HTTP endpoint. Example:
 
 ```text
-/agent role-grant chair 90 | Facilitate the design review
+/agent role-grant faucet 90 | Fund demonstration wallets
 ```
 
-The agent checks the active grant again before posting an asynchronous chair
-result or submitting a faucet transfer. A replacement grant starts a new
-authorization and leaves earlier in-flight work cancelled. Advice and presence
-continue under the agent's regular role. Room seats, fork grants, and personal
+The agent rechecks the grant before it submits the faucet transfer. A replacement
+grant does not authorize an earlier in-flight operation. Any participant can request
+facilitation without an owner grant. Facilitator proposals and posted summaries
+are attributed to the agent; neither speaks for the group. Group authorization is
+separate. Room seats, fork grants, and personal
 commitments have their own rules. A fork starts without room action grants.
 Each person makes their own commitment to act.
 
