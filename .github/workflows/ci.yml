@@ -195,6 +195,9 @@ jobs:
       - name: QOS command test
         run: node packages/browser/test/qos-command.test.mjs
 
+      - name: Voluntary group membership test
+        run: node --test packages/browser/test/group-membership.test.mjs
+
       - name: Sealed room ideation test
         run: node packages/browser/test/ideation.test.mjs
 

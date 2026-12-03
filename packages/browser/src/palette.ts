@@ -109,7 +109,7 @@ export const CMD_HELP: Record<string, string[]> = {
            "poll/lemma/group: the owner retracts for everyone (tombstoned, won't re-sync back); others hide it locally.",
            "note: deletes a held note (destroys its value, confirm required)."],
   gov: ["/gov new <name> · show <name> · list — liquid-democracy groups.",
-        "/gov member add|remove <peer> [admin] · issue <title>",
+        "/gov member invite <peer> [admin] · accept · decline · leave",
         "/gov uri [rho:id:…] — show the group's on-chain record, or (admin) record where it was deployed; every member gets it and /rholang read fetches it.",
         "/gov locker [rho:id:…] — show, or (admin) record, the locker the group shares. A member with no locker of their own then reaches the group's automatically.",
         "/gov delegate <member> [on <issue>] · undelegate [on <issue>] — your vote flows to your delegate unless you vote (per-issue overrides global).",
