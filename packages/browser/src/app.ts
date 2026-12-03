@@ -1,3 +1,4 @@
+import { SyncBudget, SYNC_LIMITS, syncBatches, syncStoreBudget } from "./sync-bounds.mjs";
 import { loadZfa, generateCapability, validateCapability,
          spectralGap, achievesZfa, isPauliClosed,
          classifyCoupling, isPairwiseBalanced, signedAction,
@@ -323,6 +324,7 @@ interface ActionProposal { twists: Uint8Array; at: number; }
 
 interface RoomContext {
   roomId: string;
+  syncBudget: SyncBudget;
   qpeer: QOSPeer | null;
   // posix-net (docs/connection.md "posix-net"): the socket macro layer for
   // this room's mesh. Live-session state only, like actionProposals/
@@ -424,6 +426,7 @@ interface RoomContext {
 function createRoom(roomId: string): RoomContext {
   return {
     roomId,
+    syncBudget: new SyncBudget(),
     qpeer: null,
     posixNet: null,
     socketListeners: new Map(),
@@ -933,9 +936,9 @@ function saveNotes(): void {
   localStorage.setItem(`qos-channel-subs-${room}`,     JSON.stringify(Array.from(channelSubscriptions)));
 }
 
-function saveDyncap(): void {
+function saveDyncap(ctx = activeRoom): void {
   if (dyncapState) localStorage.setItem("qos-dyncap-state", serializeState(dyncapState));
-  localStorage.setItem(`qos-dyncap-chains-${activeRoom.roomId}`, serializeChain(dyncapChains));
+  localStorage.setItem(`qos-dyncap-chains-${ctx.roomId}`, serializeChain(ctx.dyncapChains));
 }
 
 async function loadDyncap(): Promise<void> {
@@ -955,24 +958,28 @@ async function loadDyncap(): Promise<void> {
 // concurrent outbound envelopes. Falls back to an unsigned send if dyncap
 // hasn't been initialized yet (early-init edge cases).
 function signedBroadcast(envelope: Record<string, unknown>): void {
+  const ctx=activeRoom, peer=qpeer, identity=dyncapState;
   signQueue = signQueue.then(async () => {
-    if (!qpeer) return;
-    if (!dyncapState) { qpeer.broadcast(envelope); return; }
-    const dyncap = await signEnvelope(dyncapState, activeRoom.roomId, envelope);
-    saveDyncap();
-    qpeer.broadcast({ ...envelope, dyncap });
+    if(!peer||ctx.qpeer!==peer||dyncapState!==identity)return;
+    if(!identity){peer.broadcast(envelope);return;}
+    const dyncap=await signEnvelope(identity,ctx.roomId,envelope);
+    if(ctx.qpeer!==peer||dyncapState!==identity)return;
+    saveDyncap(ctx);
+    peer.broadcast({...envelope,dyncap});
   }).catch(() => { /* swallow signing errors so the queue keeps moving */ });
 }
 
 function signedSend(peerId: string, envelope: Record<string, unknown>): boolean {
   // For direct sends we return synchronously (false if no peer/channel);
   // signing is queued and fires on the same channel.
-  if (!qpeer) return false;
+  const ctx = activeRoom, peer = ctx.qpeer, identity = dyncapState;
+  if (!peer) return false;
   signQueue = signQueue.then(async () => {
-    if (!qpeer || !dyncapState) return;
-    const dyncap = await signEnvelope(dyncapState, activeRoom.roomId, envelope);
-    saveDyncap();
-    qpeer.send(peerId, { ...envelope, dyncap });
+    if (!identity || dyncapState !== identity || ctx.qpeer !== peer) return;
+    const dyncap = await signEnvelope(identity, ctx.roomId, envelope);
+    if (dyncapState !== identity || ctx.qpeer !== peer) return;
+    saveDyncap(ctx);
+    peer.send(peerId, { ...envelope, dyncap });
   }).catch(() => { /* swallow */ });
   return true;
 }
@@ -1067,7 +1074,8 @@ async function verifyDyncapIfPresent(from: string, d: Record<string, unknown>): 
 function openProbeWindow(): void {
   if (probe.open) return;
   probe = { open: true, observations: [], contributors: new Set(), timer: null };
-  probe.timer = setTimeout(closeProbeWindow, PROBE_WINDOW_MS) as unknown as number;
+  const ctx=activeRoom;
+  probe.timer = setTimeout(()=>inRoom(ctx,closeProbeWindow), PROBE_WINDOW_MS) as unknown as number;
 }
 
 function recordSyncObservations(from: string, lemmas: Array<{ name?: string; twists?: string; cap?: string; who?: string }>,
@@ -1078,21 +1086,25 @@ function recordSyncObservations(from: string, lemmas: Array<{ name?: string; twi
   // Weight by sender's dyncap chain depth; fresh peers get the minimum.
   const weight = Math.max(1, dyncapChains.get(from)?.lastSeq ?? 1);
   for (const e of lemmas) {
-    if (!e.name || !e.twists) continue;
+    if (!e.name || !e.twists || probe.observations.length>=SYNC_LIMITS.probeEntries) continue;
+    const value=normalizeValue({twists:e.twists,cap:e.cap??null},[]);
+    if(probe.observations.some(o=>o.peer===from&&o.storeName==="lemmas"&&o.key===e.name&&o.value===value))continue;
     probe.observations.push({
       storeName: "lemmas",
       key: e.name,
-      value: normalizeValue({ twists: e.twists, cap: e.cap ?? null }, []),
+      value,
       peer: from,
       weight,
     });
   }
   for (const e of currencies) {
-    if (!e.currency || !e.token) continue;
+    if (!e.currency || !e.token || probe.observations.length>=SYNC_LIMITS.probeEntries) continue;
+    const value=normalizeValue({currency:e.currency,issuer:e.issuer??null},[]);
+    if(probe.observations.some(o=>o.peer===from&&o.storeName==="currencies"&&o.key===e.token&&o.value===value))continue;
     probe.observations.push({
       storeName: "currencies",
       key: e.token,
-      value: normalizeValue({ currency: e.currency, issuer: e.issuer ?? null }, []),
+      value,
       peer: from,
       weight,
     });
@@ -1109,6 +1121,7 @@ function closeProbeWindow(): void {
   if (discrepancies.length === 0) return;
 
   let applied = 0;
+  const lemmaBudget=syncStoreBudget(lemmaStore),currencyBudget=syncStoreBudget(knownCurrencies);
   for (const d of discrepancies) {
     const leader = d.observations[0];
     const tally = `weight ${leader.weight} vs ${d.observations.slice(1).map(o => o.weight).join(", ")} · ${leader.count} vs ${d.observations.slice(1).map(o => o.count).join(", ")} peers`;
@@ -1129,26 +1142,32 @@ function closeProbeWindow(): void {
     const winner = JSON.parse(d.winner) as Record<string, unknown>;
     if (d.storeName === "lemmas") {
       const existing = lemmaStore.get(d.key);
+      if(!existing||isRetracted("lemma",d.key))continue;
       const expectedValue = existing ? normalizeValue({ twists: existing.twists, cap: existing.cap ?? null }, []) : null;
       if (expectedValue !== d.winner) {
-        lemmaStore.set(d.key, {
+        const entry={
           twists: String(winner.twists ?? ""),
-          who: existing?.who ?? "(majority)",
+          who: existing.who,
           cap: winner.cap === null ? undefined : winner.cap as string | undefined,
-          dyncap: existing?.dyncap,
-        });
+          dyncap: existing.dyncap,
+        };
+        if(!lemmaBudget(d.key,entry,true))continue;
+        lemmaStore.set(d.key,entry);
         applied++;
       }
     } else {
       const existing = knownCurrencies.get(d.key);
+      if(!existing)continue;
       const expectedValue = existing ? normalizeValue({ currency: existing.currency, issuer: existing.issuer ?? null }, []) : null;
       if (expectedValue !== d.winner) {
-        knownCurrencies.set(d.key, {
+        const entry={
           currency: String(winner.currency ?? ""),
           token: d.key,
           issuer: String(winner.issuer ?? "(majority)"),
-          dyncap: existing?.dyncap,
-        });
+          dyncap: existing.dyncap,
+        };
+        if(!currencyBudget(d.key,entry,true))continue;
+        knownCurrencies.set(d.key,entry);
         applied++;
       }
     }
@@ -5370,7 +5389,7 @@ function handleCommand(raw: string): string[] {
               if (newEntries.length) {
                 saveLemmas();
                 renderLemmas();
-                signedBroadcast({ kind: "sync-lemmas", entries: newEntries });
+                for(const batch of syncBatches("sync-lemmas",newEntries,()=>console.warn("Oversized lemma retained locally")))signedBroadcast(batch);
               }
             });
             const overflow = foundHistories.length >= EVENT_LEMMA_CAP * 4 || (done.found > foundHistories.length && saved >= EVENT_LEMMA_CAP);
@@ -8128,6 +8147,7 @@ async function connect(): Promise<void> {
     async onMessage(from, data) {
       const prev = activeRoom; setActiveRoom(ctx);
       try {
+      if (!ctx.syncBudget.admit(from, data)) return;
       // Hearing from a peer is proof it is present. A peer reached only over
       // the flood relay (no direct channel — common for an agent that is a
       // ring neighbor of someone else) never fires onChannelOpen, and if a
@@ -8455,21 +8475,27 @@ async function connect(): Promise<void> {
           const who = peerLabel(from);
           // Record observations for the probe window even when we also apply.
           // Pair with sync-currencies if it arrives in the same handshake.
-          if (probe.open) recordSyncObservations(from, entries, []);
+          const observed: typeof entries=[];
+          const canAdd=syncStoreBudget(lemmaStore);
           let added = 0;
           let addedEvents = 0;
           for (const e of entries) {
             const name   = canonLemma(String(e.name ?? ""));
             const twists = String(e.twists ?? "").trim();
             if (!name || !twists) continue;
-            if (lemmaStore.has(name) || isRetracted("lemma", name)) continue;
+            if (isRetracted("lemma", name)) continue;
             const tw = resolveLemmaToBytes(twists);
             if (!tw || !achievesZfa(tw)) continue;
+            if(lemmaStore.has(name)){observed.push({...e,name,twists});continue;}
             const text = e.text ? canonLemma(String(e.text)) : undefined;
-            lemmaStore.set(name, { twists, who: e.who || who, cap: e.cap, dyncap: e.dyncap, event: e.event, text: text && text !== name ? text : undefined });
+            const entry={ twists, who: e.who || who.slice(0,256), cap: e.cap, dyncap: e.dyncap, event: e.event, text: text && text !== name ? text : undefined };
+            if(!canAdd(name,entry))continue;
+            lemmaStore.set(name,entry);
+            observed.push({...e,name,twists});
             added++;
             if (e.event) addedEvents++;
           }
+          if(probe.open&&observed.length)recordSyncObservations(from,observed,[]);
           if (added > 0) {
             saveLemmas();
             renderLemmas();
@@ -8488,19 +8514,24 @@ async function connect(): Promise<void> {
           }
           const entries = raw as Array<{ currency?: string; token?: string; issuer?: string; dyncap?: DyncapField }>;
           const who = peerLabel(from);
-          if (probe.open) recordSyncObservations(from, [], entries);
+          const observed: typeof entries=[];
+          const canAdd=syncStoreBudget(knownCurrencies);
           let added = 0;
           for (const e of entries) {
             const currency = String(e.currency ?? "").trim();
             const token    = String(e.token    ?? "").trim();
             if (!currency || !token) continue;
-            if (knownCurrencies.has(token)) continue;
             const parsed = parseNoteLabel(token);
             if (!parsed || parsed.kind !== "token" || parsed.currency !== currency) continue;
             if (!validateCapability(token)) continue;
-            knownCurrencies.set(token, { currency, token, issuer: e.issuer || who, dyncap: e.dyncap });
+            if(knownCurrencies.has(token)){observed.push({...e,currency,token});continue;}
+            const entry={currency,token,issuer:e.issuer||who.slice(0,256),dyncap:e.dyncap};
+            if(!canAdd(token,entry))continue;
+            knownCurrencies.set(token,entry);
+            observed.push({...e,currency,token});
             added++;
           }
+          if(probe.open&&observed.length)recordSyncObservations(from,[],observed);
           if (added > 0) {
             saveNotes();
             renderNotes();
@@ -9338,11 +9369,11 @@ async function connect(): Promise<void> {
           const entries = Array.from(lemmaStore.entries()).map(([name, e]) => ({
             name, twists: e.twists, who: e.who, cap: e.cap, dyncap: e.dyncap, event: e.event, text: e.text,
           }));
-          signedSend(peerId, { kind: "sync-lemmas", entries });
+          for(const batch of syncBatches("sync-lemmas",entries,()=>console.warn("Oversized sync record retained locally")))signedSend(peerId,batch);
         }
         if (knownCurrencies.size > 0) {
           const entries = Array.from(knownCurrencies.values());
-          signedSend(peerId, { kind: "sync-currencies", entries });
+          for(const batch of syncBatches("sync-currencies",entries,()=>console.warn("Oversized sync record retained locally")))signedSend(peerId,batch);
         }
         if (seriesTerms.size > 0) {
           const entries = Array.from(seriesTerms.values());

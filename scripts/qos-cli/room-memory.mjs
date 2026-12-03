@@ -1,3 +1,4 @@
+import { SyncBudget, boundedSyncKind, syncStoreBudget, syncBatches } from "../../packages/browser/src/sync-bounds.mjs";
 // The room's memory: the durable half of a QuantumOS room, factored out of
 // qos-daemon.mjs so it can be carried by any peer.
 //
@@ -144,8 +145,8 @@ function serveStateTo(peerId) {
   // envelope without the field. So a bare name from here would silently strip
   // the marker off the very agent that sent it.
   if (serveName) signedSend(peerId, { kind: "name", name: myName });
-  signedSend(peerId, { kind: "sync-lemmas", entries: [...lemmas.entries()].map(([name, e]) => ({ name, twists: e.twists, who: e.who, cap: e.cap, dyncap: e.dyncap })) });
-  signedSend(peerId, { kind: "sync-currencies", entries: [...currencies.values()] });
+  for(const batch of syncBatches("sync-lemmas",[...lemmas.entries()].map(([name,e])=>({name,twists:e.twists,who:e.who,cap:e.cap,dyncap:e.dyncap})),()=>warn("Oversized lemma retained locally")))signedSend(peerId,batch);
+  for(const batch of syncBatches("sync-currencies",[...currencies.values()],()=>warn("Oversized currency retained locally")))signedSend(peerId,batch);
   if (seriesTerms.size) signedSend(peerId, { kind: "sync-series", entries: [...seriesTerms.values()] });
   if (groups.size) signedSend(peerId, { kind: "sync-gov", groups: [...groups.values()] });
 }
@@ -158,25 +159,29 @@ async function verifyChain(from, d) {
   if (res.entry) { chains.set(from, res.entry); persistChains(); }
 }
 
-function ingestLemma(e, fromName) {
+function ingestLemma(e, fromName, canAdd=()=>true) {
   if (!e || typeof e.name !== "string" || typeof e.twists !== "string") return false;
   const name = canonLemma(e.name);
   if (!name || retracted.has(name)) return false;        // tombstoned — don't resurrect
   const tw = parseTwists(e.twists);
   if (!tw || !achievesZfa(tw)) return false;
   const existing = lemmas.get(name);
-  if (existing) { return existing.twists === e.twists; } // FWW + immutability
-  lemmas.set(name, { twists: e.twists, who: e.who ?? fromName, cap: e.cap, dyncap: e.dyncap });
+  if (existing) return false; // no redundant durable writes
+  const entry={twists:e.twists,who:e.who??fromName.slice(0,256),cap:e.cap,dyncap:e.dyncap};
+  if(!canAdd(name,entry))return false;
+  lemmas.set(name,entry);
   return true;
 }
-function ingestCurrency(e, fromName) {
+function ingestCurrency(e, fromName, canAdd=()=>true) {
   if (!e || typeof e.token !== "string" || typeof e.currency !== "string") return false;
   // A currency authority token is cap:token-<currency>:<hex> (mintCurrencyToken
   // in notes.ts; the browser checks parseNoteLabel.kind === "token"). The old
   // "cap:currency:" prefix never matched, so currencies were silently dropped.
   if (!e.token.startsWith(`cap:token-${e.currency}:`) || !validateCapability(e.token)) return false;
   if (currencies.has(e.token)) return false; // FWW by token
-  currencies.set(e.token, { currency: e.currency, token: e.token, issuer: e.issuer ?? fromName, dyncap: e.dyncap });
+  const entry={currency:e.currency,token:e.token,issuer:e.issuer??fromName.slice(0,256),dyncap:e.dyncap};
+  if(!canAdd(e.token,entry))return false;
+  currencies.set(e.token,entry);
   return true;
 }
 // Ingest a note terms-series declaration. `senderAnchor` is the sender's
@@ -252,13 +257,28 @@ function mergeGroup(raw) {
   return changed;
 }
 
-async function ingest(from, d) {
+const syncBudget=new SyncBudget();
+let syncQueue=Promise.resolve();
+let pendingSync=0;
+function ingest(from,d){
+  if(!boundedSyncKind(d?.kind))return ingestAccepted(from,d);
+  if(pendingSync>=128||!syncBudget.admit(from,d))return Promise.resolve();
+  pendingSync++;
+  // Admission happens synchronously before enqueueing. At most the window
+  // budget can queue; serialize durable snapshot updates and avoid writes
+  // for duplicates. Snapshot data is persisted in the stores, not repeated
+  // wholesale in the append-only conversation transcript.
+  const next=syncQueue.then(()=>ingestAccepted(from,d)).finally(()=>{pendingSync--;});
+  syncQueue=next.catch(()=>{warn("Bounded sync persistence failed; snapshot not confirmed durable");});
+  return syncQueue;
+}
+async function ingestAccepted(from, d) {
   // The overlay's own liveness beacon (qospeer.mjs's periodic flood, kept for
   // isReachable) — every ~30s per present peer, and not room content, so it
   // doesn't belong in a durable transcript meant to capture what happened.
   if (d && typeof d === "object" && d.kind === "presence") return;
   if (verbose) log(` ⇐ ${from.slice(0, 8)}… ${typeof d === "object" ? JSON.stringify(d).slice(0, 200) : d}`);
-  transcribe(from, d);
+  if(!boundedSyncKind(d?.kind))transcribe(from,d);
   if (!d || typeof d !== "object") return;
   await verifyChain(from, d);
   const fromName = peerNames.get(from) ?? from.slice(0, 8);
@@ -268,8 +288,8 @@ async function ingest(from, d) {
     case "qlf": console.log(`[${peerNames.get(from) ?? from.slice(0, 8)}… /${d.cmd}] ${(d.lines || []).join(" | ")}`); break;
     case "lemma": if (ingestLemma(d, fromName)) { persistLemmas(); log(`+lemma "${d.name}"`); } break;
     case "note-declare": if (ingestCurrency({ currency: d.currency, token: d.token, dyncap: d.dyncap }, fromName)) { persistCurrencies(); log(`+currency "${d.currency}"`); } break;
-    case "sync-lemmas": { let n = 0; for (const e of d.entries || []) if (ingestLemma(e, fromName)) n++; if (n) { persistLemmas(); log(`+${n} lemma(s) via sync`); } break; }
-    case "sync-currencies": { let n = 0; for (const e of d.entries || []) if (ingestCurrency(e, fromName)) n++; if (n) { persistCurrencies(); log(`+${n} currency/ies via sync`); } break; }
+    case "sync-lemmas": { const canAdd=syncStoreBudget(lemmas); let n = 0; for (const e of d.entries) if (ingestLemma(e, fromName,canAdd)) n++; if (n) { persistLemmas(); log(`+${n} lemma(s) via sync`); } break; }
+    case "sync-currencies": { const canAdd=syncStoreBudget(currencies); let n = 0; for (const e of d.entries) if (ingestCurrency(e, fromName,canAdd)) n++; if (n) { persistCurrencies(); log(`+${n} currency/ies via sync`); } break; }
     case "note-series": { const senderAnchor = chains.get(from)?.anchor; if (ingestSeries(d, fromName, senderAnchor, true)) { persistSeries(); log(`+terms-series "${d.seriesKey}"`); } break; }
     case "sync-series": { let n = 0; for (const e of d.entries || []) if (ingestSeries(e, fromName, undefined, false)) n++; if (n) { persistSeries(); log(`+${n} terms-series via sync`); } break; }
     // Governance: persist + re-serve groups so they survive when every browser
