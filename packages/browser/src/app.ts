@@ -8152,28 +8152,37 @@ async function connect(): Promise<void> {
   // after connect() returns — by which point `net` (built just below, from
   // `newPeer` itself) is assigned. See docs/connection.md "posix-net".
   let net: PosixNet;
-  const receivedJournal = new Set<string>();
+  // Silent signaling resumes do not repeat the fresh-join handshake. Reuse
+  // its negotiated ready envelope as a bounded request to replay author history.
+  // v1 peers that only offer once still understand it (no unknown chat kind).
+  const JOURNAL_REPAIR_INTERVAL = 5_000;
+  const receivedJournal = new Map<string, number>();
+  let repairTimer: ReturnType<typeof setTimeout> | undefined;
   const negotiatedRecovery = new Set<string>();
-  const offeredJournal = new Set<string>();
+  const offeredJournal = new Map<string, number>();
+  const offeringJournal = new Set<string>();
   const remoteRecoveryReady = new Set<string>();
   const confirmedRecovery = new Set<string>();
   const offerJournal = (peerId: string) => {
     if (!negotiatedRecovery.has(peerId) || !remoteRecoveryReady.has(peerId)) return;
     confirmedRecovery.add(peerId);
-    if (offeredJournal.has(peerId)) return;
+    const now = Date.now();
+    if (offeringJournal.has(peerId) || now - (offeredJournal.get(peerId) ?? -Infinity) < JOURNAL_REPAIR_INTERVAL) return;
     const author = ctx.dyncapChains.get(peerId);
     if (!author || author.contested) return;
     const identity = dyncapState;
     const qos = qosCommandFor(ctx);
     if (!qos) return;
-    offeredJournal.add(peerId);
+    offeredJournal.set(peerId, now);
+    offeringJournal.add(peerId);
     void Promise.all([signQueue, qos.ownJournalForPeer()]).then(([, events]) => {
       const current = ctx.dyncapChains.get(peerId);
       if (ctx.qpeer !== newPeer || dyncapState !== identity ||
           !confirmedRecovery.has(peerId) || !current || current.contested ||
           current.anchor !== author.anchor || events?.length === 0) return;
       newPeer.send(peerId, { kind: "qos-journal-sync", events });
-    }).catch(() => { /* An unreadable local journal cannot supply history. */ });
+    }).catch(() => { /* An unreadable local journal cannot supply history. */ })
+      .finally(() => offeringJournal.delete(peerId));
   };
   const newPeer = new QOSPeer({
     signalingUrl,
@@ -8199,9 +8208,24 @@ async function connect(): Promise<void> {
           ctx.hasJoinedOnce = true;
         }
         openProbeWindow();
+        // Wait one interval so the original pairing's offer/receive budget
+        // has expired. One repair round per reconnect, no periodic flooding.
+        if (repairTimer !== undefined) clearTimeout(repairTimer);
+        if (confirmedRecovery.size > 0) {
+          repairTimer = setTimeout(() => {
+            repairTimer = undefined;
+            if (ctx.qpeer !== newPeer) return;
+            for (const id of confirmedRecovery) {
+              if (ctx.dyncapChains.get(id)?.contested !== false || !newPeer.isReachable(id)) continue;
+              newPeer.send(id, {kind: "qos-recovery-ready", version: 1});
+              offerJournal(id);
+            }
+          }, JOURNAL_REPAIR_INTERVAL + 250);
+        }
       } finally { setActiveRoom(prev); }
     },
     onSignalingClose() {
+      if (repairTimer !== undefined) { clearTimeout(repairTimer); repairTimer = undefined; }
       const prev = activeRoom; setActiveRoom(ctx);
       try {
         setStatus("connecting", "reconnecting…");
@@ -9332,12 +9356,14 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "qos-journal-sync") {
-          if (ctx.qpeer !== newPeer || !negotiatedRecovery.has(from) || receivedJournal.has(from)) return;
+          if (ctx.qpeer !== newPeer || !negotiatedRecovery.has(from)) return;
+          const now = Date.now();
+          if (now - (receivedJournal.get(from) ?? -Infinity) < JOURNAL_REPAIR_INTERVAL) return;
           const author = ctx.dyncapChains.get(from);
           if (!author || author.contested) return;
           const qos = qosCommandFor(ctx);
           if (!qos) return;
-          receivedJournal.add(from);
+          receivedJournal.set(from, now);
           const report = (message: string) => {
             if (ctx.qpeer !== newPeer) return;
             const previousRoom = activeRoom;

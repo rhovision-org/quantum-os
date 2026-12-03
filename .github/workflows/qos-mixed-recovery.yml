@@ -4,6 +4,7 @@ on:
     paths:
       - "packages/browser/src/**"
       - "packages/browser/test/qos-mixed-recovery-ci.mjs"
+      - "packages/browser/test/qos-partition-replay-ci.mjs"
       - ".github/workflows/qos-mixed-recovery.yml"
   workflow_dispatch:
 permissions:
@@ -68,6 +69,8 @@ jobs:
           test "$ready" = 1
           timeout 240 node packages/browser/test/qos-mixed-recovery-ci.mjs
           sha256sum qos387-mixed-evidence.json > qos387-mixed-evidence.SHA256SUMS
+          timeout 240 node packages/browser/test/qos-partition-replay-ci.mjs
+          sha256sum qos387-partition-evidence.json > qos387-partition-evidence.SHA256SUMS
       - uses: actions/upload-artifact@v6
         if: success()
         with:
@@ -75,4 +78,6 @@ jobs:
           path: |
             qos387-mixed-evidence.json
             qos387-mixed-evidence.SHA256SUMS
+            qos387-partition-evidence.json
+            qos387-partition-evidence.SHA256SUMS
           if-no-files-found: error
