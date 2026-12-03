@@ -8,13 +8,14 @@ const bundle = await build({
     contents: `export * from './src/ideation-command.ts';
                export * from './src/sealed-ideation.ts';
                export * from './src/room-signatures.ts';
-               export * from './src/dyncap.ts';`,
+               export * from './src/dyncap.ts';
+               export * from './src/qos-process.ts';`,
     resolveDir: fileURLToPath(new URL("../", import.meta.url)),
     loader: "ts",
   },
   bundle: true, format: "esm", platform: "node", write: false,
 });
-const { IdeationCommand, SealedIdeation, ideationScope, roomSigner, roundId, ideaCommitment, roundPhase, newDynCapState, signEnvelope, verifyEnvelope, verifyRoomRecord } = await import(
+const { IdeationCommand, SealedIdeation, ideationScope, roomSigner, roundId, ideaCommitment, roundPhase, newDynCapState, signEnvelope, verifyEnvelope, verifyRoomRecord, QosEventSigner, QosEventLog, QosProcessRoom, newParticipantScope, canonicalJson, sha256Hex } = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64")
 );
 
@@ -153,4 +154,59 @@ test("opener deadlines stop when a round closes, and withdrawn evidence survives
   cmd.advance(alice,r=>sent.push(r),now+20000);
   assert.equal(cmd.nextDeadline(alice,now+20000),undefined);
   assert.equal(sent.at(-1).data.kind,"close");
+});
+
+// #388: test the composition, not just the dyncap field in isolation.
+// Disposable synthetic identities and a locally generated capability only.
+// No transport, live credentials, chain, new crypto, or network calls.
+test("scoped capability and canonical journal replay do not independently authenticate a cold relay", async () => {
+  const roomId = "cap:room:03010563656127610341634101250325";
+  const a = await newDynCapState(alice), b = await newDynCapState(bob), other = await newDynCapState(eve);
+  const local = identity => new QosProcessRoom({roomId, identity, transport:{broadcast(){}}});
+  const owner = local(a);
+  const started = await owner.startProcess("synthetic-author-boundary", {minNominations:1, entropyHex:"00112233"});
+  const pid = started.processId;
+  const grant = await owner.grant(pid, started.event, b.anchor,
+    newParticipantScope(pid, ["nomination"]), "11223344");
+  const prefix = [started.event, grant.event];
+  const legitimate = await new QosEventSigner(b,roomId).sign(pid,grant.capability,grant.event.hash,"nomination",{option:"Observed proposal"});
+  const wrongSource = await new QosEventSigner(other,roomId).sign(pid,grant.capability,grant.event.hash,"nomination",{option:"Other source"});
+  // Model the missing identity premise: the field names the expected anchor,
+  // but the underlying private seed is not the seed corresponding to it.
+  // This is a negative security witness, not an accepted production identity.
+  const unbound = {...other,anchor:b.anchor,seqByRoom:{}};
+  const alternate = await new QosEventSigner(unbound,roomId).sign(pid,grant.capability,grant.event.hash,"nomination",{option:"Unobserved proposal"});
+  assert.equal(legitimate.source,alternate.source);
+  assert.notEqual(legitimate.hash,alternate.hash);
+  assert.equal(legitimate.seq,alternate.seq);
+  assert.notEqual(other.anchor,b.anchor);
+
+  async function replay(events) {
+    const receiver = local(await newDynCapState());
+    for (const event of events) assert.equal(await receiver.onMessage("synthetic-relay",event),true);
+    return receiver.view(pid);
+  }
+  const real = await replay([...prefix,legitimate]);
+  const wrong = await replay([...prefix,wrongSource]);
+  assert.ok(real.nominations.some(n=>n.text==="Observed proposal"));
+  assert.ok(!wrong.nominations.some(n=>n.text==="Other source"));
+  const cold = await replay([...prefix,alternate]);
+  assert.ok(cold.nominations.some(n=>n.text==="Unobserved proposal"),
+    "LIMITATION: scoped grant checks the claimed anchor, not an independent proof of authorship");
+  assert.notEqual(cold.stateDigest,real.stateDigest);
+
+  // The same witnessed event set converges; an independently obtained digest
+  // pins those exact bytes. A digest supplied by the relay cannot bootstrap
+  // that premise. This is the existing SHA-256/replay boundary, not a signature.
+  const trusted = await sha256Hex(canonicalJson([...prefix,legitimate]));
+  assert.equal(await sha256Hex(canonicalJson(JSON.parse(JSON.stringify([...prefix,legitimate])))),trusted);
+  assert.notEqual(await sha256Hex(canonicalJson([...prefix,alternate])),trusted);
+  assert.equal((await replay([legitimate,...prefix].reverse())).stateDigest,real.stateDigest);
+
+  const observed = new QosEventLog(roomId);
+  for (const event of [...prefix,legitimate]) assert.ok((await observed.ingest(event)).ok);
+  const conflict = await observed.ingest(alternate);
+  assert.equal(conflict.fork,true);
+  assert.ok(observed.forkedSources.has(b.anchor));
+  assert.ok(!observed.events().some(event=>event.source===b.anchor));
 });

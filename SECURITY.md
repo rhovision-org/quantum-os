@@ -206,6 +206,17 @@ Rust source: [`crates/zfa-core/src/capability.rs`](crates/zfa-core/src/capabilit
 
 A room record's current Ed25519 signature allows independent verification after relay/reload and rejects altered data or a different room scope. It does not by itself establish a person's identity, global ordering, completeness, finality, or revocation; those remain reducer, policy and availability obligations. Under a cryptographically relevant quantum computer, Shor's algorithm could recover a signing secret from its public key and permit forged commitments, locks, reveals, closures and membership/authority records attributed to that key. Archived signatures are not a post-quantum proof of authorship. Room encryption and SHA-256 commitments do not repair that failure.
 
+#### Existing-primitives composition witness
+
+The `scoped capability and canonical journal replay` case in the existing ideation suite executes the actual QosEventSigner, scoped grant, QosEventLog and process reducer with disposable local fixtures. It distinguishes four conditions:
+
+- An admitted author-bound nomination survives independent replay, and the same journal converges in a different arrival order.
+- A different claimed source cannot exercise the scoped grant.
+- A fresh journal cannot establish the missing premise that a claimed anchor is bound to the private seed which produced the witness. The same grant and consistent hashes therefore do not establish independently verified authorship.
+- An independently obtained SHA-256 journal digest distinguishes the two histories. A digest supplied alongside its own untrusted history does not establish that premise. An already observed conflicting sequence is quarantined by the existing journal, which detects equivocation rather than choosing an authentic branch.
+
+Consequently direct observation under the existing continuity model, or recovery against an independently trusted checkpoint, remains usable within its stated trust boundary. A cold peer receiving only transferable history does not obtain equivalent authorship, completeness, or revocation guarantees. This is a counterexample to sufficiency of the current composition, not a proof against all SHA-256-based authentication schemes. The fixture is offline and introduces no runtime primitive or change to wire admission.
+
 Options for maintainer decision:
 
 - Retain the hash-only transport and explicitly restrict authoritative admission to directly observed, pinned sessions; relayed records without independently established provenance remain unverified. This changes offline replay and voluntary exit availability guarantees and requires a new admission design, not just replacing a signature field.
