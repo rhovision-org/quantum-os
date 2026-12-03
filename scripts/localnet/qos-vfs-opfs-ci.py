@@ -13,10 +13,10 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[2]
 
 def main():
-    kind=sys.argv[1] if len(sys.argv)==2 else "vfs" if len(sys.argv)==1 else ""
-    if kind not in ("vfs","shell","device","init","observe","commitment"):
-        raise SystemExit("expected vfs, shell, device, init, observe or commitment")
-    issue={"vfs":280,"shell":281,"device":283,"init":284,"observe":285,"commitment":386}[kind]
+    kinds = sys.argv[1:] or ["vfs"]
+    issues = {"vfs": 280, "shell": 281, "device": 283, "init": 284, "observe": 285, "commitment": 386}
+    if any(kind not in issues for kind in kinds):
+        raise SystemExit("unknown browser acceptance scenario")
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("CI-only")
     for port in (4444, 5173):
@@ -44,10 +44,12 @@ def main():
                 if time.monotonic()>until:
                     raise RuntimeError("disposable app readiness timed out")
                 time.sleep(1)
-            subprocess.run(["node",f"packages/browser/test/qos-{kind}-opfs-ci.mjs"],cwd=ROOT,check=True,timeout=240)
-            evidence=ROOT/f"qos{issue}-opfs-evidence.json"
-            (ROOT/f"qos{issue}-opfs-evidence.SHA256SUMS").write_text(
-                hashlib.sha256(evidence.read_bytes()).hexdigest()+"  "+evidence.name+"\n")
+            for kind in kinds:
+                subprocess.run(["node", f"packages/browser/test/qos-{kind}-opfs-ci.mjs"],
+                    cwd=ROOT, check=True, timeout=240)
+                evidence = ROOT / f"qos{issues[kind]}-opfs-evidence.json"
+                evidence.with_suffix(".SHA256SUMS").write_text(
+                    hashlib.sha256(evidence.read_bytes()).hexdigest() + "  " + evidence.name + "\n")
     finally:
         for p in reversed(services):
             if p.poll() is None:

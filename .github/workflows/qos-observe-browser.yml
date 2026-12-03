@@ -39,14 +39,10 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/qos285-playwright" --no-save --no-package-lock playwright@1.65.1
           "$RUNNER_TEMP/qos285-playwright/node_modules/.bin/playwright" install --with-deps chromium
-      - name: Actual browser recovery and trace operations
+      - name: Snapshot recovery and commitment retry after Chromium crash
         env:
           QOS_PLAYWRIGHT_MODULE: ${{ runner.temp }}/qos285-playwright/node_modules/playwright/index.mjs
-        run: python3 scripts/localnet/qos-vfs-opfs-ci.py observe
-      - name: Crash after personal commitment and retry with the same identity
-        env:
-          QOS_PLAYWRIGHT_MODULE: ${{ runner.temp }}/qos285-playwright/node_modules/playwright/index.mjs
-        run: python3 scripts/localnet/qos-vfs-opfs-ci.py commitment
+        run: python3 scripts/localnet/qos-vfs-opfs-ci.py observe commitment
       - name: Upload verified browser evidence
         if: success()
         uses: actions/upload-artifact@v6
