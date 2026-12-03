@@ -1786,10 +1786,32 @@ function openRoomTab(roomId: string): void {
   switchToRoom(roomId);
 }
 
+const ideationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function stopIdeationTimer(ctx: RoomContext): void {
+  const timer = ideationTimers.get(ctx.roomId);
+  if (timer !== undefined) clearTimeout(timer);
+  ideationTimers.delete(ctx.roomId);
+}
+function scheduleIdeation(ctx: RoomContext): void {
+  stopIdeationTimer(ctx);
+  const identity = dyncapState, peer = ctx.qpeer;
+  if (!identity || !peer || !peer.isSignalingUp()) return;
+  const at = ctx.ideation.nextDeadline(identity.seed);
+  if (at === undefined) return;
+  ideationTimers.set(ctx.roomId, setTimeout(() => {
+    ideationTimers.delete(ctx.roomId);
+    if (ctx.qpeer !== peer || dyncapState !== identity || !peer.isSignalingUp()) return;
+    try { ctx.ideation.advance(identity.seed, record => peer.broadcast({kind:"ideation-record",record})); }
+    catch { /* Do not retry a refused phase transition in a tight loop. */ return; }
+    scheduleIdeation(ctx);
+  }, Math.max(0, at - Date.now())));
+}
+
 function closeRoomTab(roomId: string): void {
   if (!rooms.has(roomId)) return;
   if (rooms.size <= 1) return;   // never close the last tab
   const ctx = rooms.get(roomId)!;
+  stopIdeationTimer(ctx);
   // Tear down the connection if any.
   if (ctx.qpeer) { ctx.qpeer.disconnect(); ctx.qpeer = null; }
   if (ctx.posixNet) { ctx.posixNet.close(); ctx.posixNet = null; }
@@ -4132,6 +4154,7 @@ function handleCommand(raw: string): string[] {
       ctx.ideation.handle(arg, dyncapState.seed,
         record => ctx.qpeer?.broadcast({ kind: "ideation-record", record }),
         (question, ideas) => { createPoll(question, ideas, "approval"); }, sys);
+      scheduleIdeation(ctx);
       break;
     }
 
@@ -7212,6 +7235,7 @@ function handleCommand(raw: string): string[] {
         const restored = await deserializeState(parsed.state, activeRoom.roomId);
         if (!restored) { addMessage("", "recovery string is corrupt (bad seed)", "system"); return; }
         dyncapState = restored;
+        for (const ctx of rooms.values()) scheduleIdeation(ctx);
         qosCommands.clear();   // old controllers hold the previous identity
         goalStore = null; goalStoreAnchor = "";   // personal goals are identity-scoped
         saveDyncap();
@@ -8165,9 +8189,11 @@ async function connect(): Promise<void> {
           ctx.hasJoinedOnce = true;
         }
         openProbeWindow();
+        scheduleIdeation(ctx);
       } finally { setActiveRoom(prev); }
     },
     onSignalingClose() {
+      stopIdeationTimer(ctx);
       const prev = activeRoom; setActiveRoom(ctx);
       try {
         setStatus("connecting", "reconnecting…");
@@ -8845,7 +8871,14 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "ideation-record") {
-          if (ctx.ideation.receive(d.record) && !d.sync) {
+          // Standalone record signatures, not the forwarding envelope, are
+          // this candidate's authorship model. Do not accept sync from peers
+          // excluded by the local probe. A generic retract cannot erase a
+          // signed round: its own withdrawal/closure records govern replay.
+          if (d.sync && ignoredForSync.has(from)) return;
+          const accepted = ctx.ideation.receive(d.record);
+          if (accepted) scheduleIdeation(ctx);
+          if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<IdeationEvent>;
             if (data.kind === "open") addMessage("", `Sealed ideation opened. View it with /ideate status ${data.id}.`, "system");
             if (data.kind === "lock") addMessage("", `Reveal phase opened. Use /ideate reveal ${data.id} to share your idea.`, "system");
@@ -11889,18 +11922,30 @@ function handleGroupMembership(g: Group, args: string[], say: (s: string) => voi
     if (op === "accept") announceGroupIdentity(ctx);
     return;
   }
+  if (op === "succeed") {
+    const policy = state.succession;
+    if (!policy || !oldSeat || g.members[oldSeat]?.roomKey !== signer.author) {
+      say("Succession requires an admin-free group with at least two signed active seats."); return;
+    }
+    const target = args[1] && (g.members[args[1]] ? args[1] : findPeerByName(args[1]));
+    const key = target ? g.members[target]?.roomKey : undefined;
+    if (!key) { say("Choose an active signed member (the nominee must also vote)."); return; }
+    apply({...common,op:"succeed",target:key,snapshot:policy.snapshot},
+      "Recorded succession vote. Promotion requires " + policy.threshold + " distinct active members, including the nominee.");
+    return;
+  }
   if (op === "leave" || op === "exit") {
     if (!oldSeat || g.members[oldSeat]?.roomKey !== signer.author) { say("You have no active seat in this group."); return; }
     const lastAdmin = isAdmin(g, me, dyncapState.anchor) && !Object.values(g.members)
       .some(m => m.roomKey !== signer.author && isAdmin(g, m.peerId));
     apply({ ...common, op: "exit" }, lastAdmin
-      ? "Left the group and withdrew its live delegations. Admissions are paused until the group has a current admin."
+      ? "Left the group and withdrew its live delegations. Admissions are paused; active signed members can vote with /gov member succeed <peer>."
       : "Left the group and withdrew its live delegations.");
     return;
   }
   for (const m of Object.values(g.members)) say((m.role === "admin" ? "Admin: " : "Member: ") + m.label);
   for (const offer of state.pending) say("Invitation " + offer.signature.slice(0, 12) + " as " + offer.data.role);
-  say("/gov member invite <peer> [admin] | accept [invitation] | decline [invitation] | leave");
+  say("/gov member invite <peer> [admin] | accept [invitation] | decline [invitation] | leave | succeed <peer>");
 }
 // Set/clear your delegate. With `issueId`, it's a per-issue delegate that
 // overrides your global one for that issue only; without, it's the global one.
@@ -12396,14 +12441,6 @@ async function init(): Promise<void> {
   syncRoomHash();
   updateShareLink();
   uiActiveRoom = firstRoom;
-
-  setInterval(() => {
-    const seed = dyncapState?.seed;
-    if (!seed) return;
-    for (const ctx of rooms.values()) {
-      if (ctx.qpeer) ctx.ideation.advance(seed, record => ctx.qpeer?.broadcast({ kind: "ideation-record", record }));
-    }
-  }, 1000);
 
   // Look over the room every so often rather than arming a timer per join: a
   // peer can enter the roster by several paths (a clean join, a rejoin inside

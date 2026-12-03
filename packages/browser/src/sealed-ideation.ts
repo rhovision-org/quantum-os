@@ -146,7 +146,21 @@ export class SealedIdeation {
     return true;
   }
 
-  /** Emit only public proofs, in dependency order, for a join or a reload. */
+  /** Local persistence preserves the admitted evidence, including a commit
+   * excluded from a lock after withdrawal. It is not a late wire admission. */
+  *localRecords(): Iterable<RoomRecord<IdeationEvent>> {
+    for (const r of this.rounds.values()) {
+      yield r.open;
+      yield* r.commits.values();
+      if (r.lock) yield r.lock;
+      yield* r.withdrawals.values();
+      if (r.close) yield r.close;
+      else yield* r.reveals.values();
+      if (r.conflict) yield r.conflict;
+    }
+  }
+
+  /** Emit public transferable proofs in dependency order for a join. */
   *records(): Iterable<RoomRecord<IdeationEvent>> {
     for (const r of this.rounds.values()) {
       yield r.open;

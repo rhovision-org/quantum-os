@@ -7,13 +7,14 @@ const bundle = await build({
   stdin: {
     contents: `export * from './src/ideation-command.ts';
                export * from './src/sealed-ideation.ts';
-               export * from './src/room-signatures.ts';`,
+               export * from './src/room-signatures.ts';
+               export * from './src/dyncap.ts';`,
     resolveDir: fileURLToPath(new URL("../", import.meta.url)),
     loader: "ts",
   },
   bundle: true, format: "esm", platform: "node", write: false,
 });
-const { IdeationCommand, SealedIdeation, ideationScope, roomSigner, roundId, ideaCommitment, roundPhase } = await import(
+const { IdeationCommand, SealedIdeation, ideationScope, roomSigner, roundId, ideaCommitment, roundPhase, newDynCapState, signEnvelope, verifyEnvelope, verifyRoomRecord } = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64")
 );
 
@@ -105,4 +106,51 @@ test("an unpublished withdrawal and a missing reveal do not hold a round open", 
   assert.deepEqual(out.at(-1).data.reveals, []);
   run(alice, `status ${id}`, now + 20_001);
   assert.ok(lines.at(-1).includes("closed"));
+});
+
+// Synthetic fixtures only: distinguish the existing continuity verifier from
+// transferable record authentication. A passing test records a limitation,
+// not a successful security guarantee of dyncap.
+test("hash-only continuity is not equivalent to independent record authorship", async () => {
+  const identity = await newDynCapState(alice);
+  const scope = ideationScope(room);
+  const signer = roomSigner(alice, scope);
+  const data = {kind: "withdraw", id: "ab".repeat(12)};
+  const original = {kind: "ideation-record", data};
+  const field = await signEnvelope(identity, room, original);
+  const pinned = await verifyEnvelope(undefined, room, original, field);
+  assert.equal(pinned.kind, "tofu");
+  assert.equal((await verifyEnvelope(pinned.entry, room, original, field)).kind, "ok");
+  const other = await newDynCapState(bob);
+  assert.equal((await verifyEnvelope(pinned.entry, room, original,
+    await signEnvelope(other, room, original))).kind, "anchor-mismatch");
+  const altered = {...original, data: {...data, id: "cd".repeat(12)}};
+  assert.equal((await verifyEnvelope(pinned.entry, room, altered, field)).kind, "ok",
+    "continuity verifier cannot independently recompute the witness from the payload");
+  assert.equal((await verifyEnvelope(undefined, room, altered, field)).kind, "tofu",
+    "a fresh verifier cannot authenticate a forwarded historical record");
+  const record = signer.sign(data);
+  assert.ok(verifyRoomRecord(scope, JSON.parse(JSON.stringify(record))));
+  assert.ok(!verifyRoomRecord(scope, {...record, data: altered.data}));
+  assert.ok(!verifyRoomRecord(ideationScope("different-room"), record));
+});
+
+test("opener deadlines stop when a round closes, and withdrawn evidence survives local restart", () => {
+  const st=storage(), sent=[];
+  let cmd=new IdeationCommand(room,st);
+  const run=(seed,arg,at)=>cmd.handle(arg,seed,r=>sent.push(r),()=>{},()=>{},at);
+  assert.equal(cmd.nextDeadline(alice,now),undefined);
+  run(alice,"open Recovery | 10",now);
+  assert.equal(cmd.nextDeadline(alice,now),now+10000);
+  assert.equal(cmd.nextDeadline(bob,now),undefined);
+  run(bob,"commit private",now+1);
+  run(bob,"withdraw",now+2);
+  cmd.advance(alice,r=>sent.push(r),now+10000);
+  assert.equal(sent.at(-1).data.commits.length,0);
+  assert.equal(cmd.nextDeadline(alice,now+10000),now+20000);
+  cmd=new IdeationCommand(room,st);
+  assert.ok([...cmd.records()].some(r=>r.data.kind==="withdraw"));
+  cmd.advance(alice,r=>sent.push(r),now+20000);
+  assert.equal(cmd.nextDeadline(alice,now+20000),undefined);
+  assert.equal(sent.at(-1).data.kind,"close");
 });

@@ -200,6 +200,20 @@ The ZFA invariant is machine-verified in [Lean 4](https://github.com/rhovision-o
 
 Rust source: [`crates/zfa-core/src/capability.rs`](crates/zfa-core/src/capability.rs)
 
+### Pending architecture decision: transferable room records (#375 / #381)
+
+**Proposed, not approved for merge.** The sealed-ideation branch uses room-specific Ed25519 records; membership and downstream governance PRs build on them. This is an exception to the existing hash-only core, not a quantum-security upgrade. The existing dyncap verifier preserves a receiver's observed anchor and detects conflicting witnesses when both are seen. Without the seed, it cannot recompute the witness over a payload. A hash commitment proves consistency with a known digest, not who authorized that digest. Replaying a journal establishes deterministic state only conditional on valid admission; it cannot supply missing authorship evidence. The synthetic comparison in `packages/browser/test/ideation.test.mjs` demonstrates this distinction against the actual verifiers.
+
+A room record's current Ed25519 signature allows independent verification after relay/reload and rejects altered data or a different room scope. It does not by itself establish a person's identity, global ordering, completeness, finality, or revocation; those remain reducer, policy and availability obligations. Under a cryptographically relevant quantum computer, Shor's algorithm could recover a signing secret from its public key and permit forged commitments, locks, reveals, closures and membership/authority records attributed to that key. Archived signatures are not a post-quantum proof of authorship. Room encryption and SHA-256 commitments do not repair that failure.
+
+Options for maintainer decision:
+
+- Retain the hash-only transport and explicitly restrict authoritative admission to directly observed, pinned sessions; relayed records without independently established provenance remain unverified. This changes offline replay and voluntary exit availability guarantees and requires a new admission design, not just replacing a signature field.
+- Accept transferable Ed25519 verification as an explicit classical exception with documented trust boundaries, migration and compromise handling. This is not approved by the strategic direction in #388.
+- Evaluate a hash-based post-quantum transferable authentication design separately, including key lifecycle, signature size, relay limits, browser/Node conformance and revocation. No new primitive is introduced by this evidence change.
+
+Until the architecture decision is recorded, do not treat #375/#381 or their dependent governance records as release-ready. The test establishes the limits of the **current** verifier; it does not rule out all hash-based authentication constructions.
+
 ### Quantum security
 
 The core p2p security model — capability tokens, dyncap identity, the
