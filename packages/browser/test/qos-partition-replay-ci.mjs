@@ -56,7 +56,7 @@ const journal=page=>page.evaluate(()=>{
 // to select the exact frames to drop/repeat, preserving all other traffic.
 const key=await deriveRoomKey(room);
 let partition=false, pair=null, resumed=0, droppedSuspend=0,droppedStart=0,duplicatedResume=0,duplicatedBatch=0;
-let routeError=null, repairContainsMissing=false;
+let routeError=null, repairContainsMissing=false, partitionedHash=null;
 const droppedHashes=new Set();
 function interceptSocket(ws){
   if(partition){void ws.close({code:1001,reason:"test partition"});return;}
@@ -81,7 +81,8 @@ function interceptSocket(ws){
         ws.send(message);duplicatedResume++;
       }
       if(event?.kind==="qos-journal-sync"&&Array.isArray(event.events)&&
-        event.events.some(e=>droppedHashes.has(e.hash))){
+        partitionedHash!==null&&event.events.some(e=>e.hash===partitionedHash)&&
+        [...droppedHashes].every(hash=>event.events.some(e=>e.hash===hash))){
         repairContainsMissing=true;ws.send(message);duplicatedBatch++;
       }
     }).catch(e=>{routeError=e;});
@@ -119,15 +120,15 @@ try{
   await until("reader disconnected",async()=>!await connected(reader));
   await command(author,"/qos start partitioned","started partitioned");
   const authorBefore=await journal(author);
-  const missing=authorBefore.find(e=>e.payload?.name==="partitioned");assert.ok(missing);
+  const missing=authorBefore.find(e=>e.payload?.name==="partitioned");assert.ok(missing);partitionedHash=missing.hash;
   check("author commits during actual reader socket partition",!await connected(reader)&&!(await journal(reader)).some(e=>e.hash===missing.hash));
   partition=false;
   await until("reader silently resumes held signaling seat",async()=>resumed>0&&await connected(reader),45000);
-  await until("queued live start deliberately lost",()=>droppedStart===1);
-  check("healed transport alone did not deliver the missing live start",droppedHashes.has(missing.hash));
+  // The held seat may replay zero or more live frames; all such copies are
+  // suppressed by the shim. Recovery must carry the partitioned hash itself.
   await until("bounded author replay repairs all missing hashes",async()=>repairContainsMissing&&
     JSON.stringify(hashes(await journal(reader)))===JSON.stringify(hashes(authorBefore)),45000);
-  check("recovery restores exact author event set after missing and duplicate delivery",true);
+  check("author replay carries the missing predecessor and partitioned event, restoring the exact event set",repairContainsMissing);
   check("duplicate repair batch does not duplicate canonical journal entries",duplicatedBatch>=1&&
     new Set(hashes(await journal(reader))).size===authorBefore.length);
   const expected=await stat(author),actual=await stat(reader);
