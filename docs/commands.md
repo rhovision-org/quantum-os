@@ -871,4 +871,6 @@ Sends a literal message that starts with `/` (escapes the command prefix).
 
 ### Room deliberation evidence
 
+This command records discussion evidence in the browser room. The cooperative-closure `ProvenanceGraph` in [QuantumOS #356](https://github.com/rhovision-org/quantum-os/pull/356) tracks how evidence contributes to conclusions. Connecting room receipts to that graph requires a shared mapping for receipt IDs, parent references, and confidence tags.
+
 Use `/evidence observation high <source ID> | <text>`, `/evidence inference medium <IDs> | <text>`, `/evidence proposal medium <IDs> | <text>`, `/evidence forward <IDs>`, `/evidence summary <IDs> | <text>`, `/evidence decision <proposal ID> | <text>`, `/evidence list` and `/evidence show <ID>`. IDs may be comma-separated. Records are room-scoped, signed, replayable and limited to 512 per browser room. A repeated reported source ID counts only once; distinct IDs do not establish independent observation. A decision record is not a governance authorization or a personal commitment. The displayed trust level is current, group-scoped standing, not an epistemic verdict. Missing cited receipts remain pending. Local storage failure leaves session-only evidence.
