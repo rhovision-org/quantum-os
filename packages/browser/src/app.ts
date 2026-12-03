@@ -24,7 +24,7 @@ import { tally, liveCounts, summarizeWinners, optionId, sortedOptions,
 import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from "./lemma-parse.js";
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
-         rekeyMember, memberKeyFor, type Group, type Issue, type Role, type VaultRecord,
+         rekeyMember, memberKeyFor, type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
          readProgram, grantProgram } from "./locker.js";
@@ -40,7 +40,16 @@ import { QosCommand } from "./qos-command.js";
 import { pickAskAgent, agentAskText, liveAgentTarget, agentCommand } from "./agent-ask.js";
 import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAgentRequest, providerOf, agentShellCommand, agentClaudePrompt, maskCap,
          parseGrantArgs, parseRevokeArgs, parseForkArgs, OWNER_TOKEN_RE, FORK_TOKEN_RE } from "./agent-invite.js";
+import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
+import { IdeationCommand } from "./ideation-command.js";
+import { DeliberationEvidence } from "./deliberation-evidence.js";
+import { RoomConsent, type ConsentEvent } from "./room-consent.js";
+import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
+import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot,
+         MEMBERSHIP_RECEIPT, membershipScope, membershipSigner, mergeMembership, mergeMembershipSnapshot,
+         nextMembershipAction, pruneDelegations, signedGroupId, type MembershipEvent } from "./group-membership.js";
+import type { IdeationEvent } from "./sealed-ideation.js";
 import { mountGeekToggle, readGeekLevel, type GeekLevel } from "./geek.js";
 import { createRecorder, type Recorder } from "./record.js";
 import { hashBlob, entryFromWire, sortEntries, findEntry, describeEntry, shortHash,
@@ -403,8 +412,12 @@ interface RoomContext {
   // Polls: pollId -> Poll (persisted); live card DOM nodes (in-memory only).
   pollStore: Map<string, Poll>;
   pollCards: Map<string, HTMLElement>;
+  ideation: IdeationCommand;
+  consent: RoomConsent;
+  evidence: DeliberationEvidence;
   // Governance: groupId -> Group (liquid-democracy groups; persisted).
   groupStore: Map<string, Group>;
+  groupPeerKeys: Map<string, string>;
   // (Macros are NOT per-room — they are a per-browser store, `macroStore` below,
   //  contributed to every room the user joins. See `saveMacros`.)
   // Retraction tombstones: "<kind>:<id>" of removed gossiped items (poll/lemma)
@@ -462,7 +475,11 @@ function createRoom(roomId: string): RoomContext {
     rhoquHandlers: [],
     pollStore: new Map(),
     pollCards: new Map(),
+    ideation: new IdeationCommand(roomId, localStorage),
+    consent: new RoomConsent(roomId, localStorage),
+    evidence: new DeliberationEvidence(roomId, localStorage),
     groupStore: new Map(),
+    groupPeerKeys: new Map(),
     retracted: new Set(),
     chatLog: loadChat(roomId),
     signalingUrl: DEFAULT_SIGNAL,
@@ -1775,10 +1792,32 @@ function openRoomTab(roomId: string): void {
   switchToRoom(roomId);
 }
 
+const ideationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function stopIdeationTimer(ctx: RoomContext): void {
+  const timer = ideationTimers.get(ctx.roomId);
+  if (timer !== undefined) clearTimeout(timer);
+  ideationTimers.delete(ctx.roomId);
+}
+function scheduleIdeation(ctx: RoomContext): void {
+  stopIdeationTimer(ctx);
+  const identity = dyncapState, peer = ctx.qpeer;
+  if (!identity || !peer || !peer.isSignalingUp()) return;
+  const at = ctx.ideation.nextDeadline(identity.seed);
+  if (at === undefined) return;
+  ideationTimers.set(ctx.roomId, setTimeout(() => {
+    ideationTimers.delete(ctx.roomId);
+    if (ctx.qpeer !== peer || dyncapState !== identity || !peer.isSignalingUp()) return;
+    try { ctx.ideation.advance(identity.seed, record => peer.broadcast({kind:"ideation-record",record})); }
+    catch { /* Do not retry a refused phase transition in a tight loop. */ return; }
+    scheduleIdeation(ctx);
+  }, Math.max(0, at - Date.now())));
+}
+
 function closeRoomTab(roomId: string): void {
   if (!rooms.has(roomId)) return;
   if (rooms.size <= 1) return;   // never close the last tab
   const ctx = rooms.get(roomId)!;
+  stopIdeationTimer(ctx);
   // Tear down the connection if any.
   if (ctx.qpeer) { ctx.qpeer.disconnect(); ctx.qpeer = null; }
   if (ctx.posixNet) { ctx.posixNet.close(); ctx.posixNet = null; }
@@ -3934,6 +3973,22 @@ function onAgentCtlReply(from: string, d: Record<string, unknown>): void {
   sys(`${who}:`);
   for (const l of text.split("\n")) sys(`  ${l}`);
 }
+let lastRoleControlAt = 0;
+async function sendRoleControl(ctx: RoomContext, peer: string, owner: string,
+  command: { op: string; action?: string; minutes?: number; reason?: string }): Promise<void> {
+  const at = lastRoleControlAt = Math.max(Date.now(), lastRoleControlAt + 1);
+  const request = { ...command, at, kind: "agent-ctl" };
+  const ownerKey = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(owner));
+  const key = await crypto.subtle.importKey("raw", ownerKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, roleControlBytes(ctx.roomId, peer, request) as BufferSource);
+  const proof = Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, "0")).join("");
+  pendingAgentCtl.set(peer, Date.now() + 30_000);
+  if (!ctx.qpeer?.send(peer, { ...request, proof })) {
+    pendingAgentCtl.delete(peer);
+    throw new Error("The agent could not be reached. Try again when it reconnects.");
+  }
+}
+
 /** Ask the agent behind a fork grant for a copy of itself in the active room. */
 function forkAgentHere(token: string, name?: string): void {
   const room = activeRoom;
@@ -4099,6 +4154,46 @@ function handleCommand(raw: string): string[] {
       break;
     }
 
+    case "evidence": {
+      if (!dyncapState) { sys("Room identity is still loading."); break; }
+      const ctx = activeRoom;
+      ctx.evidence.handle(arg, dyncapState.seed,
+        record => ctx.qpeer?.broadcast({ kind: "deliberation-evidence", record }), sys,
+        author => {
+          const lines: string[] = [];
+          for (const g of ctx.groupStore.values()) {
+            const m = Object.values(g.members).find(m => m.roomKey === author);
+            if (!m) continue;
+            const level = trustLevels(g)[m.peerId] ?? 0;
+            lines.push("Current group-scoped trust attestation: " + g.name + " (" + g.id + "), level " + level + "; not evidence of truth");
+            for (const [rater, ratings] of Object.entries(g.trustRatings ?? {})) {
+              const rating = ratings[m.peerId];
+              if (rating !== undefined) lines.push("Current rating in group " + g.id + " by " + rater + ": " + rating + "; scoped attestation, not evidence of truth");
+            }
+          }
+          return lines;
+        });
+      break;
+    }
+
+    case "consent": {
+      if (!dyncapState) { sys("Room identity is still loading."); break; }
+      const ctx = activeRoom;
+      ctx.consent.handle(arg, dyncapState.seed,
+        record => ctx.qpeer?.broadcast({ kind: "consent-record", record }), sys);
+      break;
+    }
+
+    case "ideate": {
+      if (!dyncapState) { sys("Room identity is still loading."); break; }
+      const ctx = activeRoom;
+      ctx.ideation.handle(arg, dyncapState.seed,
+        record => ctx.qpeer?.broadcast({ kind: "ideation-record", record }),
+        (question, ideas) => { createPoll(question, ideas, "approval"); }, sys);
+      scheduleIdeation(ctx);
+      break;
+    }
+
     case "poll": {
       const sub = (parts[1] ?? "").toLowerCase();
       if (!sub || sub === "list") {
@@ -4196,8 +4291,10 @@ function handleCommand(raw: string): string[] {
       }
       if (gsub === "new") {
         if (!grest) { sys("usage: /gov new <group name>"); break; }
+        if (!dyncapState || grest.length > 240) { sys("Use a group name of up to 240 characters after your identity loads."); break; }
+        if (!myPeerId()) { sys("Join a room before creating a group."); break; }
         const ng = createGroup(grest);
-        sys(`🏛 created group “${ng.name}” — you are admin. /gov member add <peer>, /gov issue <title>, /gov vote …`);
+        sys(`🏛 created group “${ng.name}” — you are admin. /gov member invite <peer>, /gov issue <title>, /gov vote …`);
         showGroupCard(ng);
         break;
       }
@@ -4235,16 +4332,7 @@ function handleCommand(raw: string): string[] {
         break;
       }
       if (gsub === "member") {
-        const op = (gParts[1] || "").toLowerCase();
-        if (op === "add" || op === "remove") {
-          if (!isAdmin(g, meId, meAnchor)) { sys("only an admin can manage members"); break; }
-          const pid = gParts[2] ? findPeerByName(gParts[2]) : null;
-          if (!pid) { sys(`usage: /gov member ${op} <peer>  (peer not found)`); break; }
-          if (op === "add") { const role: Role = (gParts[3] || "").toLowerCase() === "admin" ? "admin" : "member"; govSetMember(g, pid, role, peerLabel(pid)); sys(`added ${peerLabel(pid)} as ${role}`); }
-          else { if (pid === g.creator) { sys("can't remove the group creator"); break; } govRemoveMember(g, pid); sys(`removed ${peerLabel(pid)}`); }
-          break;
-        }
-        for (const m of Object.values(g.members)) sys(`  ${m.role === "admin" ? "★" : "·"} ${m.label}`);
+        handleGroupMembership(g, gParts.slice(1), sys);
         break;
       }
       if (gsub === "issue") {
@@ -4421,6 +4509,7 @@ function handleCommand(raw: string): string[] {
         break;
       }
       if (gsub === "claim") {
+        if (g.membership) { sys("This group uses voluntary admissions. Ask a current admin for an invitation."); break; }
         // Re-attach an orphaned group to this identity.
         //
         // A member record written before anchors were stamped carries no
@@ -6492,6 +6581,35 @@ function handleCommand(raw: string): string[] {
           + "--skill <name> makes one the starting activity; --skill /abs/path.md adds your own.");
         break;
       }
+      if (sub === "role-grant" || sub === "role-grants" || sub === "role-revoke") {
+        const owner = agentOwnerCap(false);
+        if (!owner) { sys("This browser has no agent owner capability. Use /agent add to start your own agent."); break; }
+        const [args, ...purpose] = restWords.join(" ").split("|");
+        const values = args.trim().split(/\s+/).filter(Boolean);
+        const action = sub === "role-grants" ? undefined : values.shift()?.toLowerCase();
+        if (sub !== "role-grants" && (!action || !ROLE_ACTIONS.includes(action))) {
+          sys("Choose a room action: " + ROLE_ACTIONS.join(", ") + ".");
+          break;
+        }
+        const minutes = sub === "role-grant" ? Number(values.shift()) : undefined;
+        const reason = purpose.join("|").trim();
+        if (sub === "role-grant" && (!minutes || !Number.isInteger(minutes) ||
+          minutes < 1 || minutes > MAX_ROLE_GRANT_MINUTES || !reason || reason.length > 200)) {
+          sys("Use /agent role-grant <action> <minutes> [agent] | <purpose>.");
+          break;
+        }
+        const target = pickAgentFor(values.join(" ") || undefined);
+        if ("error" in target) { sys(target.error); break; }
+        const ctx = activeRoom;
+        void sendRoleControl(ctx, target.peerId, owner, {
+          op: sub, action, minutes, reason: sub === "role-grant" ? reason : undefined,
+        }).catch(error => {
+          const previous = activeRoom;
+          setActiveRoom(ctx);
+          try { sys(String(error?.message ?? error)); } finally { setActiveRoom(previous); }
+        });
+        break;
+      }
       if (sub === "grant" || sub === "grants" || sub === "revoke") {
         // Owner commands go to the agent as a DIRECT envelope carrying this
         // browser's owner capability — never as chat, which every peer sees.
@@ -7153,6 +7271,7 @@ function handleCommand(raw: string): string[] {
         const restored = await deserializeState(parsed.state, activeRoom.roomId);
         if (!restored) { addMessage("", "recovery string is corrupt (bad seed)", "system"); return; }
         dyncapState = restored;
+        for (const ctx of rooms.values()) scheduleIdeation(ctx);
         qosCommands.clear();   // old controllers hold the previous identity
         goalStore = null; goalStoreAnchor = "";   // personal goals are identity-scoped
         saveDyncap();
@@ -8106,9 +8225,11 @@ async function connect(): Promise<void> {
           ctx.hasJoinedOnce = true;
         }
         openProbeWindow();
+        scheduleIdeation(ctx);
       } finally { setActiveRoom(prev); }
     },
     onSignalingClose() {
+      stopIdeationTimer(ctx);
       const prev = activeRoom; setActiveRoom(ctx);
       try {
         setStatus("connecting", "reconnecting…");
@@ -8785,6 +8906,37 @@ async function connect(): Promise<void> {
           receiveWikiProposalEnvelope(from, d);
           return;
         }
+        if (d.kind === "deliberation-evidence") {
+          if (ctx.evidence.receive(d.record) && !d.sync) {
+            addMessage("", "Signed deliberation evidence received. Use /evidence list.", "system");
+          }
+          return;
+        }
+        if (d.kind === "consent-record") {
+          if (ctx.consent.receive(d.record, d.sync === true) && !d.sync) {
+            const { data } = d.record as RoomRecord<ConsentEvent>;
+            if (data.kind === "open" || data.kind === "close") {
+              addMessage("", `Consent round ${data.kind === "open" ? "opened" : "closed"}. Use /consent status ${data.id}.`, "system");
+            }
+          }
+          return;
+        }
+        if (d.kind === "ideation-record") {
+          // Standalone record signatures, not the forwarding envelope, are
+          // this candidate's authorship model. Do not accept sync from peers
+          // excluded by the local probe. A generic retract cannot erase a
+          // signed round: its own withdrawal/closure records govern replay.
+          if (d.sync && ignoredForSync.has(from)) return;
+          const accepted = ctx.ideation.receive(d.record);
+          if (accepted) scheduleIdeation(ctx);
+          if (accepted && !d.sync) {
+            const { data } = d.record as RoomRecord<IdeationEvent>;
+            if (data.kind === "open") addMessage("", `Sealed ideation opened. View it with /ideate status ${data.id}.`, "system");
+            if (data.kind === "lock") addMessage("", `Reveal phase opened. Use /ideate reveal ${data.id} to share your idea.`, "system");
+            if (data.kind === "close") addMessage("", `Sealed ideation ${data.id} closed.`, "system");
+          }
+          return;
+        }
         if (d.kind === "poll-open") {
           const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
@@ -8856,9 +9008,12 @@ async function connect(): Promise<void> {
           const choices = Array.isArray(d.choices)
             ? (d.choices as unknown[]).map(String).filter((x) => x.length > 0) : [];
           const poll = pollStore.get(pollId);
-          if (!poll) { bufferBallot(pollId, from, choices); return; }   // arrived before poll-open
-          if (poll.status === "closed") return;                        // late ballot ignored
-          poll.ballots[from] = choices;                                // latest wins
+          const admission = membershipReceipt(d.admission);
+          if (!poll) { bufferBallot(pollId, from, choices, admission); return; }
+          if (poll.status === "closed") return;
+          const linked = groupPoll(poll);
+          if (linked && (!linked.group.members[from] || linked.group.members[from].admission !== admission)) return;
+          setPollBallot(poll, from, choices, admission);
           savePolls();
           refreshPollCard(poll);
           renderPolls();
@@ -8871,7 +9026,8 @@ async function connect(): Promise<void> {
           if (!poll || poll.status === "closed") return;               // idempotent
           if (from !== poll.creator) return;                           // only creator closes
           poll.status = "closed";
-          poll.result = tally(poll);
+          poll.groupWeights = syncedGroupWeights(d.groupWeights) ?? currentGroupWeights(poll);
+          poll.result = tally(poll, poll.groupWeights);
           savePolls();
           refreshPollCard(poll);
           renderPolls();
@@ -8985,7 +9141,7 @@ async function connect(): Promise<void> {
             addMessage("", `  · $${id.toLowerCase()} retracted by ${peerLabel(from)}`, "system");
           } else if (what === "group") {
             const g = groupStore.get(id);
-            if (!g || from !== g.creator) return;          // only the creator disbands for everyone
+            if (!g || from !== g.creator || !isAdmin(g, from)) return;
             markRetracted("group", id);
             groupStore.delete(id);
             const node = govCards.get(id); if (node?.isConnected) node.remove();
@@ -9045,18 +9201,63 @@ async function connect(): Promise<void> {
           }
           return;
         }
+        if (d.kind === "gov-identity") {
+          const record = d.record;
+          if (!verifyRoomRecord<{ kind: "peer"; peer: string }>(membershipScope(ctx.roomId), record) ||
+              record.data?.kind !== "peer" || record.data.peer !== from) return;
+          const known = ctx.groupPeerKeys.get(from);
+          if (known && known !== record.author) return;
+          ctx.groupPeerKeys.set(from, record.author);
+          for (const g of groupStore.values()) {
+            const prior = Object.values(g.members).find(m => m.roomKey === record.author);
+            if (prior && prior.peerId !== from && !g.members[from]) {
+              rekeyMember(g, prior.peerId, from);
+              refreshMembership(g);
+            } else if (bindMembershipPeer(g, from, record.author)) refreshMembership(g);
+          }
+          return;
+        }
+        if (d.kind === "group-membership") {
+          const id = String(d.groupId ?? "");
+          if (isRetracted("group", id) || !Array.isArray(d.records)) return;
+          const existing = groupStore.get(id);
+          const g = existing ?? groupFromRoot(ctx.roomId, id, d.root);
+          if (!g || !mergeMembership(g, ctx.roomId, d.records)) return;
+          if (!existing) { groupStore.set(id, g); addGroupCard(g); }
+          refreshMembership(g);
+          if (dyncapState) {
+            const me = membershipSigner(ctx.roomId, dyncapState.seed).author;
+            if (nextMembershipAction(g, me).pending.some(offer => (d.records as RoomRecord<unknown>[])
+              .some(record => record?.signature === offer.signature))) {
+              addMessage("", "Group invitation for “" + g.name + "”. Use /gov show and /gov member list.", "system");
+            }
+          }
+          return;
+        }
         if (d.kind === "group-open") {
           const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const id = String(d.id ?? "");
           if (!id || groupStore.has(id) || isRetracted("group", id)) return;
           const creatorLabel = String(d.creatorLabel ?? peerLabel(from));
-          const g: Group = {
+          const rootGroup = signedGroupId(id) ? groupFromRoot(ctx.roomId, id, d.root) : null;
+          if (signedGroupId(id) && rootGroup?.creator !== from) return;
+          const g: Group = rootGroup ?? {
             id, name: String(d.name ?? ""), creator: from, creatorLabel,
             createdAt: typeof d.createdAt === "number" ? d.createdAt : Date.now(),
             members: { [from]: { peerId: from, role: "admin", label: creatorLabel, at: Date.now() } },
             delegations: {}, issues: [],
           };
+          if (rootGroup) {
+            const member = g.members[from];
+            member.anchor = dyncapChains.get(from)?.anchor;
+            const known = ctx.groupPeerKeys.get(from);
+            if (known && known !== member.roomKey) return;
+            ctx.groupPeerKeys.set(from, member.roomKey!);
+          } else {
+            const key = ctx.groupPeerKeys.get(from);
+            if (key) bindMembershipPeer(g, from, key);
+          }
           groupStore.set(id, g);
           saveGroups(); renderGroups();
           addMessage(from, `created group “${g.name}”`, "peer", creatorLabel);
@@ -9067,7 +9268,7 @@ async function connect(): Promise<void> {
           const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
-          if (!g || !isAdmin(g, from, dyncapChains.get(from)?.anchor)) return;   // only admins manage membership
+          if (!g || g.membership || !isAdmin(g, from, dyncapChains.get(from)?.anchor)) return;
           const peerId = String(d.peerId ?? ""); if (!peerId) return;
           if (d.remove === true) { delete g.members[peerId]; delete g.delegations[peerId]; }
           else g.members[peerId] = { peerId, role: d.role === "admin" ? "admin" : "member", label: String(d.label ?? peerLabel(peerId)), at: Date.now() };
@@ -9111,15 +9312,17 @@ async function connect(): Promise<void> {
           if (!g || from !== delegator || !isMember(g, delegator)) return;   // self-signed only
           const delegate = d.delegate == null ? null : String(d.delegate);
           const issueId2 = d.issueId ? String(d.issueId) : null;
-          const ok = delegate === null || (isMember(g, delegate) && delegate !== delegator);
-          if (!ok) return;
+          const fromAdmission = typeof d.fromAdmission === "string" ? d.fromAdmission : undefined;
+          const toAdmission = typeof d.toAdmission === "string" ? d.toAdmission : undefined;
+          const entry = delegate ? { delegate, at: Date.now(), fromAdmission, toAdmission } : null;
+          if (g.members[delegator]?.admission !== fromAdmission || (entry && !delegationApplies(g, delegator, entry))) return;
           if (issueId2) {                                                    // per-issue delegate
             g.topicDelegations ??= {};
             const m = (g.topicDelegations[issueId2] ??= {});
-            if (delegate === null) delete m[delegator]; else m[delegator] = { delegate, at: Date.now() };
+            if (!entry) delete m[delegator]; else m[delegator] = entry;
             if (Object.keys(m).length === 0) delete g.topicDelegations[issueId2];
-          } else if (delegate === null) delete g.delegations[delegator];
-          else g.delegations[delegator] = { delegate, at: Date.now() };
+          } else if (!entry) delete g.delegations[delegator];
+          else g.delegations[delegator] = entry;
           saveGroups(); renderGroups(); refreshGroupCard(g);
           return;
         }
@@ -9219,6 +9422,7 @@ async function connect(): Promise<void> {
           if (!Array.isArray(d.groups)) return;
           let changed = 0;
           for (const raw of d.groups as unknown[]) {
+            if (!raw || typeof raw !== "object") continue;
             const gid = String((raw as Record<string, unknown>).id ?? "");
             const had = groupStore.has(gid);
             if (mergeGroupFromSync(raw)) {
@@ -9329,6 +9533,7 @@ async function connect(): Promise<void> {
         // socket blip does not re-serve the room's whole state.
         peers.add(peerId);
         renderPeers();
+        announceGroupIdentity(ctx, peerId);
         signedSend(peerId, { kind: "name", name: myName });
         // The conversation so far, as this browser saw it, so a joiner reads
         // the room from where it is rather than from an empty screen.
@@ -9352,6 +9557,9 @@ async function connect(): Promise<void> {
           const polls = Array.from(pollStore.values());
           signedSend(peerId, { kind: "sync-polls", polls });
         }
+        for (const record of ctx.evidence.records()) ctx.qpeer?.send(peerId, { kind: "deliberation-evidence", record, sync: true });
+        for (const record of ctx.consent.records()) ctx.qpeer?.send(peerId, { kind: "consent-record", record, sync: true });
+        for (const record of ctx.ideation.records()) ctx.qpeer?.send(peerId, { kind: "ideation-record", record, sync: true });
         // Every voice of every wiki page, in envelopes kept well under the
         // relay's frame cap (a page alone may be up to wiki.MAX_PAGE_BYTES).
         for (const batch of wikiSyncBatches()) signedSend(peerId, { kind: "sync-wiki", entries: batch });
@@ -9364,10 +9572,7 @@ async function connect(): Promise<void> {
         // And what we are holding, so their list says what can be had rather
         // than only what once existed.
         announceHeld(peerId);
-        if (groupStore.size > 0) {
-          const groups = Array.from(groupStore.values());
-          signedSend(peerId, { kind: "sync-gov", groups });
-        }
+        for (const group of groupStore.values()) signedSend(peerId, { kind: "sync-gov", groups: [group] });
         if (macroStore.size > 0) {
           const macros = Array.from(macroStore.values());
           signedSend(peerId, { kind: "sync-macros", macros });
@@ -9546,7 +9751,9 @@ function send(): void {
   if (!text) { discardPending(); return; }
   if (!qpeer) return;
   discardPending();
-  pushHistory(text);
+  // Sealed ideas must stay out of chat, the command history and /dump.
+  const ideationCommand = /^\/ideate(?:\s|$)/i.test(text);
+  if (!ideationCommand) pushHistory(text);
   msgInput.value = "";
   // The box is empty now, so any open completion/usage menu is stale.
   // Assigning .value fires no "input" event, so it will not close itself —
@@ -9555,6 +9762,7 @@ function send(): void {
   // Enter sends the line, sitting over the transcript until something else
   // happens to touch the palette.
   palette.hide();
+  if (ideationCommand) { handleCommand(text); return; }
   if (text.startsWith("//")) {
     const escaped = text.slice(1);
     qpeer.broadcast({ kind: "chat", text: escaped });
@@ -10062,16 +10270,16 @@ function initUx(): void {
 const RANK_CIRCLED = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨"];
 
 // Out-of-order: ballots / options that arrive before their poll-open are buffered.
-const pollBallotBuffer = new Map<string, Array<{ peer: string; choices: string[] }>>();
-function bufferBallot(pollId: string, peer: string, choices: string[]): void {
+const pollBallotBuffer = new Map<string, Array<{ peer: string; choices: string[]; admission?: string }>>();
+function bufferBallot(pollId: string, peer: string, choices: string[], admission?: string): void {
   const arr = pollBallotBuffer.get(pollId) ?? [];
-  arr.push({ peer, choices });
+  arr.push({ peer, choices, admission });
   pollBallotBuffer.set(pollId, arr);
 }
 function flushBufferedBallots(poll: Poll): void {
   const arr = pollBallotBuffer.get(poll.id);
   if (!arr) return;
-  for (const { peer, choices } of arr) poll.ballots[peer] = choices;
+  for (const { peer, choices, admission } of arr) setPollBallot(poll, peer, choices, admission);
   pollBallotBuffer.delete(poll.id);
 }
 const pollOptionBuffer = new Map<string, PollOption[]>();
@@ -10147,6 +10355,9 @@ function mergePollFromSync(raw: unknown): "added" | "updated" | "none" {
         )
       : {};
   const inClosed = r.status === "closed";
+  const admissions = r.ballotAdmissions && typeof r.ballotAdmissions === "object"
+    ? r.ballotAdmissions as Record<string, unknown> : {};
+  const weights = inClosed ? syncedGroupWeights(r.groupWeights) : undefined;
 
   const existing = pollStore.get(id);
   if (!existing) {
@@ -10161,10 +10372,13 @@ function mergePollFromSync(raw: unknown): "added" | "updated" | "none" {
       status: inClosed ? "closed" : "open",
       nominationsLocked: r.nominationsLocked === true,
       ballots: inBallots,
+      ballotAdmissions: Object.fromEntries(Object.keys(inBallots)
+        .map(peer => [peer, membershipReceipt(admissions[peer])]).filter(([, receipt]) => receipt)),
+      groupWeights: weights,
     };
     flushBufferedOptions(poll);
     flushBufferedBallots(poll);
-    if (inClosed) poll.result = tally(poll);
+    if (inClosed) poll.result = tally(poll, weights);
     pollStore.set(id, poll);
     return "added";
   }
@@ -10172,12 +10386,16 @@ function mergePollFromSync(raw: unknown): "added" | "updated" | "none" {
   let changed = false;
   for (const opt of inOpts) if (mergeOption(existing, opt)) changed = true;
   for (const [peer, ch] of Object.entries(inBallots)) {
-    if (!(peer in existing.ballots)) { existing.ballots[peer] = ch; changed = true; }
+    if (!Object.hasOwn(existing.ballots, peer)) {
+      setPollBallot(existing, peer, ch, membershipReceipt(admissions[peer]));
+      changed = true;
+    }
   }
   if (r.nominationsLocked === true && !existing.nominationsLocked) { existing.nominationsLocked = true; changed = true; }
   if (inClosed && existing.status !== "closed") {
     existing.status = "closed";
-    existing.result = tally(existing);
+    existing.groupWeights = weights ?? currentGroupWeights(existing);
+    existing.result = tally(existing, existing.groupWeights);
     changed = true;
   }
   return changed ? "updated" : "none";
@@ -10249,43 +10467,75 @@ function sanitizeChain(raw: Record<string, unknown>): ChainRefs {
   return out;
 }
 
+function syncedMembers(raw: unknown): Group["members"] {
+  const members: Group["members"] = Object.create(null);
+  if (!raw || typeof raw !== "object") return members;
+  for (const [peerId, m] of Object.entries(raw as Record<string, Partial<Member>>)) {
+    if (!m || typeof m !== "object" || !peerId || ["__proto__", "constructor", "prototype"].includes(peerId)) continue;
+    const validKey = typeof m.roomKey === "string" && /^[0-9a-f]{64}$/.test(m.roomKey);
+    members[peerId] = {
+      peerId, label: String(m.label ?? peerId.slice(0, 8)), role: m.role === "admin" ? "admin" : "member",
+      at: typeof m.at === "number" ? m.at : 0, roomKey: validKey ? m.roomKey : undefined,
+      anchor: typeof m.anchor === "string" && /^[0-9a-f]{64}$/.test(m.anchor) ? m.anchor : undefined,
+      revAddr: typeof m.revAddr === "string" && /^1111[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(m.revAddr) ? m.revAddr : undefined,
+    };
+  }
+  return members;
+}
+
+function syncedDelegation(group: Group, from: string, raw?: Partial<Delegation>): Delegation | null {
+  if (!raw || typeof raw.delegate !== "string") return null;
+  const delegation = { delegate: raw.delegate, at: typeof raw.at === "number" ? raw.at : 0,
+    fromAdmission: membershipReceipt(raw.fromAdmission), toAdmission: membershipReceipt(raw.toAdmission) };
+  return delegationApplies(group, from, delegation) ? delegation : null;
+}
+
+function membershipReceipt(value: unknown): string | undefined {
+  return typeof value === "string" && MEMBERSHIP_RECEIPT.test(value) ? value : undefined;
+}
+
 function mergeGroupFromSync(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
   const r = raw as Record<string, unknown>;
   const id = String(r.id ?? "");
   if (!id || isRetracted("group", id)) return false;
-  const inMembers = (r.members && typeof r.members === "object") ? r.members as Record<string, { peerId?: string; role?: string; label?: string; at?: number; anchor?: string; revAddr?: string }> : {};
+  const inMembers = syncedMembers(r.members);
+  const membership = r.membership as { root?: unknown; baseline?: unknown; records?: unknown; deferred?: unknown } | undefined;
   const inVaults = (r.vaults && typeof r.vaults === "object") ? r.vaults as Record<string, { handle?: string; anchor?: string; blob?: string; at?: number }> : {};
-  const inDeleg = (r.delegations && typeof r.delegations === "object") ? r.delegations as Record<string, { delegate?: string; at?: number }> : {};
-  const inTopic = (r.topicDelegations && typeof r.topicDelegations === "object") ? r.topicDelegations as Record<string, Record<string, { delegate?: string; at?: number }>> : {};
+  const inDeleg = (r.delegations && typeof r.delegations === "object") ? r.delegations as Record<string, Partial<Delegation>> : {};
+  const inTopic = (r.topicDelegations && typeof r.topicDelegations === "object") ? r.topicDelegations as Record<string, Record<string, Partial<Delegation>>> : {};
   const inIssues = Array.isArray(r.issues) ? r.issues as Array<Record<string, unknown>> : [];
 
-  const existing = groupStore.get(id);
+  let existing = groupStore.get(id);
+  const isNew = !existing;
   if (!existing) {
-    const members: Group["members"] = {};
-    for (const [pid, m] of Object.entries(inMembers)) members[pid] = { peerId: pid, role: m.role === "admin" ? "admin" : "member", label: String(m.label ?? pid.slice(0, 8)), at: typeof m.at === "number" ? m.at : 0, ...(typeof m.anchor === "string" && m.anchor.length === 64 ? { anchor: m.anchor } : {}) };
-    const vaults: NonNullable<Group["vaults"]> = {};
-    for (const [h, v] of Object.entries(inVaults)) if (typeof v.blob === "string" && looksLikeVault(v.blob) && typeof v.anchor === "string" && v.anchor.length === 64) vaults[canonHandle(String(v.handle ?? h))] = { handle: canonHandle(String(v.handle ?? h)), anchor: v.anchor, blob: v.blob, at: typeof v.at === "number" ? v.at : 0 };
-    const delegations: Group["delegations"] = {};
-    for (const [pid, dl] of Object.entries(inDeleg)) if (dl.delegate) delegations[pid] = { delegate: String(dl.delegate), at: typeof dl.at === "number" ? dl.at : 0 };
-    const topicDelegations: NonNullable<Group["topicDelegations"]> = {};
-    for (const [iid, mp] of Object.entries(inTopic)) { const t: Record<string, { delegate: string; at: number }> = {}; for (const [pid, dl] of Object.entries(mp)) if (dl.delegate) t[pid] = { delegate: String(dl.delegate), at: typeof dl.at === "number" ? dl.at : 0 }; if (Object.keys(t).length) topicDelegations[iid] = t; }
-    const issues: Issue[] = inIssues.map((i): Issue => ({ id: String(i.id ?? issueId(String(i.title ?? ""))), title: String(i.title ?? ""), by: String(i.by ?? "?"), at: typeof i.at === "number" ? i.at as number : 0, status: i.status === "closed" ? "closed" : "open", pollId: i.pollId ? String(i.pollId) : undefined })).filter((i) => i.title);
-    groupStore.set(id, {
-      id, name: String(r.name ?? ""), creator: String(r.creator ?? ""), creatorLabel: String(r.creatorLabel ?? "?"),
-      createdAt: typeof r.createdAt === "number" ? r.createdAt : 0, members, delegations,
-      ...(Object.keys(topicDelegations).length ? { topicDelegations } : {}),
-      ...(typeof r.treasury === "string" ? { treasury: r.treasury } : {}),
-      ...(typeof r.kudos === "string" ? { kudos: r.kudos } : {}),
-      ...(typeof r.uri === "string" && looksLikeRegistryUri(r.uri) ? { uri: r.uri } : {}),
-      ...(typeof r.locker === "string" && looksLikeRegistryUri(r.locker) ? { locker: r.locker } : {}),
-      ...(r.chain && typeof r.chain === "object" ? { chain: sanitizeChain(r.chain as Record<string, unknown>) } : {}),
-      ...(Object.keys(vaults).length ? { vaults } : {}), issues,
-    });
-    return true;
+    if (signedGroupId(id)) {
+      existing = groupFromRoot(activeRoom.roomId, id, membership?.root) ?? undefined;
+      if (!existing) return false;
+    } else {
+      existing = {
+        id, name: String(r.name ?? ""), creator: String(r.creator ?? ""), creatorLabel: String(r.creatorLabel ?? "?"),
+        createdAt: typeof r.createdAt === "number" ? r.createdAt : 0,
+        members: membership?.baseline ? syncedMembers(membership.baseline) : inMembers, delegations: {}, issues: [],
+      };
+    }
+    groupStore.set(id, existing);
   }
 
-  let changed = false;
+  for (const [peer, key] of activeRoom.groupPeerKeys) bindMembershipPeer(existing, peer, key);
+  const membershipEvidence = [
+    ...(Array.isArray(membership?.records) ? membership.records : []),
+    ...(Array.isArray(membership?.deferred) ? membership.deferred.slice(0,64) : []),
+  ];
+  let changed = mergeMembershipSnapshot(existing, activeRoom.roomId, membershipEvidence) || isNew;
+  for (const [peer, key] of activeRoom.groupPeerKeys) {
+    const member = Object.values(existing.members).find(m => m.roomKey === key);
+    if (member && member.peerId !== peer && !existing.members[peer]) {
+      rekeyMember(existing, member.peerId, peer);
+      changed = true;
+    }
+  }
+  pruneDelegations(existing);
   if (typeof r.treasury === "string" && !existing.treasury) { existing.treasury = r.treasury; changed = true; }
   if (typeof r.kudos === "string" && !existing.kudos) { existing.kudos = r.kudos; changed = true; }
   if (typeof r.uri === "string" && looksLikeRegistryUri(r.uri) && !existing.uri) { existing.uri = r.uri; changed = true; }
@@ -10297,14 +10547,14 @@ function mergeGroupFromSync(raw: unknown): boolean {
     }
   }
   for (const [pid, m] of Object.entries(inMembers)) {
-    const cur = existing.members[pid];
-    const at = typeof m.at === "number" ? m.at : 0;
-    const anchor = typeof m.anchor === "string" && m.anchor.length === 64 ? m.anchor : undefined;
-    const revAddr = typeof m.revAddr === "string" && /^1111[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(m.revAddr) ? m.revAddr : undefined;
-    if (!cur || at > cur.at) { existing.members[pid] = { peerId: pid, role: m.role === "admin" ? "admin" : "member", label: String(m.label ?? pid.slice(0, 8)), at, ...((anchor ?? cur?.anchor) ? { anchor: anchor ?? cur?.anchor } : {}), ...((revAddr ?? cur?.revAddr) ? { revAddr: revAddr ?? cur?.revAddr } : {}) }; changed = true; }
-    else {
-      if (anchor && !cur.anchor) { cur.anchor = anchor; changed = true; }   // stamp a newly-learned anchor without a full replace
-      if (revAddr && !cur.revAddr) { cur.revAddr = revAddr; changed = true; }
+    const current = existing.members[pid];
+    if (!existing.membership && (!current || m.at > current.at)) {
+      existing.members[pid] = { ...m, anchor: m.anchor ?? current?.anchor, revAddr: m.revAddr ?? current?.revAddr,
+        roomKey: current?.roomKey ?? m.roomKey };
+      changed = true;
+    } else if (current && current.roomKey === m.roomKey) {
+      if (m.anchor && !current.anchor) { current.anchor = m.anchor; changed = true; }
+      if (m.revAddr && !current.revAddr) { current.revAddr = m.revAddr; changed = true; }
     }
   }
   // Union vaults (LWW by `at`; same-anchor overwrite only — squat-proof).
@@ -10318,16 +10568,22 @@ function mergeGroupFromSync(raw: unknown): boolean {
     existing.vaults[handle] = { handle, anchor: v.anchor, blob: v.blob, at };
     changed = true;
   }
-  for (const [pid, dl] of Object.entries(inDeleg)) {
-    const cur = existing.delegations[pid];
-    const at = typeof dl.at === "number" ? dl.at : 0;
-    if (dl.delegate && (!cur || at > cur.at)) { existing.delegations[pid] = { delegate: String(dl.delegate), at }; changed = true; }
+  for (const [pid, row] of Object.entries(inDeleg)) {
+    const delegation = syncedDelegation(existing, pid, row);
+    if (delegation && (!existing.delegations[pid] || delegation.at > existing.delegations[pid].at)) {
+      existing.delegations[pid] = delegation;
+      changed = true;
+    }
   }
   for (const [iid, mp] of Object.entries(inTopic)) {
-    for (const [pid, dl] of Object.entries(mp)) {
+    if (!mp || typeof mp !== "object") continue;
+    for (const [pid, row] of Object.entries(mp)) {
       const cur = existing.topicDelegations?.[iid]?.[pid];
-      const at = typeof dl.at === "number" ? dl.at : 0;
-      if (dl.delegate && (!cur || at > cur.at)) { existing.topicDelegations ??= {}; (existing.topicDelegations[iid] ??= {})[pid] = { delegate: String(dl.delegate), at }; changed = true; }
+      const delegation = syncedDelegation(existing, pid, row);
+      if (!delegation || (cur && delegation.at <= cur.at)) continue;
+      existing.topicDelegations ??= {};
+      (existing.topicDelegations[iid] ??= {})[pid] = delegation;
+      changed = true;
     }
   }
   for (const i of inIssues) {
@@ -10458,11 +10714,16 @@ function addOption(poll: Poll, text: string): void {
 
 function castVote(poll: Poll, choices: string[]): void {
   if (poll.status !== "open") return;
-  poll.ballots[myPeerId()] = choices;
+  const peer = myPeerId();
+  const linked = groupPoll(poll);
+  const member = linked?.group.members[peer];
+  if (linked && !member) { addMessage("", "Only current group members can vote here.", "system"); return; }
+  const admission = member?.admission;
+  setPollBallot(poll, peer, choices, admission);
   savePolls();
   refreshPollCard(poll);
   renderPolls();
-  signedBroadcast({ kind: "poll-ballot", pollId: poll.id, choices });
+  signedBroadcast({ kind: "poll-ballot", pollId: poll.id, choices, ...(admission ? { admission } : {}) });
 }
 
 function lockNominations(poll: Poll): void {
@@ -10485,12 +10746,13 @@ function closePoll(poll: Poll): void {
   if (poll.status !== "open") return;
   if (poll.creator !== myPeerId()) { addMessage("", "only the poll creator can close it", "system"); return; }
   poll.status = "closed";
-  poll.result = tally(poll);
+  poll.groupWeights = currentGroupWeights(poll);
+  poll.result = tally(poll, poll.groupWeights);
   savePolls();
   refreshPollCard(poll);
   renderPolls();
   postPollClosedMessage(poll);
-  signedBroadcast({ kind: "poll-close", pollId: poll.id });
+  signedBroadcast({ kind: "poll-close", pollId: poll.id, ...(poll.groupWeights ? { groupWeights: poll.groupWeights } : {}) });
 }
 
 // Drop a poll from local state and replace its live card with a "removed" note.
@@ -11632,28 +11894,48 @@ function findGroup(arg: string): Group | null {
 
 // Delegation-resolved effective weights for a group's issue poll (members only).
 // Uses the per-issue delegation map (topic overrides global) for `issue`.
+function groupPoll(poll: Poll): { group: Group; issue: Issue } | undefined {
+  for (const group of groupStore.values()) {
+    const issue = group.issues.find(i => i.pollId === poll.id);
+    if (issue) return { group, issue };
+  }
+}
+
+function currentGroupWeights(poll: Poll): Record<string, number> | undefined {
+  const linked = groupPoll(poll);
+  return linked ? govWeights(linked.group, linked.issue, poll) : undefined;
+}
+
+function setPollBallot(poll: Poll, peer: string, choices: string[], admission?: string): void {
+  if (["__proto__", "constructor", "prototype"].includes(peer)) return;
+  poll.ballots[peer] = choices;
+  if (admission) (poll.ballotAdmissions ??= {})[peer] = admission;
+  else if (poll.ballotAdmissions) delete poll.ballotAdmissions[peer];
+}
+
+function syncedGroupWeights(value: unknown): Record<string, number> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return Object.fromEntries(Object.entries(value).filter(([, weight]) =>
+    typeof weight === "number" && Number.isFinite(weight) && weight >= 0));
+}
+
 function govWeights(g: Group, issue: Issue, poll: Poll): Record<string, number> {
   const members = Object.keys(g.members);
   const deleg = delegationMapFor(g, issue.id);
-  const direct = new Set(members.filter((p) => (poll.ballots[p]?.length ?? 0) > 0));
+  const direct = new Set(members.filter(p =>
+    (poll.ballots[p]?.length ?? 0) > 0 && g.members[p].admission === poll.ballotAdmissions?.[p]));
   // Trust-weighted liquid democracy: a member carries 1 + the affirmative trust
   // others place in them (flat 1 each when no ratings exist → plain one-vote).
   return resolveWeights(members, deleg, direct, trustWeightsFor(g)).weightByVoter;
 }
 
 function createGroup(name: string): Group {
-  const id = `grp-${myPeerId().slice(-4)}-${Date.now().toString(36)}`;
-  const me = myPeerId(); const label = govLabel();
-  // Stamp the creator's own anchor. A peerId is per-tab and can change — a new
-  // lease, a cleared storage, a /login in another browser — while the anchor is
-  // the durable identity. Without it `memberKeyFor` has nothing to fall back on,
-  // so a creator whose peerId moved stopped being recognised as a member at all
-  // and lost admin of their own group with no way to get it back.
-  const anchor = dyncapState?.anchor;
-  const g: Group = { id, name, creator: me, creatorLabel: label, createdAt: Date.now(),
-    members: { [me]: { peerId: me, role: "admin", label, at: Date.now(), ...(anchor ? { anchor } : {}) } }, delegations: {}, issues: [] };
-  groupStore.set(id, g); saveGroups(); renderGroups();
-  signedBroadcast({ kind: "group-open", id, name, creatorLabel: label, createdAt: g.createdAt });
+  const me = myPeerId();
+  const g = createSignedGroup(activeRoom.roomId, dyncapState!.seed, me, govLabel().slice(0, 128), name);
+  g.members[me].anchor = dyncapState!.anchor;
+  groupStore.set(g.id, g); saveGroups(); renderGroups();
+  signedBroadcast({ kind: "group-open", id: g.id, name: g.name, creatorLabel: g.creatorLabel,
+    createdAt: g.createdAt, root: g.membership!.root });
   return g;
 }
 
@@ -11680,36 +11962,123 @@ function whoIsAdmin(g: Group, meId: string, meAnchor: string | undefined,
   }
 }
 
-function govSetMember(g: Group, peerId: string, role: Role, label: string): void {
-  // Carry whatever durable identity we already have for them: their own
-  // verified dyncap anchor if this browser has seen one, or an anchor already
-  // on record. See createGroup for why a member record without one is a member
-  // who can silently stop being one.
-  const anchor = dyncapChains.get(peerId)?.anchor ?? g.members[peerId]?.anchor;
-  g.members[peerId] = { peerId, role, label, at: Date.now(), ...(anchor ? { anchor } : {}) };
-  saveGroups(); renderGroups(); refreshGroupCard(g);
-  signedBroadcast({ kind: "group-member", groupId: g.id, peerId, role, label });
+function announceGroupIdentity(ctx: RoomContext, to?: string): void {
+  if (!dyncapState || !ctx.qpeer) return;
+  const who = ctx.qpeer.peerId;
+  const signer = membershipSigner(ctx.roomId, dyncapState.seed);
+  ctx.groupPeerKeys.set(who, signer.author);
+  for (const group of ctx.groupStore.values()) {
+    const slot = Object.values(group.members).find(member => member.roomKey === signer.author);
+    if (slot && slot.peerId !== who && !group.members[who]) {
+      rekeyMember(group, slot.peerId, who);
+      refreshMembership(group);
+    } else if (bindMembershipPeer(group, who, signer.author)) refreshMembership(group);
+  }
+  const message = { kind: "gov-identity", record: signer.sign({ kind: "peer", peer: who }) };
+  if (to) ctx.qpeer.send(to, message);
+  else ctx.qpeer.broadcast(message);
 }
-function govRemoveMember(g: Group, peerId: string): void {
-  delete g.members[peerId]; delete g.delegations[peerId];
+
+function refreshMembership(g: Group): void {
   saveGroups(); renderGroups(); refreshGroupCard(g);
-  signedBroadcast({ kind: "group-member", groupId: g.id, peerId, remove: true });
+  for (const issue of g.issues) refreshIssueCard(g, issue);
+}
+
+function handleGroupMembership(g: Group, args: string[], say: (s: string) => void): void {
+  if (!dyncapState) { say("Wait for your room identity to load."); return; }
+  const ctx = activeRoom;
+  const me = myPeerId();
+  const signer = membershipSigner(ctx.roomId, dyncapState.seed);
+  const oldSeat = memberKeyFor(g, me, dyncapState.anchor);
+  if (oldSeat) bindMembershipPeer(g, oldSeat, signer.author);
+  const state = nextMembershipAction(g, signer.author);
+  const common = { group: g.id, seq: state.seq };
+  const apply = (event: MembershipEvent, result: string) => {
+    const record = signer.sign(event);
+    if (!mergeMembership(g, ctx.roomId, [record])) { say("This membership action is no longer available."); return; }
+    if (!g.membership?.records.some(r => r.signature === record.signature)) {
+      refreshMembership(g);
+      say("Membership evidence retained, but this action has not been admitted."); return;
+    }
+    if (event.op === "accept") {
+      const current = Object.values(g.members).find(m => m.roomKey === signer.author);
+      if (current && !g.members[me]) rekeyMember(g, current.peerId, me);
+      if (g.members[me]) g.members[me].anchor = dyncapState?.anchor;
+    }
+    ctx.qpeer?.broadcast({ kind: "group-membership", groupId: g.id,
+      ...(g.membership?.root ? { root: g.membership.root } : {}), records: [record] });
+    refreshMembership(g);
+    say(result);
+  };
+  const op = (args[0] ?? "list").toLowerCase();
+  if (op === "invite" || op === "add" || op === "remove") {
+    if (!isAdmin(g, me, dyncapState.anchor)) { say("Only a current admin can manage invitations or remove a member."); return; }
+    const target = args[1] && (g.members[args[1]] ? args[1] : findPeerByName(args[1]));
+    const key = target ? ctx.groupPeerKeys.get(target) ?? g.members[target]?.roomKey : undefined;
+    if (!target || !key || target === me) { say("Choose another peer whose room identity has connected."); return; }
+    if (op === "remove") {
+      if (target === g.creator) { say("The group creator can leave under their own signature."); return; }
+      apply({ ...common, op, target: key }, "Removed " + peerLabel(target) + ".");
+    } else {
+      const role: Role = args[2]?.toLowerCase() === "admin" ? "admin" : "member";
+      apply({ ...common, op: "invite", target: key, peer: target, label: peerLabel(target).slice(0, 128),
+        role, after: state.departed(key) }, "Invited " + peerLabel(target) + " as " + role + ". They choose whether to join.");
+    }
+    return;
+  }
+  if (op === "accept" || op === "decline") {
+    const token = args[1];
+    const offers = token ? state.pending.filter(offer => offer.signature.startsWith(token.toLowerCase())) : state.pending;
+    if (offers.length !== 1) { say("Use /gov member list and choose a pending invitation by its displayed ID."); return; }
+    apply({ ...common, op, invite: offers[0].signature },
+      op === "accept" ? "Joined as " + offers[0].data.role + "." : "Declined the invitation.");
+    if (op === "accept") announceGroupIdentity(ctx);
+    return;
+  }
+  if (op === "succeed") {
+    const policy = state.succession;
+    if (!policy || !oldSeat || g.members[oldSeat]?.roomKey !== signer.author) {
+      say("Succession requires an admin-free group with at least two signed active seats."); return;
+    }
+    const target = args[1] && (g.members[args[1]] ? args[1] : findPeerByName(args[1]));
+    const key = target ? g.members[target]?.roomKey : undefined;
+    if (!key) { say("Choose an active signed member (the nominee must also vote)."); return; }
+    apply({...common,op:"succeed",target:key,snapshot:policy.snapshot},
+      "Recorded succession vote. Promotion requires " + policy.threshold + " distinct active members, including the nominee.");
+    return;
+  }
+  if (op === "leave" || op === "exit") {
+    if (!oldSeat || g.members[oldSeat]?.roomKey !== signer.author) { say("You have no active seat in this group."); return; }
+    const lastAdmin = isAdmin(g, me, dyncapState.anchor) && !Object.values(g.members)
+      .some(m => m.roomKey !== signer.author && isAdmin(g, m.peerId));
+    apply({ ...common, op: "exit" }, lastAdmin
+      ? "Left the group and withdrew its live delegations. Admissions are paused; active signed members can vote with /gov member succeed <peer>."
+      : "Left the group and withdrew its live delegations.");
+    return;
+  }
+  for (const m of Object.values(g.members)) say((m.role === "admin" ? "Admin: " : "Member: ") + m.label);
+  for (const offer of state.pending) say("Invitation " + offer.signature.slice(0, 12) + " as " + offer.data.role);
+  say("/gov member invite <peer> [admin] | accept [invitation] | decline [invitation] | leave | succeed <peer>");
 }
 // Set/clear your delegate. With `issueId`, it's a per-issue delegate that
 // overrides your global one for that issue only; without, it's the global one.
 function govSetDelegate(g: Group, delegate: string | null, issueId?: string): void {
   const me = myPeerId();
+  const fromAdmission = g.members[me]?.admission;
+  const toAdmission = delegate ? g.members[delegate]?.admission : undefined;
+  const entry = delegate ? { delegate, at: Date.now(), fromAdmission, toAdmission } : null;
   if (issueId) {
     g.topicDelegations ??= {};
     const m = (g.topicDelegations[issueId] ??= {});
-    if (delegate === null) delete m[me]; else m[me] = { delegate, at: Date.now() };
+    if (!entry) delete m[me]; else m[me] = entry;
     if (Object.keys(m).length === 0) delete g.topicDelegations[issueId];
   } else {
-    if (delegate === null) delete g.delegations[me];
-    else g.delegations[me] = { delegate, at: Date.now() };
+    if (!entry) delete g.delegations[me];
+    else g.delegations[me] = entry;
   }
   saveGroups(); renderGroups(); refreshGroupCard(g);
-  signedBroadcast({ kind: "gov-delegate", groupId: g.id, delegator: me, delegate, ...(issueId ? { issueId } : {}) });
+  signedBroadcast({ kind: "gov-delegate", groupId: g.id, delegator: me, delegate,
+    ...(fromAdmission ? { fromAdmission } : {}), ...(toAdmission ? { toAdmission } : {}), ...(issueId ? { issueId } : {}) });
 }
 // Set/clear your affirmative-trust rating for another member (the RGOV liquid-
 // trust extension). rating 0 clears. Self-signed — you set only your own row.
@@ -11752,7 +12121,7 @@ function reconcileGroups(peerId: string, anchor?: string): boolean {
     const cur = g.members[peerId];
     if (cur) { if (cur.anchor !== anchor) { cur.anchor = anchor; changed = true; } continue; }
     const oldKey = Object.keys(g.members).find((k) => g.members[k].anchor === anchor);
-    if (oldKey) { rekeyMember(g, oldKey, peerId); g.members[peerId].anchor = anchor; changed = true; }
+    if (oldKey && (!g.members[oldKey].roomKey || activeRoom.groupPeerKeys.get(peerId) === g.members[oldKey].roomKey)) { rekeyMember(g, oldKey, peerId); g.members[peerId].anchor = anchor; changed = true; }
   }
   if (changed) { saveGroups(); renderGroups(); }
   return changed;
@@ -11788,7 +12157,7 @@ function govOpenVote(g: Group, issue: Issue, method: PollMethod, optionTexts: st
   signedBroadcast({ kind: "group-vote", groupId: g.id, issueId: issue.id, pollId: poll.id });
 }
 function forgetGroup(g: Group): void {
-  const mine = g.creator === myPeerId();
+  const mine = g.creator === myPeerId() && isAdmin(g, myPeerId());
   markRetracted("group", g.id);
   groupStore.delete(g.id);
   saveGroups(); renderGroups();
@@ -11804,7 +12173,7 @@ function issueResultText(g: Group, issue: Issue): string {
   const poll = pollStore.get(issue.pollId);
   if (!poll) return "vote pending sync";
   const weights = govWeights(g, issue, poll);
-  const res = tally(poll, weights);
+  const res = poll.status === "closed" && poll.groupWeights && poll.result ? poll.result : tally(poll, weights);
   const verb = poll.status === "closed" ? "winner" : "leading";
   return `${verb}: ${summarizeWinners(poll, res).replace(/^.*?: /, "")} · ${res.totalBallots} weight`;
 }
@@ -11872,10 +12241,23 @@ function buildGroupCard(g: Group): HTMLElement {
       c.addEventListener("click", () => govSetCensure(g, m.peerId, !censured));
       row.appendChild(c);
     }
-    if (admin && m.peerId !== g.creator) appendRemoveBtn(row, "remove member", () => govRemoveMember(g, m.peerId));
+    if (admin && m.peerId !== g.creator && m.peerId !== me && m.roomKey) {
+      appendRemoveBtn(row, "remove member", () => {
+        setFocusedGroup(g.id);
+        handleGroupMembership(g, ["remove", m.peerId], text => addMessage("", text, "system"));
+      });
+    }
     card.appendChild(row);
   }
   if (member) {
+    const leave = document.createElement("button");
+    leave.className = "poll-ctlbtn";
+    leave.textContent = "Leave group";
+    leave.addEventListener("click", () => {
+      setFocusedGroup(g.id);
+      handleGroupMembership(g, ["leave"], text => addMessage("", text, "system"));
+    });
+    card.appendChild(leave);
     const note = document.createElement("div"); note.className = "poll-you";
     note.textContent = myDelegate ? `your vote flows to ${memberLabel(g, myDelegate)} unless you vote` : "you vote directly (no delegate set)";
     card.appendChild(note);
@@ -11950,8 +12332,8 @@ function buildGroupCard(g: Group): HTMLElement {
     ctrls.appendChild(t);
   }
   if (admin) {
-    const am = document.createElement("button"); am.className = "poll-ctlbtn"; am.textContent = "+ member";
-    am.addEventListener("click", () => prefill("/gov member add "));
+    const am = document.createElement("button"); am.className = "poll-ctlbtn"; am.textContent = "Invite member";
+    am.addEventListener("click", () => prefill("/gov member invite "));
     ctrls.appendChild(am);
   }
   if (member) {
