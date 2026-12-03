@@ -194,6 +194,8 @@ jobs:
       # and a non-owner cannot drive someone else's lifecycle.
       - name: QOS command test
         run: node packages/browser/test/qos-command.test.mjs
+      - name: Group authority candidate witness (#103 / #107)
+        run: node --test packages/browser/test/group-authority.test.mjs
 
       # `/ask` routes to a facilitator when present, else the lowest peer id;
       # no agent means a clear refusal rather than a fake answer.
