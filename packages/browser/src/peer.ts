@@ -737,8 +737,8 @@ export class QOSPeer {
     this.openChain = this.openChain.then(async () => {
       const obj = await open(key, msg.from, msg.payload);
       if (obj === null) { console.warn(`[qos-peer] dropped a frame from ${msg.from.slice(-8)} that did not open`); return; }
-      if (this._disconnected) return;
       if(!this.syncIngressBudget.admit(msg.from,obj))return;
+      if (this._disconnected) return;
       this.config.onMessage?.(msg.from, obj);
     }).catch((e) => console.warn("[qos-peer] open failed", e));
   }
@@ -1367,6 +1367,10 @@ export class QOSPeer {
       let data: unknown;
       try { data = JSON.parse(event.data); }
       catch { this.config.onMessage?.(peerId, event.data); return; }
+      // Only untagged frames are charged here; the relay path charges its
+      // physical sender after deduplication.
+      if (!(data && typeof data === "object" && typeof (data as Record<string, unknown>)._relayId === "string")
+          && !this.syncIngressBudget.admit(peerId,data)) return;
       // A tagged flood — either a broadcast, or a directed send() to a peer
       // we have no direct link to. Anything untagged is a direct message
       // exactly as before (old build or new, on either end) — unchanged.
@@ -1374,7 +1378,6 @@ export class QOSPeer {
         this.handleRelay(peerId, data as Record<string, unknown>);
         return;
       }
-      if(!this.syncIngressBudget.admit(peerId,data))return;
       this.config.onMessage?.(peerId, data);
     };
   }

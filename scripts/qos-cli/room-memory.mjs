@@ -81,9 +81,6 @@ const groups = new Map(Object.entries(readJSON(groupsPath, {})));         // gro
 const chains = deserializeChain(fs.existsSync(chainsPath) ? fs.readFileSync(chainsPath, "utf8") : "{}");
 const retracted = new Set(readJSON(retractedPath, []));                  // canonical lemma names + "group:<id>" retracted by their owner
 const peerNames = new Map();
-const syncBudget=new SyncBudget();
-let syncQueue=Promise.resolve();
-let pendingSync=0;
 const persistLemmas = () => writeJSON(lemmasPath, Object.fromEntries(lemmas));
 const persistCurrencies = () => writeJSON(currenciesPath, Object.fromEntries(currencies));
 const persistSeries = () => writeJSON(seriesPath, Object.fromEntries(seriesTerms));
@@ -260,6 +257,9 @@ function mergeGroup(raw) {
   return changed;
 }
 
+const syncBudget=new SyncBudget();
+let syncQueue=Promise.resolve();
+let pendingSync=0;
 function ingest(from,d){
   if(!boundedSyncKind(d?.kind))return ingestAccepted(from,d);
   if(pendingSync>=128||!syncBudget.admit(from,d))return Promise.resolve();

@@ -8145,9 +8145,9 @@ async function connect(): Promise<void> {
       finally { setActiveRoom(prev); }
     },
     async onMessage(from, data) {
-      if (!ctx.syncBudget.admit(from, data)) return;
       const prev = activeRoom; setActiveRoom(ctx);
       try {
+      if (!ctx.syncBudget.admit(from, data)) return;
       // Hearing from a peer is proof it is present. A peer reached only over
       // the flood relay (no direct channel — common for an agent that is a
       // ring neighbor of someone else) never fires onChannelOpen, and if a
