@@ -654,6 +654,12 @@ many.disconnect();
   const dc = { readyState: "open", send() {}, close() {} };
   cp.setupDataChannel("cp-a", dc);
   dc.onopen();
+  got.length=0;
+  dc.onmessage({data:JSON.stringify({kind:"sync-lemmas",entries:Array(257).fill(syncEntry)})});
+  check("direct oversized snapshot is rejected before the app",got.length===0,JSON.stringify(got));
+  dc.onmessage({data:JSON.stringify({kind:"sync-lemmas",entries:[syncEntry]})});
+  check("direct bounded snapshot still reaches the app",got.length===1&&got[0].d.kind==="sync-lemmas",JSON.stringify(got));
+  got.length=0;
   dc.onclose();
   check("a data channel closing to a peer the server still lists does not report them gone",
         gone.length === 0 && cp.isReachable("cp-a"), JSON.stringify(gone));
