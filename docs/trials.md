@@ -95,6 +95,36 @@ testing a claim, a committee with a deadline, an open-source project choosing a 
 people plus an agent trying to think something through.** Those are examples too. If your group
 resembles one of them — or is an and/or of two of them — the instruments below apply unchanged.
 
+## Precedent: what EIES 1 already tried
+
+QuantumOS is the third EIES ([EIES legacy](../EIES_Legacy.md)); the first ran from 1976 at NJIT under
+Murray Turoff on NSF funding, and this project's own account of it is blunt: *the science of EIES was
+collective intelligence research*. It is worth saying plainly that **this is not a new idea with a new
+instrument** — it is an old research programme with a substrate that can finally be shared, forked and
+left without asking anyone's permission.
+
+EIES 1 varied four things that are still the four worth varying here:
+
+| Factor | EIES 1 compared | What a trial varies here | Where it lives |
+|---|---|---|---|
+| **Anonymity** | anonymous against identified participants | sealed submissions against open ones | `/ideate`, the C39 arm |
+| **Synchrony** | a live sitting against time-independent conferencing | one session against a window that stays open | the trial's window |
+| **Group size** | small groups against larger ones | two people against a full room | room size — recorded, not required |
+| **Decision support** | a structured procedure against none | objections, welfare scoring and trust weighting on or off | "what is switched on" above |
+
+The mapping is the useful part: **our feature switches are that factor list, re-expressed as things a
+room can turn on.** Three caveats keep it honest:
+
+- **This is what the literature reports, not a measurement we reproduce.** The primary account is
+  Hiltz and Turoff's *The Network Nation* (1978); nothing here re-derives its numbers, and no figure
+  from EIES 1 appears on this page as evidence.
+- **EIES 1 had isolation we do not have.** It was a host everyone dialled into, so a cohort could be
+  held still for a comparison. A room is a link anyone can join, leave or fork — which is the point,
+  and also why our trials lean on preregistration instead of on control.
+- **Its findings are priors, not premises.** "Anonymity raises participation and lowers commitment" is
+  a warning worth designing against, not a result to reproduce. If our rooms reproduce it, that is a
+  finding, and we will say so.
+
 ## The split: what is proved, and what is being tested
 
 The [Quantum Logical Framework](https://github.com/rhovision-org/quantum-logical-framework) proves
@@ -423,7 +453,9 @@ Rooms are local-first, and browsers keep their own records:
 
 ## How to participate
 
-**Join #trials on Discord: https://discord.gg/eD25hUUabX**
+**Join #trials on Discord: https://discord.gg/eD25hUUabX** — or email
+**[trials@rhovision.org](mailto:trials@rhovision.org)** if you would rather not use Discord. Both reach
+the same people; use whichever you will actually check.
 
 You do not need to be a developer, and you do not need to agree with the framework. A trial needs
 people who will disagree competently.
