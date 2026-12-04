@@ -97,11 +97,22 @@ resembles one of them — or is an and/or of two of them — the instruments bel
 
 ## Precedent: what EIES 1 already tried
 
-QuantumOS is the third EIES ([EIES legacy](../EIES_Legacy.md)); the first ran from 1976 at NJIT under
-Murray Turoff on NSF funding, and this project's own account of it is blunt: *the science of EIES was
-collective intelligence research*. It is worth saying plainly that **this is not a new idea with a new
-instrument** — it is an old research programme with a substrate that can finally be shared, forked and
-left without asking anyone's permission.
+QuantumOS is the third EIES ([EIES legacy](../EIES_Legacy.md)). The first ran from 1976 at NJIT under
+Murray Turoff on NSF funding, and this project's account of it is blunt: *the science of EIES was
+collective intelligence research*.
+
+**One of this repo's authors was there.** Jim Whitescarver directed EIES2, sat through the EIES 1 trials
+and their data analysis, and carried what they learned into the next system. So this section is not a
+survey of the literature — it is a participant's account, and that is why it can say something a
+citation cannot: **the practices the EIES team settled on were not rediscovered until this century.**
+
+The repo already holds the receipts. [`EIES_Legacy.md`](../EIES_Legacy.md) runs EIES across eighteen
+dimensions against Web 1.0, 2.0 and 3.0, and on interface tailorability, authoring, privacy by default,
+user-held security, permission delegation by default, facilitated participation, hackability and a
+formal language for user programming, **EIES and "Web 3.0" land in the same cells — the two middle
+decades are the detour.** The inventory of what EIES had reads, in that document's own words, *like a
+checklist of things later rediscovered*. Twenty years of groupware re-learned what was already running
+on a host in Newark.
 
 EIES 1 varied four things that are still the four worth varying here:
 
@@ -113,17 +124,18 @@ EIES 1 varied four things that are still the four worth varying here:
 | **Decision support** | a structured procedure against none | objections, welfare scoring and trust weighting on or off | "what is switched on" above |
 
 The mapping is the useful part: **our feature switches are that factor list, re-expressed as things a
-room can turn on.** Three caveats keep it honest:
+room can turn on.** Two things bound what the precedent can carry:
 
-- **This is what the literature reports, not a measurement we reproduce.** The primary account is
-  Hiltz and Turoff's *The Network Nation* (1978); nothing here re-derives its numbers, and no figure
-  from EIES 1 appears on this page as evidence.
-- **EIES 1 had isolation we do not have.** It was a host everyone dialled into, so a cohort could be
-  held still for a comparison. A room is a link anyone can join, leave or fork — which is the point,
-  and also why our trials lean on preregistration instead of on control.
-- **Its findings are priors, not premises.** "Anonymity raises participation and lowers commitment" is
-  a warning worth designing against, not a result to reproduce. If our rooms reproduce it, that is a
-  finding, and we will say so.
+- **A witness is not a re-analysis.** The account above is first-hand and the raw EIES data are not in
+  this repo, so no figure from those trials appears here as evidence. The published record of the same
+  programme is Hiltz and Turoff's *The Network Nation* (1978) for anyone who wants it.
+- **Retrieval is not recreation.** EIES asked its questions on a machine everyone dialled into, where a
+  cohort could be held still. A room is a link anyone can join, fork or leave without asking — which
+  is the whole point, and why these trials carry their own preregistration instead of inheriting one.
+
+The finding worth designing against is not a number but a warning that came out of those trials:
+**anonymity raises participation and lowers commitment.** Treat it as a prior. If our rooms reproduce
+it, that is a finding and we will say so.
 
 ## The split: what is proved, and what is being tested
 
