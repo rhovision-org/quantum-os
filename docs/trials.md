@@ -106,6 +106,11 @@ and their data analysis, and carried what they learned into the next system. So 
 survey of the literature — it is a participant's account, and that is why it can say something a
 citation cannot: **the practices the EIES team settled on were not rediscovered until this century.**
 
+The account also has a boundary in what was published. The published results came from real corporate
+trials with companies such as IBM; the dozens of student pretrials Jim witnessed were never reported.
+We intend to replicate both streams — the published corporate findings and those unreported student
+pretrials — treating the latter as a reconstruction target, not recovered evidence.
+
 The repo already holds the receipts. [`EIES_Legacy.md`](../EIES_Legacy.md) runs EIES across eighteen
 dimensions against Web 1.0, 2.0 and 3.0, and on interface tailorability, authoring, privacy by default,
 user-held security, permission delegation by default, facilitated participation, hackability and a
