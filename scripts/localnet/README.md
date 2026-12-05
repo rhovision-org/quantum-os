@@ -35,6 +35,29 @@ Then, in the browser:
 Ports: **40401** deploy gRPC · **40402** eval/propose gRPC · **40403** HTTP (what
 the browser uses) · **40405** admin HTTP.
 
+## RhoGov's genesis-bound HTTP fixture
+
+From the Quantum OS repository root, start the same fixture used in RhoGov's
+nightly localnet job:
+
+```bash
+fixture_dir=$(mktemp -d)
+QOS_RNODE_DATA="$fixture_dir/data" bash scripts/localnet/run-node.sh --rhogov --fresh
+```
+
+The first run needs Git, Rust via `rustup`, a C build toolchain and `protoc`
+(`build-essential` and `protobuf-compiler` on Debian/Ubuntu). The runner fetches
+the exact Rholo revision in `build-rhogov-node.sh` (the merge of Rholo #727) and
+builds it with that revision's Rust toolchain and `Cargo.lock`. The binary is
+cached under `${XDG_CACHE_HOME:-$HOME/.cache}/quantum-os/rhogov-rnode` or in
+`QOS_RNODE_CACHE`. The runner checks the embedded commit and prints the binary's
+SHA-256 at startup. An `RNODE` override must report the same pinned revision.
+
+This mode uses the funded fixture keys and its own default data directory
+(`~/.rnode-rhogov-local`). Use a disposable directory as shown above for tests
+and stop any other local node using the same ports before starting it. Use the
+default invocation at the top of this page for the legacy `/rholang` tools.
+
 ## The files
 
 | file | what it is |

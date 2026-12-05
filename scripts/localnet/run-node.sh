@@ -9,6 +9,7 @@
 # PATH symlink. Set RNODE=/path/to/rnode to run a different build against the
 # same genesis, which is how a candidate rnode gets tested before it replaces
 # bin/rnode.
+# Pass --rhogov before --fresh for the pinned D-1 HTTP fixture used by RhoGov.
 #
 # The flags are not decoration; each one earns its place:
 #
@@ -44,8 +45,18 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-DATA_DIR="${QOS_RNODE_DATA:-$HOME/.rnode-local}"
-RNODE="${RNODE:-$(cd ../.. && pwd)/bin/rnode}"
+rhogov=false
+if [[ "${1:-}" == "--rhogov" ]]; then
+  rhogov=true
+  shift
+  DATA_DIR="${QOS_RNODE_DATA:-$HOME/.rnode-rhogov-local}"
+  RNODE=$(bash build-rhogov-node.sh)
+  "$RNODE" --version 2>/dev/null
+  sha256sum "$RNODE"
+else
+  DATA_DIR="${QOS_RNODE_DATA:-$HOME/.rnode-local}"
+  RNODE="${RNODE:-$(cd ../.. && pwd)/bin/rnode}"
+fi
 KEY="$(grep '^validator=' pk.txt | cut -d= -f2)"
 DEPLOYER_KEY="${DEPLOYER_KEY-$(grep '^deployer=' pk.txt | cut -d= -f2)}"
 
@@ -79,6 +90,13 @@ cp wallet.txt "$DATA_DIR/genesis/wallets.txt"
 faucet=()
 if [ -n "$DEPLOYER_KEY" ]; then faucet=(--deployer-private-key "$DEPLOYER_KEY"); fi
 
+validator=(--validator-private-key "$KEY")
+if $rhogov; then
+  key_file="$DATA_DIR/genesis/validator.key"
+  (umask 077; printf '%s\n' "$KEY" > "$key_file")
+  validator=(--validator-private-key-path "$key_file")
+fi
+
 exec "$RNODE" run -s \
   --dev-mode "${faucet[@]}" \
   --autopropose \
@@ -88,4 +106,4 @@ exec "$RNODE" run -s \
   --data-dir "$DATA_DIR" \
   --bonds-file "$DATA_DIR/genesis/bonds.txt" \
   --wallets-file "$DATA_DIR/genesis/wallets.txt" \
-  --validator-private-key "$KEY"
+  "${validator[@]}"
