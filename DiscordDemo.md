@@ -65,7 +65,17 @@ cp bridge.config.example.json bridge.config.json
 | `askPrefix` | Agent command prefix used for `/ask` (default `facil`) |
 | `allowedCommands` | Command phrases Discord may run, without the slash |
 
-`.env` (same directory, git-ignored):
+`.env` (same directory, git-ignored, mode 600). Save the token without echoing it
+or leaving it in shell history:
+
+```bash
+cp .env.example .env
+read -rsp "Discord bot token: " T && \
+  printf 'DISCORD_TOKEN=%s\nQOS_SIGNAL=wss://quantum-os-signaling.onrender.com\n' "$T" > .env && \
+  chmod 600 .env && unset T
+```
+
+`.env` holds:
 
 ```bash
 DISCORD_TOKEN=…
@@ -114,6 +124,10 @@ is chat, prefixed, so it can never start with `/`.
   `allowedCommands`; add the phrase without the slash.
 - **`/ask` answers “needs AI mode”** — the room's facilitator was started
   without `--ai`; the bridge is working, the agent is not.
+- **`/ask` reports the AI login expired** — with `--ai-backend claude-code` the
+  local `claude` CLI must be signed in. Run `claude auth login`, or
+  `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` for unattended runs,
+  then restart the agent. Chat relay and `/facil status` never need AI.
 - **Bridge connects but hears nobody** — confirm the room cap is the one the
   humans/agents are actually in.
 
