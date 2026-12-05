@@ -1,0 +1,14 @@
+[
+  {
+    "channelId": "123456789012345678",
+    "roomId": "cap:room:REPLACE_WITH_GENERAL_ROOM_CAP",
+    "name": "discord-general",
+    "askPrefix": "facil",
+    "allowedCommands": ["facil status", "facil help"]
+  },
+  {
+    "channelId": "987654321098765432",
+    "roomId": "cap:room:REPLACE_WITH_DEV_ROOM_CAP",
+    "name": "discord-dev"
+  }
+]

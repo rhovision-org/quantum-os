@@ -1,0 +1,127 @@
+# Discord ↔ QuantumOS bridge
+
+One Discord bot process bridges many Discord channels to many QuantumOS rooms:
+channel A ↔ room A, channel B ↔ room B. It is a **hub**, not a mesh — a message
+in #general never appears in #dev.
+
+The bridge is an ordinary room participant. It relays chat and nothing else.
+Discord users talk to the room's existing agents, memory and governance; no
+extra AI key and no Discord slash-command registration is involved.
+
+---
+
+## 1. Prerequisites
+
+- Node.js **20.6+** (for `--env-file`; on 18+ export the variables yourself).
+- `npm install` in `scripts/qos-cli` (adds `discord.js`).
+- One QOS room capability (`cap:room:…`) **per Discord channel**. Create them
+  in the app (`+ ROOM` → New room) and copy each invite link's `room=` value.
+
+Room capabilities are bearer tokens: anyone holding one is in the room. Treat
+`bridge.config.json` like a password file.
+
+---
+
+## 2. Create the Discord bot
+
+1. <https://discord.com/developers/applications> → **New Application**.
+2. **Bot** → **Reset Token** → copy it (this is `DISCORD_TOKEN`).
+3. **Bot → Privileged Gateway Intents → Message Content Intent: ON.**
+   Without it the bot receives empty message text and the bridge stays silent.
+4. **OAuth2 → URL Generator**: scope `bot`; permissions
+   `View Channels`, `Send Messages`, `Read Message History`.
+5. Open the generated URL and invite the bot to your server.
+6. Discord settings → **Advanced → Developer Mode: ON**, then right-click each
+   channel → **Copy Channel ID**.
+
+---
+
+## 3. Configure
+
+```bash
+cd scripts/qos-cli
+cp bridge.config.example.json bridge.config.json
+```
+
+`bridge.config.json`:
+
+```json
+[
+  {
+    "channelId": "123456789012345678",
+    "roomId": "cap:room:…",
+    "name": "discord-general",
+    "askPrefix": "facil",
+    "allowedCommands": ["facil status", "facil help"]
+  }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `channelId` | Discord channel id (must be unique) |
+| `roomId` | `cap:room:…` capability (must be unique) |
+| `name` | How the bridge announces itself in that room |
+| `askPrefix` | Agent command prefix used for `/ask` (default `facil`) |
+| `allowedCommands` | Command phrases Discord may run, without the slash |
+
+`.env` (same directory, git-ignored):
+
+```bash
+DISCORD_TOKEN=…
+QOS_SIGNAL=wss://quantum-os-signaling.onrender.com
+```
+
+`BRIDGE_MAP` may hold the JSON array instead of a file.
+
+---
+
+## 4. Run
+
+```bash
+node --env-file=.env discord-bridge.mjs
+```
+
+Startup validates the config **before** connecting: duplicate channel ids,
+duplicate room ids, or a malformed capability abort the process. Each route then
+gets its own `QOSPeer` and its own identity; one room failing to connect does
+not stop the others.
+
+---
+
+## 5. Use
+
+| Discord | Result |
+| --- | --- |
+| `hello everyone` | arrives as `[Discord: Alice] hello everyone` |
+| `@facilitator thoughts?` | mention survives; the room agent answers |
+| reply to a bridged message | auto-addressed to that QOS speaker |
+| `@YourBot /ask what is /poll` | becomes `/facil ask what is /poll` |
+| `@YourBot /facil status` | relayed if allowlisted, otherwise refused |
+| `/rholang deploy …` without a mention | plain chat; the prefix makes it inert |
+
+Only a message that **mentions the bot** is parsed as a command. Everything else
+is chat, prefixed, so it can never start with `/`.
+
+---
+
+## 6. Troubleshooting
+
+- **“Used disallowed intents”** — Message Content Intent is off.
+- **No messages appear in QOS** — wrong channel id, or the bot lacks View/Send
+  permissions in that channel.
+- **Bot replies “not allowed”** — the command is not in that route's
+  `allowedCommands`; add the phrase without the slash.
+- **`/ask` answers “needs AI mode”** — the room's facilitator was started
+  without `--ai`; the bridge is working, the agent is not.
+- **Bridge connects but hears nobody** — confirm the room cap is the one the
+  humans/agents are actually in.
+
+---
+
+## 7. What is deliberately not relayed
+
+Private messages, message history, edits/deletes, attachments, reactions,
+lemmas, `sync-*` state, governance envelopes, capability transfers and any
+financial operation. Discord bots and webhooks are ignored in both directions.
+Message bodies are never logged.

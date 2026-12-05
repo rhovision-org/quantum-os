@@ -3,3 +3,5 @@ package-lock.json
 .qos-state/
 .qos-*/
 .agents/
+bridge.config.json
+.env
