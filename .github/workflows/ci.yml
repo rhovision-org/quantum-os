@@ -97,6 +97,9 @@ jobs:
       - name: Agent skills selftest
         run: node scripts/qos-cli/skills.selftest.mjs
 
+      - name: Agent room action grant test
+        run: node --test packages/browser/test/agent-role-grants.test.mjs
+
       - name: Agent fork grants selftest
         run: node scripts/qos-cli/fork-host.selftest.mjs
 
@@ -114,6 +117,12 @@ jobs:
 
       - name: Chat mention parser selftest
         run: node scripts/qos-cli/mentions.mjs --selftest
+
+      - name: Cooperative closure selftest (#354 fixtures)
+        run: node packages/browser/src/cooperative-closure.js --selftest
+
+      - name: Cooperative closure experiment harness selftest
+        run: node scripts/qos-cli/cooperative-closure-experiment.mjs --selftest
 
       - name: Locker selftest
         run: node packages/browser/src/locker.js --selftest
@@ -195,6 +204,18 @@ jobs:
       - name: QOS command test
         run: node packages/browser/test/qos-command.test.mjs
 
+      - name: Voluntary group membership test
+        run: node --test packages/browser/test/group-membership.test.mjs
+
+      - name: Deliberation evidence test
+        run: node --test packages/browser/test/deliberation-evidence.test.mjs
+
+      - name: Room consent test
+        run: node --test packages/browser/test/room-consent.test.mjs
+
+      - name: Sealed room ideation test
+        run: node packages/browser/test/ideation.test.mjs
+
       # `/ask` routes to a facilitator when present, else the lowest peer id;
       # no agent means a clear refusal rather than a fake answer.
       - name: Ask agent routing test
@@ -232,6 +253,11 @@ jobs:
       # block, WCAG AA for every palette, and the 3×3 token cascade.
       - name: Appearance presets test
         run: node packages/browser/test/appearance.test.mjs
+
+      # `/wiki`: real fedWiki pages round-trip losslessly and their journals
+      # replay; forks, diff, three-way merge and who may write each key.
+      - name: Federated Wiki pages (lossless fedWiki round trip, journal replay, forks, merge, proposals)
+        run: node packages/browser/test/wiki.test.mjs
 
       # `/goal` is identity-scoped and local-only; corrupt storage is tolerated,
       # and only the explicit share snapshot leaves the store.

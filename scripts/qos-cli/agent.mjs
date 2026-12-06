@@ -34,7 +34,7 @@ import { newDynCapState, signEnvelope, serializeState, deserializeState } from "
 import { makeAdvisor } from "./facilitator-advisor.mjs";
 import { loadProvider } from "./ai-providers/index.mjs";
 import { loadSkill, listSkills, standardSkills } from "./skills.mjs";
-import { answerFromKnowledge } from "./facilitator-faq.mjs";
+import { answerFromKnowledge, VOLUNTARY_CHARTER_NOTICE } from "./facilitator-faq.mjs";
 import { createGameRecorder, compactForPrompt, trustWeightsFromGroups } from "./game-log.mjs";
 import { ROLES, DEFAULT_ROLE, resolveRole, dutiesOf, attendOf } from "./agent-roles.mjs";
 import { mentionContext } from "./mentions.mjs";
@@ -43,6 +43,8 @@ import { MACROS } from "./rholang-macros.mjs";
 import { DEFAULT_CONFIG as REV_DEFAULT_CONFIG, revAddressOf, deployTerm as revDeployTerm } from "./rholang-client.mjs";
 import { createFaucetServer } from "./faucet-http.mjs";
 import { createForkHost } from "./fork-host.mjs";
+import { createAgentRoleGrants } from "./agent-role-grants.mjs";
+import { ROLE_OPERATIONS } from "../../packages/browser/src/agent-role-wire.mjs";
 import { spawn } from "node:child_process";
 
 const DEFAULT_SIGNAL = "wss://quantum-os-signaling.onrender.com";
@@ -305,7 +307,8 @@ export async function run(args) {
     return { ran: false, errored: false };
   }
 
-  async function faucetSend(addr) {
+  async function faucetSend(addr, grant = roleGrants.permit("faucet")) {
+    if (!roleGrants.allows("faucet", grant)) return { ok: false, message: "No active sponsored faucet grant in this room." };
     // CONFIRM BY THE BALANCE, not by the deploy's return value.
     //
     // This used to read `out.value`, which rholang-client fetches from the
@@ -321,7 +324,8 @@ export async function run(args) {
     // recipient's balance go up?
     const before = await revBalance(addr);
     const term = MACROS.transfer.expand({ amount: FAUCET_AMOUNT, to: addr });
-    const out = await revDeployTerm(revCfg(), term, { waitAttempts: 0 });
+    if (!roleGrants.allows("faucet", grant)) return { ok: false, message: "The faucet grant expired or was revoked." };
+    const out = await revDeployTerm(revCfg(), term, { waitAttempts: 0, canSubmit: () => roleGrants.allows("faucet", grant) });
     if (!out.ok) return { ok: false, message: String(out.message ?? "") };
 
     const fate = await deployRan(out.sig);
@@ -598,10 +602,10 @@ export async function run(args) {
     ? " (QOS/decision basics or open-ended)"
     : " (QOS/decision basics; open-ended needs --ai)";
   const faucetHint = facilKey ? ` · \`/${CMD} faucet\` (sends ${FAUCET_REV} TEST REV to your own address, which your browser fills in; pass one to override — test systems only)` : "";
-  const helpText = () => `I'm ${myName}, ${role.blurb} Commands: \`/${CMD}\` (am I here?) · \`/${CMD} help\` · \`/${CMD} ask <question>\`${askHint} · \`/${CMD} optimize <problem>\`${aiHint} (facilitate an annealing-style optimization round) · \`/${CMD} chair <topic>\`${aiHint} (chair a structured deliberation → define · alternatives · evaluate · disagreements · agreements · closure, then record the decision; \`/${CMD} next\`/\`back\`/\`close\`/\`cancel\` to steer) · \`/${CMD} start <label> [payoffs a,b,c,d] [stag=…] [hare=…] [predict: …]\` / \`/${CMD} stop\` (record a live game: every poll, estimate, lemma and message, timestamped and signed → a structured record; \`/${CMD} games\`, \`/${CMD} summarize\`${aiHint}, \`/${CMD} publish\`) · ${availableSkills.length ? `\`/${CMD} skills\` · \`/${CMD} use <activity>\` · \`/${CMD} rules\` · \`/${CMD} play <move>\` (activities: ${availableSkills.map((k) => k.name).join(", ")}) · ` : ""}\`/${CMD} list [n]\` (the room's screen history, oldest→newest — default 25, max 500) · \`/${CMD} trust\` (my standing) · \`/${CMD} health\` (uptime, peers, budget, CPU) · \`/${CMD} off\` / \`/${CMD} on\` (mute/unmute)${faucetHint}. I'm a full member — \`/gov trust\` me up or \`/gov censure\` me down. About this room (and how to make your own): ${ABOUT_URL}`;
+  const helpText = () => `I'm ${myName}, ${role.blurb} Commands: \`/${CMD}\` (am I here?) · \`/${CMD} help\` · \`/${CMD} ask <question>\`${askHint} · \`/${CMD} optimize <problem>\`${aiHint} (facilitate an annealing-style optimization round) · \`/${CMD} chair <topic>\`${aiHint} (chair a structured deliberation → define · alternatives · evaluate · disagreements · agreements · closure, then record an attributed proposal. Use \`/${CMD} next\`/\`back\`/\`close\`/\`cancel\` to steer) · \`/${CMD} start <label> [payoffs a,b,c,d] [stag=…] [hare=…] [predict: …]\` / \`/${CMD} stop\` (record a live game: every poll, estimate, lemma and message, timestamped and signed → a structured record; \`/${CMD} games\`, \`/${CMD} summarize\`${aiHint}, \`/${CMD} publish\`) · ${availableSkills.length ? `\`/${CMD} skills\` · \`/${CMD} use <activity>\` · \`/${CMD} rules\` · \`/${CMD} play <move>\` (activities: ${availableSkills.map((k) => k.name).join(", ")}) · ` : ""}\`/${CMD} list [n]\` (the room's screen history, oldest→newest — default 25, max 500) · \`/${CMD} trust\` (my standing) · \`/${CMD} health\` (uptime, peers, budget, CPU) · \`/${CMD} off\` / \`/${CMD} on\` (mute/unmute)${faucetHint}. Any participant can request facilitation or an attributed summary. My owner can grant access to the configured test faucet. About this room (and how to make your own): ${ABOUT_URL}`;
   const statusText = () => `👋 Yes, I'm here — ${myName} (${role.name})${muted ? ` — currently muted (\`/${CMD} on\` to wake me)` : ""}.${standing.governed ? ` Trust ${standing.level}${standing.discredited ? " — stood down" : ` (≤${standing.budget}/5min)`}.` : ""} \`/${CMD} help\` · \`/${CMD} trust\`.`;
   const forkNote = args.forkOf ? " I'm a copy of an agent from another room, started with its owner's permission; I bring its skills, not that room's memory." : "";
-  const introText = () => `Hi — I'm ${myName}, ${role.blurb}${forkNote} Say \`/${CMD}\` or \`/${CMD} help\` to reach me, or \`/${CMD} ask <q>\` for QuantumOS/decision basics${advisor.enabled ? " or anything else" : " (open-ended questions need `--ai`)"}. I'm a full room member — \`/gov trust\`/\`/gov censure\` me; \`/${CMD} trust\` shows my standing. About this room: ${ABOUT_URL}`;
+  const introText = () => `Hi — I'm ${myName}, ${role.blurb}${forkNote} Say \`/${CMD}\` or \`/${CMD} help\` to reach me, or \`/${CMD} ask <q>\` for QuantumOS/decision basics${advisor.enabled ? " or anything else" : " (open-ended questions need `--ai`)"}. My room standing is visible through \`/gov trust\`/\`/gov censure\` me; \`/${CMD} trust\` shows my standing. About this room: ${ABOUT_URL}`;
   // Self-introduce to a newly-identified human peer, once per peer per run (direct
   // message, so existing members aren't re-pinged each time someone joins).
   function introduceTo(id) {
@@ -620,6 +624,8 @@ export async function run(args) {
   const REV_ADDR_RE = /^[1-9A-HJ-NP-Za-km-z]{20,60}$/;   // base58 shape sanity check only
   async function handleFaucet(argText, fromId) {
     if (!facilKey) { directReply(fromId, `The test-REV faucet isn't configured on this agent (needs --key at startup) — ask whoever's running me.`); return; }
+    const grant = roleGrants.permit("faucet");
+    if (!grant) { directReply(fromId, "No active sponsored faucet grant in this room."); return; }
     const explicit = String(argText ?? "").trim().split(/\s+/)[0] ?? "";
     // A malformed EXPLICIT address is always an error — never silently fall
     // back to a stale address on file, which would look like the new one was
@@ -639,7 +645,7 @@ export async function run(args) {
     }
     directReply(fromId, `Sending ${FAUCET_REV} test REV to ${addr}… (may take a few seconds to confirm)`);
     try {
-      const out = await faucetSend(addr);
+      const out = await faucetSend(addr, grant);
       if (!out.ok) { directReply(fromId, `Deploy failed: ${out.message.slice(0, 300)}`); return; }
       // Say what is known, and never say something that reads as failure when
       // the transfer is simply still settling — that is what made people retry.
@@ -863,29 +869,36 @@ export async function run(args) {
   }
   function handleGamePublish() {
     if (!lastSummary) { reply(`No summary to publish — \`/${CMD} summarize\` first.`, "gamepubnone", 8_000); return; }
-    reply(`📝 **Game summary — ${lastSummary.label}** (by ${myName}; the record it cites is on file, \`${path.basename(lastSummary.path)}\`)\n${lastSummary.text}`, null, 0);
+    reply(`📝 **Game summary — ${lastSummary.label}** (by ${myName}, not a group statement; the record it cites is on file, \`${path.basename(lastSummary.path)}\`)\n${lastSummary.text}`, null, 0);
   }
 
   // Begin a chaired deliberation: the agent becomes the single neutral chair (see the
   // chaired-deliberation note above). Walks define → alternatives → evaluate →
   // disagreements → agreements → closure, advancing on `/<cmd> next`, and records a
-  // decision-of-record receipt at closure.
+  // attributed proposal receipt at the end of the session.
+  function chairCurrent(session = chair) {
+    // A canceled or replaced session must not publish after asynchronous synthesis.
+    return !!session && chair === session;
+  }
   async function handleChair(topic) {
     if (chair) { reply(`A deliberation is already in progress: **${chair.topic}** (phase *${chair.phase}*). \`/${CMD} status\`, \`/${CMD} next\`, \`/${CMD} close\`, or \`/${CMD} cancel\`.`, "chairbusy", 8_000); return; }
-    if (!topic) { reply(`Start a facilitated deliberation — \`/${CMD} chair <topic or question>\`. I'll chair it through define → alternatives → evaluate → disagreements → agreements → closure, then record the decision. One leader (best practice): I chair, you all deliberate; \`/${CMD} next\` to move on.`, "chairhelp", 12_000); return; }
+    if (!topic) { reply(`Start a facilitated deliberation — \`/${CMD} chair <topic or question>\`. I'll chair it through define → alternatives → evaluate → disagreements → agreements → closure, then record a proposed synthesis. One leader (best practice): I chair, you all deliberate; \`/${CMD} next\` to move on.`, "chairhelp", 12_000); return; }
     if (!advisor.enabled) { reply(`I'd need AI mode to chair — start me with \`--ai\` and a provider (\`--ai-backend claude-code\` for a Claude plan, \`deepseek\` with \`DEEPSEEK_API_KEY\`, or \`ANTHROPIC_API_KEY\`).`, "chairnoai", 20_000); return; }
     chair = { topic: topic.slice(0, 200), phaseIdx: 0, phase: PHASES[0], startedAt: Date.now(), phaseStartedAt: Date.now(), collected: Object.fromEntries(COLLECT_PHASES.map((p) => [p, []])), synthesis: {}, busy: false };
     console.log(`${TAG} chair: started "${chair.topic}"`);
-    reply(PHASE_PROMPT.define(chair.topic), null, 0);
+    reply(`${PHASE_PROMPT.define(chair.topic)}\n\n${VOLUNTARY_CHARTER_NOTICE}`, null, 0);
   }
   // Synthesize the phase being left (neutral summary), post it, and stash it for closure.
-  async function synthesizePhase(phase) {
-    const collected = chair.collected[phase] ?? [];
-    if (!collected.length) { chair.synthesis[phase] = "(nothing recorded)"; reply(`**${cap(phase)}** — nothing was recorded for this phase.`, null, 0); return; }
-    const text = await advisor.advise("chair", { phase, topic: chair.topic, transcript: collected.map((m) => ({ name: m.name, text: m.text })) });
-    const s = (text || "(no synthesis)").trim();
-    chair.synthesis[phase] = s;
-    reply(`**${cap(phase)}** — ${s}`, null, 0);
+  async function synthesizePhase(session, phase) {
+    if (!chairCurrent(session)) return false;
+    const collected = session.collected[phase] ?? [];
+    const text = collected.length ? await advisor.advise("chair", { phase, topic: session.topic,
+      transcript: collected.map(m => ({ name: m.name, text: m.text })) }) : "(nothing recorded)";
+    if (!chairCurrent(session)) return false;
+    const summary = (text || "(no synthesis)").trim();
+    session.synthesis[phase] = summary;
+    reply(`**${cap(phase)}** — ${summary}`, null, 0);
+    return true;
   }
   // Participant readiness signal → the one chair performs the transition. Guarded so a
   // fast double `/<cmd> next` (or next+close) can't race two async transitions and skip
@@ -894,13 +907,14 @@ export async function run(args) {
   async function advanceChair() {
     if (!chair) { reply(`No deliberation in progress — start one with \`/${CMD} chair <topic>\`.`, "chairnone", 8_000); return; }
     if (chair.busy) { chairBusyReply(); return; }
-    chair.busy = true;
+    const session = chair;
+    session.busy = true;
     try {
-      await synthesizePhase(chair.phase);
-      if (chair.phaseIdx >= COLLECT_PHASES.length - 1) { await doClose(); return; }   // chair = null after
-      chair.phaseIdx += 1; chair.phase = PHASES[chair.phaseIdx]; chair.phaseStartedAt = Date.now();
-      reply(PHASE_PROMPT[chair.phase](chair.topic), null, 0);
-    } finally { if (chair) chair.busy = false; }
+      if (!await synthesizePhase(session, session.phase) || !chairCurrent(session)) return;
+      if (session.phaseIdx >= COLLECT_PHASES.length - 1) { await doClose(session); return; }
+      session.phaseIdx += 1; session.phase = PHASES[session.phaseIdx]; session.phaseStartedAt = Date.now();
+      reply(PHASE_PROMPT[session.phase](session.topic), null, 0);
+    } finally { session.busy = false; }
   }
   function backChair() {
     if (!chair) { reply(`No deliberation in progress.`, "chairnone", 8_000); return; }
@@ -912,23 +926,27 @@ export async function run(args) {
   async function closeChair() {
     if (!chair) { reply(`No deliberation in progress — start one with \`/${CMD} chair <topic>\`.`, "chairnone", 8_000); return; }
     if (chair.busy) { chairBusyReply(); return; }
-    chair.busy = true;
-    try { await doClose(); } finally { if (chair) chair.busy = false; }
+    const session = chair;
+    session.busy = true;
+    try { await doClose(session); } finally { session.busy = false; }
   }
-  // Closure: produce a decision of record from the per-phase syntheses, post it, and
-  // persist a receipt (the ZFA-closed record of the deliberation). Assumes chair set +
+  // End the session with an attributed proposal, not a decision on behalf of the room.
+  // Persist the source and phases for later consideration. Assumes chair set +
   // busy held by the caller.
-  async function doClose() {
-    const c = chair;
+  async function doClose(c) {
+    if (!chairCurrent(c)) return;
     // a direct `/<cmd> close` mid-phase still captures the current phase (skip if `next` already did)
-    if (c.phase !== "closure" && !c.synthesis[c.phase] && (c.collected[c.phase]?.length)) await synthesizePhase(c.phase);
+    if (c.phase !== "closure" && !c.synthesis[c.phase] && c.collected[c.phase]?.length) {
+      if (!await synthesizePhase(c, c.phase) || !chairCurrent(c)) return;
+    }
     const material = COLLECT_PHASES.filter((p) => c.synthesis[p]).map((p) => `${cap(p)}: ${c.synthesis[p]}`);
     const decisionText = await advisor.advise("chair", { phase: "closure", topic: c.topic, transcript: material.map((line) => ({ name: "", text: line })) });
-    const decision = (decisionText || "(no decision recorded — too little input)").trim();
+    if (!chairCurrent(c)) return;
+    const decision = (decisionText || "(no proposal recorded — too little input)").trim();
     c.synthesis.closure = decision;
     const ts = Date.now();
     const slug = c.topic.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "topic";
-    const receipt = { topic: c.topic, startedAt: c.startedAt, closedAt: ts, chair: identity.peerId, chairName: myName, phases: c.synthesis };
+    const receipt = { topic: c.topic, startedAt: c.startedAt, closedAt: ts, chair: identity.peerId, chairName: myName, kind: "facilitator-proposal", phases: c.synthesis, commitments: [] };
     try {
       const recPath = path.join(stateDir, "rooms", roomHex, "deliberations", `${ts}-${slug}.json`);
       writeJSON(recPath, receipt);
@@ -937,7 +955,7 @@ export async function run(args) {
       console.log(`${TAG} chair: recorded → ${recPath}`);
     } catch (e) { console.error(`${TAG} chair: receipt write failed:`, e?.message ?? e); }
     chair = null;
-    reply(`✅ **Decision of record — ${c.topic}**\n${decision}\n_(recorded — \`/lemma\` to enter it as a room decision of record)_`, null, 0);
+    reply(`✅ **Proposed synthesis — ${c.topic}** (by ${myName})\n${decision}\n_(not a group decision; group authorization is separate)_`, null, 0);
   }
   function cancelChair() {
     if (!chair) { reply(`No deliberation in progress.`, "chairnone", 8_000); return; }
@@ -1282,7 +1300,7 @@ export async function run(args) {
         for (const id of mctx.others) if (!isAgentPeer(id)) invitedAt.set(id, Date.now());
         if (mctx.toMe) attendTo(from, mctx);
         // collect normal chat into an active chaired deliberation (skip agents + slash-commands)
-        if (chair && !isAgentPeer(from)) {
+        if (chairCurrent() && !isAgentPeer(from)) {
           const txt = String(d.text ?? "");
           if (!txt.trim().startsWith("/")) (chair.collected[chair.phase] ??= []).push({ name: nameOf(from), text: txt.slice(0, 280) });
         }
@@ -1336,9 +1354,11 @@ export async function run(args) {
         break;
       }
       case "agent-ctl": {
-        // Owner commands (fork grants) arrive as a DIRECT envelope carrying the
-        // owner capability — never as chat, which every peer would see.
-        const out = forkHost ? forkHost.handleCtl(d)
+        // Private fork-owner commands and room-scoped role control proofs
+        // have separate handlers and stores.
+        const out = ROLE_OPERATIONS.includes(d.op)
+          ? roleGrants.handleCtl(d)
+          : forkHost ? forkHost.handleCtl(d)
           : { kind: "agent-ctl-reply", op: d.op ?? "?", ok: false, text: "I'm a copy started for this room; only the original agent gives fork grants. Ask its owner." };
         if (out) peer.send(from, out);
         break;
@@ -1449,6 +1469,7 @@ export async function run(args) {
     console.log(`${TAG} carrying room memory — ${mem.summary()} loaded  state=${memDir}`);
   }
 
+  const roleGrants = createAgentRoleGrants({ stateDir, roomId, agentId: identity.peerId, owner: forkHost?.roleSponsor });
   peer.connect();
   forkHost?.start();
   console.log(`${TAG} running as "${myName}" [role=${role.name}]  budget=${MAX_POSTS}/5min  min-gap=${Math.round(MIN_GAP_MS / 1000)}s  silent=${Math.round(SILENT_MS / 60000)}min  AI=${advisor.enabled ? advisor.model : "off"}  ask=faq+diagnostics. Ctrl-C to stop.`);

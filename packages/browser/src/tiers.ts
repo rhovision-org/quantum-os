@@ -133,6 +133,9 @@ export const FEATURES: ReadonlyMap<FeatureId, FeatureDef> = new Map<FeatureId, F
   ["polls", { minTier: "simple", dom: ["#poll-list"] }],
   ["estimates", { minTier: "simple" }],
   ["decisions", { minTier: "simple", dom: ["#lemma-list"] }],
+  // Sealed ideation and reasoned objections are the trial flow (quantum-os#420 A2).
+  ["ideation", { minTier: "simple" }],
+  ["consent", { minTier: "simple" }],
   ["assistant", { minTier: "simple", dom: ['[data-action="ask"]'] }],
   ["help", { minTier: "simple" }],
   ["settings", { minTier: "simple", dom: ["#settings-btn"] }],
@@ -148,6 +151,7 @@ export const FEATURES: ReadonlyMap<FeatureId, FeatureDef> = new Map<FeatureId, F
   ["goal", { minTier: "advanced" }],
   ["share", { minTier: "advanced" }],
   ["persist", { minTier: "advanced" }],
+  ["wiki", { minTier: "advanced" }],
   ["command-browser", { minTier: "advanced", dom: ['[data-action="commands"]'] }],
   ["other-menu", { minTier: "advanced", dom: ['[data-action="other"]'] }],
 
@@ -249,6 +253,10 @@ export const COMMAND_FEATURE: Readonly<Record<string, FeatureId>> = {
   rholang: "chain",
   decide: "decisions",
   decision: "decisions",
+  ideate: "ideation",
+  consent: "consent",
+  evidence: "consent",
+  wiki: "wiki",
 };
 
 const RANK: Record<Tier, number> = { simple: 0, advanced: 1, expert: 2 };

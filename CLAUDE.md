@@ -116,7 +116,7 @@ Pauli closure is not a "stronger condition" layered on top of count balance — 
 
 **The count-balance gate is QLF's, not quantum-os's.** It is the signed action vector vanishing (`#^=#v ∧ #>=#< ∧ #/=#\ ∧ #+=#−`), matching `qucalc_search.py` — **not** the weaker aggregate `count_pos == count_neg` that `achievesZfa` accepts (`achievesZfa` would admit `^^<<`, which the reference rejects — see the `zfa.ts` header note). `pauliScalarOf` in `zfa.ts` (always pure-TS, so worker and main agree) gives the phase.
 
-**The search is the experiment, not a lookup — it is truth divination** ([`QucalcSearch.md` § "What search and solve are"](https://github.com/rhovision-org/quantum-logical-framework/blob/main/QucalcSearch.md)). All admissible histories exist *a priori* as pure possibility (QLF possibilism); the enumeration is the generative/experimental act — it asks the substrate *which of them close from here*. Truth in QLF is what closes: a closure receipt, not a standing proposition, and `mode=events` makes that literal — a closure *is* an event, so each branch is reported only at its first closure (the future is un-rendered possibility; the search renders a slice of it). `mode=possibilities` is every closure within `max_depth`.
+**The search is the experiment, not a lookup — it is truth divination** ([`QucalcSearch.md` § "What search and solve are"](https://github.com/rhovision-org/quantum-logical-framework/blob/main/QucalcSearch.md)). All admissible histories exist *a priori* as pure possibility (QLF possibilism); the enumeration is the generative/experimental act — it asks the substrate *which of them close from here*. Truth in QLF is what closes: a closure receipt, not a standing proposition, and `mode=events` makes that literal — a closure *is* an event, so each branch is reported only at its first closure (the future is un-rendered possibility; the search renders a slice of it). `mode=possibilities` is every closure within `max_depth`. **That truth is logical closure, not evidence** (#354, QLF CC0): a room's shared `/search`/`/solve` is a closure every peer recomputes, and it says nothing about the world unless an observation is in its provenance — `docs/cooperative-closure.md` keeps social, logical, empirical and constructive closure apart. Don't write docs or copy that present a shared `/solve` as validated truth.
 
 **A concurrent search is a meeting of minds.** `/search` with no argument runs one enumeration over *every peer's* `/qlf-action` position (`qc=a,b,c`) with **shared listeners** — peers contribute their positions into the room, the listeners are the room's joint reading, and the search is the room's shared experiment (`QLF_as_Intelligence.md` §8: the room as one distributed synthesis, peers as Markov-blanket sub-agents; `ScientificApproach.md` §2: an apparatus is a closure inventory, an observer only a perspective on it). `capacity:R` listeners give each peer's reach on the *same* census — one possibility structure, heard by horizons of different capacity.
 
@@ -415,6 +415,7 @@ Headless **agent daemons** join a room as full peers (Node; `werift` + `ws`), re
 | `/note <sub>` | Promissory notes — `declare`, `grant`, `pass`, `redeem`, `split`, `merge`, `list`, `balance` |
 | `/rdv <sub>` | N-party atomic rendezvous — `swap`, `accept`, `reject`, `abort`, `list` |
 | `/poll <sub>` | Group decision — `new <q> [\| seeds] [ranked]`, `add <opt>`, `vote [id] <choices>`, `status`, `lock`, `close`, `remove`, `list`. Collect-then-vote with approval / ranked-choice (IRV); deterministic joiner-local tally |
+| `/wiki <sub>` | **Federated Wiki pages** (quantum-os#358 Gate 1, [docs/wiki.md](docs/wiki.md)) — `new <title> [\| para …]`, `show`, `add`/`edit`/`remove`/`move`, `fork`, `diff`, `voices`, `list`, `import <url>` (or a picked `.json`), `export [copy]`. Pages are fedWiki's own JSON kept losslessly; every voice (`canonical/`, a peer's `<name>.<anchor8>/`, `ext-<site>/`) lives side by side, and editing a page you don't own forks it. Signed `wiki-page` / `sync-wiki`. `propose` · `approve`/`reject` · `withdraw` · `proposals` · `rule <page> <n>`: the owner can approve alone or wait for `n` approvals (the owner's included), or `max(2, n)` others (not owner or proposer; counted only as heard first-hand from the voters) approve without the owner; the owner rejecting, or 2 more rejections than approvals, drops it; the owner's browser merges (three-way, conflicts to `dissent/`) |
 | `/estimate <sub>` | Robust group numeric estimate — `new <q>`, `<number>` (submit), `status` (median + IQR), `close`; `--mean` opt. Mesh-synced (`estimate-open`/`-value`/`-close`); median is whale/outlier-resistant. Simple shows it as an interactive card |
 | `/decide <text>` (alias `/decision`) | Record a decision as a room lemma with no twist syntax — the Decision toolbar button and a closed poll's "Record this decision" use the same path. Deterministic auto-allocated twists; first-write-wins by name; the decision flag rides `lemma`/`sync-lemmas` (cosmetic). Simple's Decisions list shows only these |
 | `/coupling [tw …]` | Was the room's closure shared, or several side by side? Cuts a joint history into factors and classifies it `independent` / `product` / `coupled` / `open` against the census baseline. No args = the room's own peers (see the limitation above) |
@@ -450,11 +451,62 @@ Headless **agent daemons** join a room as full peers (Node; `werift` + `ws`), re
 | `/dump` | Summary of all logic shared this session |
 | `//message` | Send a message that starts with `/` |
 
-Broadcasting: commands that broadcast their output via `{kind: "qlf", cmd, arg, lines}` are anything not in this exclusion list: `/help`, `/grant`, `/lemma`, `/note`, `/rdv`, `/poll`, `/forget`, `/gov`, `/estimate`, `/dyncap`, `/qos`, `/ask`, `/agent`, `/goal`, `/ps`, `/kill`, `/probe`, `/room`, `/share`, `/channel`, `/record`, `/ice`, `/render`, `/animate`, `/script`, `/persist`, `/rhoqu`, `/macro`, `/rholang`, `/request`, `/pass`, `/dump`, `/search`, `/solve`, `/reset`. Excluded commands send purpose-specific envelopes (e.g. `/gov` → `group-*`/`gov-*`, `/estimate` → `estimate-*`) or are local-only, so a generic qlf rebroadcast would be redundant or noisy. `/search` and `/solve` are excluded only because they are async — each sends its *own* `{kind:"qlf", cmd:…}` envelope once it completes, so the room does see the result. `/qlf-action` and `/zfa-check` are *not* excluded — broadcasting their kernel verdict to the room is the point. `/rhoqu` itself doesn't broadcast — only the commands it transpiles to do, per their own rules; the same holds for a `+command`, which sends no envelope of its own and is seen through whatever its body runs.
+Broadcasting: commands that broadcast their output via `{kind: "qlf", cmd, arg, lines}` are anything not in this exclusion list: `/help`, `/grant`, `/lemma`, `/note`, `/rdv`, `/poll`, `/forget`, `/gov`, `/estimate`, `/dyncap`, `/qos`, `/ask`, `/agent`, `/goal`, `/ps`, `/kill`, `/probe`, `/room`, `/share`, `/channel`, `/record`, `/ice`, `/render`, `/animate`, `/script`, `/persist`, `/rhoqu`, `/macro`, `/rholang`, `/request`, `/pass`, `/dump`, `/search`, `/solve`, `/reset`, `/wiki`. Excluded commands send purpose-specific envelopes (e.g. `/gov` → `group-*`/`gov-*`, `/estimate` → `estimate-*`) or are local-only, so a generic qlf rebroadcast would be redundant or noisy. `/search` and `/solve` are excluded only because they are async — each sends its *own* `{kind:"qlf", cmd:…}` envelope once it completes, so the room does see the result. `/qlf-action` and `/zfa-check` are *not* excluded — broadcasting their kernel verdict to the room is the point. `/rhoqu` itself doesn't broadcast — only the commands it transpiles to do, per their own rules; the same holds for a `+command`, which sends no envelope of its own and is seen through whatever its body runs.
 
 ---
 
 ## Development workflow
+
+### Branch model: one gateway, one exit
+
+**Nothing targets `main` except the periodic sync.** Feature work lands on `work`, and `work` is
+merged into `main` in one reviewed batch — the pattern in the history as `Merge pull request #NNN
+from rhovision-org/work` (#353, #368, #408).
+
+| Branch | Takes | Protected |
+|---|---|---|
+| `work` | every feature PR, stacked or not | no — but CI must be green before merging |
+| `main` | only `work`, via a sync PR | **yes** — ruleset "main: PR plus the three checks" |
+
+Why the gateway exists rather than merging feature PRs straight to `main`: the batch is the first
+place that *composition* is tested. #374 (charter notice) and #382 (agent-grants VM sandbox) were
+each green alone and red together — see #407. On `work` that costs a fix; on `main` it would be a
+release regression.
+
+Rules the ruleset enforces on `main`: no deletion, no force-push, a PR is required, and the three
+checks (`Document network`, `Rust tests`, `WASM build + TypeScript`) must pass. There are no bypass
+actors, so this applies to admins too. Auto-merge and delete-branch-on-merge are on.
+
+#### Running a sync: never put `work` on the PR
+
+`delete_branch_on_merge` is on, so **a sync PR whose head is `work` deletes `work` when it merges**.
+That is not hypothetical: #410 did exactly that, and GitHub then auto-retargeted 16 open PRs from
+`work` to `main` (restored by hand, and `work` recreated at `main`'s tip — content was identical
+because the sync had just merged). Sync from a throwaway branch instead:
+
+```bash
+git fetch origin
+git switch -c "sync/main-$(date +%Y%m%d)" origin/work
+git push -u origin HEAD
+gh pr create --base main --head "sync/main-$(date +%Y%m%d)" \
+  --title "Sync work into main" --body "..."
+gh pr merge <n> --merge        # deletes sync/main-YYYYMMDD; work survives
+```
+
+If `work` is ever deleted anyway, recreate it at `main`'s tip and retarget open PRs back:
+
+```bash
+gh api -X POST repos/rhovision-org/quantum-os/git/refs \
+  -f ref=refs/heads/work -f sha="$(git rev-parse origin/main)"
+gh pr list --state open --json number,baseRefName \
+  -q '.[] | select(.baseRefName=="main") | .number' | xargs -I{} gh pr edit {} --base work
+```
+
+**Stacked PRs: retargeting is not re-testing.** A PR's checks are attached to its head commit, so
+changing its base with `gh pr edit <n> --base work` does **not** re-run CI — a stale green will sit
+next to a base it was never tested against. After retargeting, **rebase and push** (a new commit
+re-triggers CI) or re-run the workflow, then merge. This is how #382 reached `work` green and broke
+it.
 
 ### Local dev
 
@@ -585,9 +637,11 @@ before pushing a doc change. Then the review questions, for any new or moved pag
 | `packages/browser/src/goal-store.ts` | **Private personal goals** — identity-scoped local store under `qos-goals:<anchor>`, corrupt/refused storage tolerated, no network path except an explicit share snapshot. `/goal` integration lives in `app.ts`; `test/goal-store.test.mjs`; docs [`docs/success-frameworks.md`](docs/success-frameworks.md) |
 | `packages/browser/src/success-charter.ts` | **Required RhoGov handoff artifact** — canonical `success-charter/1` builder/validator, SHA-256 over content excluding signatures, rejects raw `cap:room:…` and personal goal fields. No chain write; contract [`docs/success-charter.md`](docs/success-charter.md), cross-repo handoff #291, test `test/success-charter.test.mjs` |
 | `packages/browser/src/success-recipes.ts` | **RhoQu success recipes** — starter processes using only shipped RhoQu (no `parallel`, `$LAST_ID`, exec-time branching, or formal IR); `test/rhoqu-success-recipes.test.mjs` verifies transpilation and current limits. Gap tracker #290 |
+| `packages/browser/src/cooperative-closure.js` | **Cooperative closure (#354)** — `ProvenanceGraph` (origins; relays and repeats add none, CC3), `sealCertificate`/`deriveState` (typed warrants, derived lifecycle, social/logical/empirical/constructive closure kept apart, `qlfDerived` always false while QLF CC4 is open), `promotionCheck` (no circular corroboration, no popularity, objections kept), `consistentAnswers`/`minimalResolvingCoalitions` (CC2/CC6), `CooperativeListener` (persistent obligations, delayed relevance, observation outranks unobserved majority), `runFixtures`. Plain JS, `--selftest` in CI. No room surface yet. Docs [docs/cooperative-closure.md](docs/cooperative-closure.md); experiment harness `scripts/qos-cli/cooperative-closure-experiment.mjs` + frozen bank, pre-registered in [docs/cooperative-closure-experiment.md](docs/cooperative-closure-experiment.md) |
 | `packages/browser/src/agent-ask.ts` | **`/ask` agent router** — deterministic selection from the room's announced agents, filtered by the live `peers` roster so a departed agent is not chosen: facilitator first, else the lowest peer id; maps `facilitator` to the `facil` command prefix. `liveAgentTarget` resolves any live announced custom role or display-name alias for direct `/<role|name>` commands (e.g. `heckler`). `test/agent-ask.test.mjs`; wired into CI. The browser picks the agent but does not vouch for it |
 | `packages/browser/src/agent-invite.ts` | **`/agent add` builder** — `parseAgentRequest`, `agentShellCommand` (one paste-able line: own checkout under `~/.qos-agents`, then `scripts/qos-cli/add-agent.sh`), `agentClaudePrompt`, `maskCap`. Pure; `test/agent-invite.test.mjs` parses and runs the shell line with stubs, and checks its role list matches `add-agent.sh`'s |
 | `packages/browser/src/lemma-parse.ts` | Pure `/lemma` grammar (issue #128) — `parseLemmaDecl` (`<statement> [\| twists]`, `@handle` marking, bare multi-word names), plus `canonLemma` / `parseRefTokens` / `splitLemmaNameArg` moved here. No DOM/storage; `test/lemma-parse.test.mjs` |
+| `packages/browser/src/wiki.ts` | **Federated Wiki pages** (quantum-os#358). Pure — `parsePage`/`serializePage` (lossless fedWiki JSON), `applyAction`/`replayJournal` (a port of wiki-client `revision.coffee`, quirks kept), journaled edits (`createPage`/`addItem`/`editItem`/`removeItem`/`moveItem`/`forkPage`), `diffStories`/`mergeStories` (three-way by item id, conflicts reported), scopes and refs (`peerScope`, `resolveRef`), `parseFedwikiUrl`, `contentHash`, and `acceptEntry` (who may write a key). `/wiki` + the page card live in `app.ts`; `test/wiki.test.mjs` runs against real fedWiki pages in `test/data/fedwiki/` |
 | `packages/browser/src/gov.ts` | Pure governance module — `Group`/`Issue`/`Member` types + **`resolveWeights`** (transitive delegation → per-voter weight, with override + cycle abstention, optional `trustWeights`), **`trustLevels`** (admin-rooted hierarchy + ⅔-quorum censure accountability, 2-phase fixed point), `trustWeightsFor`, `discreditedMembers`, `delegationMapFor`, `issueId`, `delegatorsOf`. Drives `/gov`; see `Governance.md` |
 | `packages/browser/src/macro-lang.js` | **The `$` macro language (Interact2).** Plain JS, no imports, node-runnable: `parseDefinition`, `parseInvocation`, `bindArgs`, `substitute`, `expandCallSites`, `expandCommand`, `splitBody`, `findMacros`. Carries BOTH lexers — a rholang body skips string literals and comments, a command body does not (see [docs/rholang.md](docs/rholang.md)). `node packages/browser/src/macro-lang.js --selftest` covers it |
 | `packages/browser/src/rholang-macros.js` | **The `%` capability macro registry — one source for both halves.** Plain JS, ZFA kernel injected via `createMacroEngine(kernel)`; two sibling imports (`rholang-exchange.js` and `wrapped-token.js`, also plain JS) for the `$x*` / `$wrap` shapes. Registry + arg validators + templates + the rholang call-site scanner (`expandProgram`). Edit macros here and nowhere else; `node scripts/qos-cli/rholang-macros.mjs --selftest` covers it |

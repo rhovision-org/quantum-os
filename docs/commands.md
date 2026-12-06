@@ -47,6 +47,7 @@ QLF slash commands:
   /pass <n> <peer> — transfer @n directly to a named peer
   /note [sub]      — promissory notes (declare|grant [| terms]|pass|redeem|terms|accept|split|merge|balance)
   /poll [sub]      — group vote: new <q> [| seeds] [ranked] · add · vote · status · lock · close · remove · list
+  /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · export
   /estimate [sub]  — robust group numeric estimate: new <q> · <number> · status · close (median)
   /gov [sub]       — liquid-democracy + liquid-trust groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · say · status
   /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list
@@ -75,6 +76,12 @@ and the creator closes it for a deterministic, joiner-local tally. `/estimate` a
 whale-resistant **median** group estimate (`new <q>` · `<number>` · `status` · `close`).
 See [Group_Decisions.md](../Group_Decisions.md) for the full family of decision processes the
 interface supports.
+
+**Shared pages** — `/wiki` gives a room Federated Wiki pages: `/wiki new Lunch Plan | Pizza`,
+then anyone edits from the page card. Editing a page you don't own forks it into your own
+voice instead of overwriting it, and a Voices bar switches between the canonical page and
+every fork. Pages are fedWiki's own JSON, so `/wiki import <url>` reads a page from any
+fedWiki site and `/wiki export` writes one back. See [wiki.md](wiki.md).
 
 **Portable identity** — your identity is a hash-only **dyncap** anchor (`anchor = SHA-256(seed)`)
 that peers pin on first contact; by default the 32-byte seed lives only in this browser's storage,
@@ -300,6 +307,13 @@ future is un-rendered possibility; the search renders a slice of it). This is th
 possibility step of the [quantum problem solver](../Collective_Optimization.md) made
 literal.
 
+**What "truth" means here.** A closure is *logical* closure: the obligations the history
+states are met, and every peer can recompute that. It is not evidence about the world. By
+QLF's CC0, agreement with no observation in its record is the same in every world, so it
+carries no information. A room's shared `/search` or `/solve` becomes evidence only when an
+observation is in its provenance. See [cooperative-closure.md](cooperative-closure.md#what-a-shared-solve-is-and-is-not)
+for the four closures (social, logical, empirical, constructive) kept apart.
+
 ```
 /search ^<v>+-              next closures from an explicit position
 /search @plan               … from a named lemma (or  /search cap:token)
@@ -312,7 +326,7 @@ literal.
 **Discovered events are kept.** Each new closure an `events` search finds is
 registered as a room **lemma named with an integer** in discovery order (`@1`,
 `@2`, …), so a re-run finds them already known rather than anonymous — the room
-accumulates the truths it has divined. Bounded (default 32 per search, raise with
+accumulates the closures it has found (logical closures, not observations). Bounded (default 32 per search, raise with
 `--save-cap N`); `@N` works in any command (`/qucalc @7`), and they sync to peers
 like any lemma. The room's lemma store **is** the closure cache — a re-run finds
 its own past discoveries already named, with no service to hold them.
@@ -340,6 +354,10 @@ aggregate check. Core: [`packages/browser/src/qucalc-enum.ts`](../packages/brows
 The complement of `/search`. **`/search` renders every way to close (the
 experiment); `/solve` finds the solution, or the path to it** — it picks the
 *one* closure the substrate takes and hands you the continuation that reaches it.
+
+A shared `/solve` is **logical closure**: every peer computes the same path from the same
+algebra, with nobody to trust. It is not validated truth about the world. That needs an
+observation in its provenance ([cooperative-closure.md](cooperative-closure.md#what-a-shared-solve-is-and-is-not)).
 
 ```
 /solve ^</>+          the least-free-action completion of a partial position
@@ -603,6 +621,31 @@ Getting an AI agent into the room. An agent is a headless peer (`scripts/qos-cli
 - **Skills** are an activity's **rules and context** as a Markdown file. Every agent has the [standard set](../scripts/qos-cli/skills/README.md) (brainstorm, debate, retrospective, story-round, twenty-questions, word-chain) with no flag: in the room `/<role> use <skill>` starts one. `--skill <name>[,<name>]` makes one the starting activity, or adds an absolute path to your own `.md` on the agent's computer. It reaches `add-agent.sh` as `SKILL=` and the agent as `--skill`; the rules ride in every prompt the agent's AI sees, so a skill needs an AI (`--ai none` refuses one). In the room, `/<role> rules` shows them and `/<role> play <move>` takes a turn.
 - Roles: `facilitator` (default), `skeptic`, `scribe`, `greeter`, `observer`. A first word that is not a role is the start of the name (`/agent add Socrates`). Names are restricted to letters, digits, space, `.`, `_`, `-` so they quote into the shell line safely.
 
+#### Room action grants
+
+The agent's human owner can sponsor one action for that resident agent and room.
+
+| Command | Effect |
+|---|---|
+| `/agent role-grant <action> <minutes> [agent] \| <purpose>` | Authorize one action for 1 to 10,080 minutes. |
+| `/agent role-grants [agent]` | List active, expired, and revoked room grants. |
+| `/agent role-revoke <action> [agent]` | Revoke that action immediately, including across reconnects and restarts. |
+
+Use `faucet` for the configured test faucet through room commands or its optional
+HTTP endpoint. Example:
+
+```text
+/agent role-grant faucet 90 | Fund demonstration wallets
+```
+
+The agent rechecks the grant before it submits the faucet transfer. A replacement
+grant does not authorize an earlier in-flight operation. Any participant can request
+facilitation without an owner grant. Facilitator proposals and posted summaries
+are attributed to the agent; neither speaks for the group. Group authorization is
+separate. Room seats, fork grants, and personal
+commitments have their own rules. A fork starts without room action grants.
+Each person makes their own commitment to act.
+
 **Forking an agent into another room.** The browser that ran `/agent add` is that agent's **owner** (an owner capability rides in the copied line's environment). The owner can let someone in a *different* room have a copy:
 
 - `/agent grant [agent] [uses N] [days D]` asks the agent for a **fork grant** (`cap:fork:…`; default 1 use, 7 days; at most 20 and 30), and copies `/agent fork cap:fork:…` to the clipboard to hand on.
@@ -847,6 +890,12 @@ Validates any `cap:label:hex` token — checks ZFA balance and reports the spect
   twists: 32 (16 positive, 16 negative)
 ```
 Lean anchor: [`achieves_ZFA`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/lean/QLF_Axioms.lean)
+
+### Room deliberation evidence
+
+This command records discussion evidence in the browser room. The cooperative-closure `ProvenanceGraph` in [QuantumOS #356](https://github.com/rhovision-org/quantum-os/pull/356) tracks how evidence contributes to conclusions. Connecting room receipts to that graph requires a shared mapping for receipt IDs, parent references, and confidence tags.
+
+Use `/evidence observation high <source ID> | <text>`, `/evidence inference medium <IDs> | <text>`, `/evidence proposal medium <IDs> | <text>`, `/evidence forward <IDs>`, `/evidence summary <IDs> | <text>`, `/evidence decision <proposal ID> | <text>`, `/evidence list` and `/evidence show <ID>`. IDs may be comma-separated. Records are room-scoped, signed, replayable and limited to 512 per browser room. A repeated reported source ID counts only once; distinct IDs do not establish independent observation. A decision record is not a governance authorization or a personal commitment. The displayed trust level is current, group-scoped standing, not an epistemic verdict. Missing cited receipts remain pending. Local storage failure leaves session-only evidence.
 
 ### `/cap [label]`
 Generates a fresh ZFA-balanced capability token locally (not shared).
