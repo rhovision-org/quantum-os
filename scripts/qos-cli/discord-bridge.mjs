@@ -162,11 +162,37 @@ async function main() {
 
   client.on(Events.Error, (e) => console.error(`${TAG} discord client error:`, e?.message ?? e));
 
+  /** Post the route's consent/data-flow notice. A restart does not duplicate it
+   *  if an identical notice from this bot is still in recent channel history.
+   *  Pinning requires Manage Messages. */
+  async function postNotice(entry) {
+    const { route } = entry;
+    if (!route.notice) return;
+    try {
+      const channel = entry.channel ?? await client.channels.fetch(route.channelId);
+      entry.channel = channel;
+      const recent = await channel.messages.fetch({ limit: 50 });
+      if (recent.some((m) => m.author?.id === client.user.id && m.content === route.notice)) {
+        log(route, "notice already present; not reposting");
+        return;
+      }
+      const sent = await channel.send({ content: route.notice, allowedMentions: { parse: [] } });
+      if (route.noticePin) {
+        try { await sent.pin(); }
+        catch (e) { warn(route, "notice posted but pin failed (needs Manage Messages):", e?.message ?? e); return; }
+      }
+      log(route, "notice posted");
+    } catch (e) {
+      warn(route, "notice failed:", e?.message ?? e);
+    }
+  }
+
   client.once(Events.ClientReady, (c) => {
     console.log(`${TAG} logged in as ${c.user.tag}`);
     for (const entry of byChannel.values()) {
       try { startRoute(entry); }
       catch (e) { warn(entry.route, "route failed to start (others continue):", e?.message ?? e); }
+      void postNotice(entry);
     }
     console.log(`${TAG} bridging ${byChannel.size} channel(s) as "${bridgeId.slice(0, 12)}…"`);
   });

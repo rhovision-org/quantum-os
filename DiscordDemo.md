@@ -133,7 +133,31 @@ is chat, prefixed, so it can never start with `/`.
 
 ---
 
-## 7. What is deliberately not relayed
+## 7. Trial rooms: consent, AI and retention
+
+If the channel includes trial participants, the channel's messages are research data. Before the
+session:
+
+- **Post the notice.** Set `notice` on the route, and `noticePin: true` to pin it (needs Manage
+  Messages). It should say that messages are relayed into a QOS room, may be answered by AI agents,
+  and that secrets should not be shared. The bridge posts it on start and skips an identical notice
+  already in recent history.
+- **Disclose the AI backend.** `/ask` sends the question, and the context the agent assembles, to the
+  configured provider. If that is not part of the consent, leave `ask` and `facil ask` out of
+  `allowedCommands` for that route.
+- **Names are identifiable.** `[Discord: <display name>]` is relayed. Use pseudonymous Discord accounts
+  if the protocol requires pseudonyms.
+- **Enforce a retention window.** `--persist` writes `transcript.jsonl` for every chat line:
+
+  ```bash
+  node prune-transcript.mjs --state .qos-memory --days 90          # dry run
+  node prune-transcript.mjs --state .qos-memory --days 90 --apply  # rewrite
+  ```
+
+  Discord's own copy and the observer's record are separate; pruning the QOS transcript does not delete
+  Discord history. The full policy is in [`docs/trials.md`](docs/trials.md#external-chat-bridges-discord).
+
+## 8. What is deliberately not relayed
 
 Private messages, message history, edits/deletes, attachments, reactions,
 lemmas, `sync-*` state, governance envelopes, capability transfers and any

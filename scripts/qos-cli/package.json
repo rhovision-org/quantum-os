@@ -11,7 +11,9 @@
     "loopback": "node loopback.mjs",
     "daemon": "node qos-daemon.mjs",
     "discord-bridge": "node discord-bridge.mjs",
-    "discord-bridge-test": "node discord-bridge.selftest.mjs"
+    "discord-bridge-test": "node discord-bridge.selftest.mjs",
+    "prune-transcript": "node prune-transcript.mjs",
+    "prune-test": "node prune-transcript.selftest.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0",

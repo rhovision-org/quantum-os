@@ -28,6 +28,20 @@ const BOT = "999999999999999999";
   ok(routes[0].allowedCommands.join(",") === "facil status,facil help", "leading slash stripped from allowedCommands");
   ok(routes[1].name === `discord-${CH_B.slice(-4)}`, "name defaults from channel id");
   ok(routes[1].askPrefix === "facil", "askPrefix defaults to facil");
+  ok(routes[1].notice === "" && routes[1].noticePin === false, "notice defaults to off");
+}
+
+{
+  const { routes } = validateRoutes([{
+    channelId: CH_A, roomId: ROOM_A,
+    notice: "Messages here are relayed into a QuantumOS room and may be answered by an AI agent.",
+    noticePin: true,
+  }]);
+  ok(routes[0].notice.startsWith("Messages here") && routes[0].noticePin === true, "consent notice and pin flag carried through");
+}
+{
+  const { errors } = validateRoutes([{ channelId: CH_A, roomId: ROOM_A, notice: "x".repeat(1501) }]);
+  ok(errors.some((e) => e.includes("notice must be")), "over-long notice rejected");
 }
 
 {

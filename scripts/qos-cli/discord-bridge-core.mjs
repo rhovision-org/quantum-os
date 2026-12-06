@@ -25,6 +25,10 @@ const ROOM_CAP = /^cap:room:[A-Za-z0-9:_-]+$/;
 const CMD_NAME = /^[A-Za-z0-9_.-]+$/;
 const CMD_PHRASE = /^[A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*$/;
 
+/** Optional consent data-flow notice posted (and optionally pinned) in the
+ *  channel. Kept well under Discord's 2000-char cap. */
+export const MAX_NOTICE = 1500;
+
 const asString = (v) => (typeof v === "string" ? v : "");
 const collapse = (s) => asString(s).replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
 
@@ -63,7 +67,17 @@ function normalizeRoute(raw, i) {
     if (!allowedCommands.includes(v)) allowedCommands.push(v);
   }
 
-  return Object.freeze({ channelId, roomId, name, askPrefix, allowedCommands: Object.freeze(allowedCommands) });
+  const notice = asString(raw.notice).trim();
+  if (notice.length > MAX_NOTICE) {
+    throw new Error(`route[${i}].notice must be ≤${MAX_NOTICE} chars`);
+  }
+  const noticePin = raw.noticePin === true;
+
+  return Object.freeze({
+    channelId, roomId, name, askPrefix,
+    allowedCommands: Object.freeze(allowedCommands),
+    notice, noticePin,
+  });
 }
 
 /**
