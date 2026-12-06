@@ -1,5 +1,9 @@
 # quantum-os
 
+> **The rhovision vision: decentralized collective intelligence, so that humanity acts with collective intelligence rather than collective stupidity.** QuantumOS is where groups put that into practice.
+>
+> **Trials first: help your group make better decisions.** We are starting decision trials on the Playground now. See [Trials: testing collective intelligence](docs/trials.md) and the [trials gate (#420)](https://github.com/rhovision-org/quantum-os/issues/420) for what is ready, what is next, and how a group can take part.
+
 **In summary:**
 
 QuantumOS (QOS) is a P2P Slack or Discord designed for making group decisions and deploying group resources, with a Rholo interface for when consensus needs to be publicly recorded and resources need to be exchanged.
