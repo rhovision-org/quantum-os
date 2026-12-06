@@ -4,6 +4,8 @@
 > [Governance](../Governance.md), [Collective Optimization](../Collective_Optimization.md)
 > and [The EIES legacy](../EIES_Legacy.md).
 
+> **Start here: the [trials gate (#420)](https://github.com/rhovision-org/quantum-os/issues/420).** Trials begin on the **Playground**, with hosted QuantumOS rooms and decision records published to RhoGov on `playground.rhobot.net`. Full decentralization comes later (Phase 2 of #420: self-hosted signaling, groups of groups, Testnet and a scale demonstration).
+
 **This page is a research plan, not a result.** It says what we are trying to do, what the theory
 does and does not give us, which of our tools a trial can test, and how to take part. Nothing here is
 evidence yet. No trial has produced a result we would act on.
