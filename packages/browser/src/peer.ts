@@ -1,3 +1,4 @@
+import { SyncBudget } from "./sync-bounds.mjs";
 import { generateCapability, validateCapability } from "./zfa.js";
 import { roomIdFor, deriveRoomKey, seal, open } from "./room-crypto.js";
 
@@ -736,6 +737,7 @@ export class QOSPeer {
     this.openChain = this.openChain.then(async () => {
       const obj = await open(key, msg.from, msg.payload);
       if (obj === null) { console.warn(`[qos-peer] dropped a frame from ${msg.from.slice(-8)} that did not open`); return; }
+      if(!this.syncIngressBudget.admit(msg.from,obj))return;
       if (this._disconnected) return;
       this.config.onMessage?.(msg.from, obj);
     }).catch((e) => console.warn("[qos-peer] open failed", e));
@@ -1368,6 +1370,10 @@ export class QOSPeer {
       // A tagged flood — either a broadcast, or a directed send() to a peer
       // we have no direct link to. Anything untagged is a direct message
       // exactly as before (old build or new, on either end) — unchanged.
+      // Only untagged frames are charged here; the relay path charges its
+      // physical sender after deduplication.
+      if (!(data && typeof data === "object" && typeof (data as Record<string, unknown>)._relayId === "string")
+          && !this.syncIngressBudget.admit(peerId,data)) return;
       if (data && typeof data === "object" && typeof (data as Record<string, unknown>)._relayId === "string") {
         this.handleRelay(peerId, data as Record<string, unknown>);
         return;
@@ -1386,9 +1392,11 @@ export class QOSPeer {
    * peers who aren't the target. `_from` is who actually sent it — not
    * `fromPeerId`, which is only the last hop.
    */
+  private readonly syncIngressBudget=new SyncBudget();
   private handleRelay(fromPeerId: string, data: Record<string, unknown>): void {
     const relayId = data._relayId as string;
     if (this.seenRelay.has(relayId)) return;
+    if(!this.syncIngressBudget.admit(fromPeerId,data))return;
     this.seenRelay.add(relayId);
     if (this.seenRelay.size > QOSPeer.SEEN_RELAY_MAX) this.seenRelay.clear();
 

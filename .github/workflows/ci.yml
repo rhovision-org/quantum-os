@@ -269,6 +269,8 @@ jobs:
       # being a departure.
       - name: Peer transport test
         run: node packages/browser/test/peer.test.mjs
+      - name: Sync resource limits (#387)
+        run: node --test packages/browser/test/sync-bounds.test.mjs
 
       # The posix-net socket macro layer (connect/listen/accept/send/close),
       # against a fake two-peer mesh — no WebRTC or QOSPeer involved, since
