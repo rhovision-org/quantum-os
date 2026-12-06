@@ -453,7 +453,7 @@ many.disconnect();
   const relayDelivered = [];
   const cfg = {
     signalingUrl: "wss://x", roomId: "cap:room:0246", peerId: "relay-a",
-    onMessage: (from, d) => relayDelivered.push({ from, d }),
+    onMessage: (from, d, direct) => relayDelivered.push({ from, d, direct }),
   };
   const solo = new QOSPeer(cfg);
   const sentTo = new Map();
@@ -523,7 +523,7 @@ many.disconnect();
         sentTo.get("nb2").length === 1 && sentTo.get("nb1").length === 0,
         `nb1:${sentTo.get("nb1").length} nb2:${sentTo.get("nb2").length}`);
   check("the relayed copy has no leftover tag fields visible to onMessage",
-        !("_relayId" in relayDelivered[0].d) && !("_hops" in relayDelivered[0].d),
+        relayDelivered[0].direct === false && !("_relayId" in relayDelivered[0].d) && !("_hops" in relayDelivered[0].d),
         JSON.stringify(relayDelivered[0].d));
 
   // A bulk send needs a direct channel: megabytes do not flood through
@@ -561,7 +561,7 @@ many.disconnect();
   const gone = [];
   const cp = new QOSPeer({
     signalingUrl: "wss://x", roomId: "cap:room:0246", peerId: "cp-me",
-    onMessage: (from, d) => got.push({ from, d }),
+    onMessage: (from, d, direct) => got.push({ from, d, direct }),
     onPeerReady: (id) => ready.push(id),
     onPeerLeft: (id) => gone.push(id),
   });
@@ -597,7 +597,7 @@ many.disconnect();
   deliver({ type: "data", roomId: wire, from: "cp-other", payload: fromOther });
   await settle();
   check("a relayed frame sealed under the room key is delivered to onMessage with its true sender",
-        got.length === 1 && got[0].from === "cp-other" && got[0].d.text === "hello back", JSON.stringify(got));
+        got.length === 1 && got[0].from === "cp-other" && got[0].d.text === "hello back" && got[0].direct === false, JSON.stringify(got));
   got.length = 0;
   // A relay that re-labels a frame's sender produces nothing.
   deliver({ type: "data", roomId: wire, from: "cp-imposter", payload: fromOther });
