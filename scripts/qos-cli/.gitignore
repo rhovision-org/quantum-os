@@ -5,3 +5,5 @@ package-lock.json
 .agents/
 bridge.config.json
 .env
+discord-bridge.log
+discord-bridge.pid

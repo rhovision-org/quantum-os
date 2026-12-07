@@ -112,6 +112,8 @@ The attribution prefix doubles as an injection guard: a relayed chat line never 
 
 **Bounds.** Discord's 2000-character limit is enforced by chunking; per-route dedupe and reply caches are bounded and time-boxed; one route failing to connect or send is reported without interrupting the others. `QOSPeer` supplies reconnect with backoff, and the bridge re-announces its name on every channel open.
 
+**Runtime control.** `/bridge on|off|status` toggles one route without restarting the process. Any member of the room may send it (the room capability is the authority); on Discord the same command requires Manage Messages or Manage Channels. Control is handled before the enabled check, so an off route can still be turned on; the change is announced on both sides and is never relayed as chat. It is deliberately runtime-only — config remains the source of truth, and a restart re-enables every route.
+
 **Known limitation.** Every Discord human in a channel shares one bridge peer in the room. Text attribution distinguishes them, but heuristics that count distinct human peers — the facilitator's "substantive chat" test, fair-share budgeting — see one participant. One peer per Discord user per room is the alternative, at a different cost; text attribution is the deliberate trade.
 
 **Matrix, next.** Route validation, attribution, command allowlisting, dedupe, echo suppression and reply targeting already live in [`discord-bridge-core.mjs`](scripts/qos-cli/discord-bridge-core.mjs) with no Discord dependency. A Matrix bridge supplies its own client, reuses `RouteRuntime`, and inherits the rules unchanged. Onboarding (`/agent add discord`) should be authorized by the room operator, never by Discord server permissions: a Discord admin is not a QOS authority.

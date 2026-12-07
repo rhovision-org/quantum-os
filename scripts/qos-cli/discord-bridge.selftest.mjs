@@ -6,7 +6,7 @@
 
 import {
   validateRoutes, redactRoom, stripBotMentions, attributeDiscord, parseInbound,
-  chunkText, TtlSet, RouteRuntime, MAX_DISCORD_CONTENT,
+  chunkText, TtlSet, RouteRuntime, MAX_DISCORD_CONTENT, parseBridgeControl,
 } from "./discord-bridge-core.mjs";
 
 let fail = 0;
@@ -182,7 +182,55 @@ ok(!redactRoom("cap:room:0123456789abcdef0123456789abcdef").includes("abcdef0123
   ok(toQos.length === 3, "rejected command is not relayed");
 }
 
-// ---- 7. per-route fault isolation ----------------------------------------
+// ---- 7. /bridge control ---------------------------------------------------
+{
+  ok(parseBridgeControl("/bridge off").action === "off", "room control: off parsed");
+  ok(parseBridgeControl("/bridge").action === "status", "bare /bridge is status");
+  ok(parseBridgeControl("hello") === null, "ordinary chat is not a control line");
+  ok(parseBridgeControl("[Discord: Alice] /bridge off") === null, "relayed Discord text cannot control the bridge");
+
+  const route = validateRoutes([{ channelId: CH_A, roomId: ROOM_A }]).routes[0];
+  const toDiscord = [];
+  const toQos = [];
+  const rt = new RouteRuntime({ route, bridgeId: "cap:peer:bridge" });
+  rt.setTransports({
+    sendToDiscord: async (t) => { toDiscord.push(t); return `m${toDiscord.length}`; },
+    sendToQos: async (e) => { toQos.push(e); },
+  });
+
+  const off = await rt.handleQos({ from: "cap:peer:alice", peerId: "cap:peer:me", envelope: { kind: "chat", text: "/bridge off" } });
+  ok(off.control === "off" && rt.enabled === false, "room member can turn the bridge off");
+  ok(toQos.length === 1 && toQos[0].text.startsWith("[bridge] off"), "control is announced to the room, not relayed as chat");
+  ok(toDiscord.some((t) => t.includes("off")), "control is announced to Discord");
+
+  await rt.handleQos({ from: "cap:peer:alice", peerId: "cap:peer:me", envelope: { kind: "chat", text: "while off" } });
+  ok(!toDiscord.some((t) => t.includes("while off")), "chat is not relayed while off");
+
+  const st = await rt.handleQos({ from: "cap:peer:alice", peerId: "cap:peer:me", envelope: { kind: "chat", text: "/bridge status" } });
+  ok(st.control === "status" && rt.enabled === false, "status works while off");
+  const on = await rt.handleQos({ from: "cap:peer:alice", peerId: "cap:peer:me", envelope: { kind: "chat", text: "/bridge on" } });
+  ok(on.control === "on" && rt.enabled === true, "room member can turn it back on");
+
+  const before = toQos.length;
+  await rt.handleDiscord({ id: "c1", channelId: CH_A, authorName: "Bob", isBot: false, isWebhook: false, botId: BOT, content: "discord chat" });
+  ok(toQos.length === before + 1, "Discord chat relays while enabled");
+
+  const denied = await rt.handleDiscord({ id: "c2", channelId: CH_A, authorName: "Bob", isBot: false, isWebhook: false, botId: BOT, mentionsBot: true, canManage: false, content: `<@${BOT}> /bridge off` });
+  ok(denied.rejected === "permission" && rt.enabled === true, "non-moderator cannot toggle from Discord");
+
+  const modOff = await rt.handleDiscord({ id: "c3", channelId: CH_A, authorName: "Mod", isBot: false, isWebhook: false, botId: BOT, mentionsBot: true, canManage: true, content: `<@${BOT}> /bridge off` });
+  ok(modOff.control === "off" && rt.enabled === false, "moderator can turn it off from Discord");
+  ok(toQos[toQos.length - 1].text.startsWith("[bridge] off"), "Discord control is not relayed as a chat line");
+
+  const whileOff = toQos.length;
+  await rt.handleDiscord({ id: "c4", channelId: CH_A, authorName: "Bob", isBot: false, isWebhook: false, botId: BOT, content: "not delivered" });
+  ok(toQos.length === whileOff, "Discord chat is not relayed while off");
+
+  const modOn = await rt.handleDiscord({ id: "c5", channelId: CH_A, authorName: "Mod", isBot: false, isWebhook: false, botId: BOT, mentionsBot: true, canManage: true, content: `<@${BOT}> /bridge on` });
+  ok(modOn.control === "on" && rt.enabled === true, "moderator can turn it back on");
+}
+
+// ---- 8. per-route fault isolation ----------------------------------------
 {
   const routes = validateRoutes([
     { channelId: CH_A, roomId: ROOM_A },

@@ -113,6 +113,21 @@ not stop the others.
 Only a message that **mentions the bot** is parsed as a command. Everything else
 is chat, prefixed, so it can never start with `/`.
 
+### Turning a bridge on and off
+
+Each route is controlled independently — the command affects only the channel
+paired with the room you send it in.
+
+| Where | Command | Who |
+| --- | --- | --- |
+| QOS room | `/bridge off`, `/bridge on`, `/bridge status` | any member; the room capability is the authority |
+| Discord channel | `@YourBot /bridge off` etc. | members with Manage Messages or Manage Channels |
+
+`off` stops chat in both directions for that route; control commands still work,
+so it can be turned back on. The change is announced in both places and is never
+relayed as a chat line. It is **runtime-only**: restarting the bridge re-enables
+every configured route, so the config remains the source of truth.
+
 ---
 
 ## 6. Troubleshooting

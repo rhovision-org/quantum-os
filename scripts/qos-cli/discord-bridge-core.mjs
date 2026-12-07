@@ -25,6 +25,22 @@ const ROOM_CAP = /^cap:room:[A-Za-z0-9:_-]+$/;
 const CMD_NAME = /^[A-Za-z0-9_.-]+$/;
 const CMD_PHRASE = /^[A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*$/;
 
+/** Per-route control: `/bridge on|off|status` (no argument = status). */
+const BRIDGE_ACTIONS = new Set(["on", "off", "status"]);
+
+/**
+ * Read a `/bridge` control line from plain room chat. Returns null when the
+ * text is not a control line at all, so ordinary chat (including a relayed
+ * `[Discord: …] /bridge off`) is untouched.
+ * @returns {null | {action: "on"|"off"|"status"|"invalid"}}
+ */
+export function parseBridgeControl(text) {
+  const m = /^\/bridge(?:\s+(\S+))?\s*$/.exec(asString(text).trim());
+  if (!m) return null;
+  const action = (m[1] ?? "status").toLowerCase();
+  return { action: BRIDGE_ACTIONS.has(action) ? action : "invalid" };
+}
+
 /** Optional consent data-flow notice posted (and optionally pinned) in the
  *  channel. Kept well under Discord's 2000-char cap. */
 export const MAX_NOTICE = 1500;
@@ -151,6 +167,14 @@ export function parseInbound({ content, speaker, mentionsBot, botId, route }) {
   const command = m[1].toLowerCase();
   const args = collapse(m[2] ?? "");
 
+  if (command === "bridge") {
+    const action = (args || "status").toLowerCase();
+    if (!BRIDGE_ACTIONS.has(action)) {
+      return { kind: "reject", reason: "/bridge takes on, off, or status" };
+    }
+    return { kind: "control", command, action };
+  }
+
   if (command === "ask") {
     if (!args) return { kind: "reject", reason: "/ask needs a question" };
     // Collapsing newlines above is the injection guard: a second line cannot
@@ -245,7 +269,8 @@ export class RouteRuntime {
     this.replies = new ReplyTargets({ limit: replyLimit });
     this.sendToDiscord = null;
     this.sendToQos = null;
-    this.stats = { toDiscord: 0, toQos: 0, ignored: 0, errors: 0 };
+    this.enabled = true;              // runtime-only; config re-enables on restart
+    this.stats = { toDiscord: 0, toQos: 0, ignored: 0, errors: 0, controls: 0 };
   }
 
   setTransports({ sendToDiscord, sendToQos }) {
@@ -265,6 +290,27 @@ export class RouteRuntime {
     return ids;
   }
 
+  /** Apply `/bridge on|off|status` to this route and report it on both sides.
+   *  Runtime-only: a restart returns every route to enabled. */
+  async _applyControl(action, { source, actor } = {}) {
+    if (action !== "status") {
+      this.enabled = action === "on";
+      this.stats.controls++;
+    }
+    const state = this.enabled ? "on" : "off";
+    const who = actor ? ` — set by ${actor} via ${source}` : "";
+    let error;
+    try { await this._sendDiscord(`**bridge:** ${state} for this channel${who}.`); }
+    catch (e) { this.stats.errors++; error = String(e?.message ?? e); }
+    if (this.sendToQos) {
+      // Tagged with our bridge id so this notice is never relayed back out.
+      try {
+        await this.sendToQos({ kind: "chat", text: `[bridge] ${state}${who}`, _bridge: this.bridgeId, _hops: 1 });
+      } catch (e) { this.stats.errors++; error = error ?? String(e?.message ?? e); }
+    }
+    return { control: action, enabled: this.enabled, ...(error ? { error } : {}) };
+  }
+
   /** Discord → QOS. `msg` is the daemon's normalised message shape. */
   async handleDiscord(msg) {
     if (!msg || !this.sendToQos) return this._ignore("no-transport");
@@ -279,6 +325,19 @@ export class RouteRuntime {
       botId: msg.botId,
       route: this.route,
     });
+
+    if (parsed.kind === "control") {
+      if (!msg.canManage) {
+        try { await this._sendDiscord(`**bridge:** \`/bridge ${parsed.action}\` needs Manage Messages or Manage Channels.`); }
+        catch (e) { this.stats.errors++; return { error: String(e?.message ?? e) }; }
+        return { rejected: "permission" };
+      }
+      return this._applyControl(parsed.action, { source: "discord", actor: msg.authorName });
+    }
+
+    // Everything else is relaying: stop here while the route is off, but keep
+    // control working (handled above) so `/bridge on` can re-enable it.
+    if (!this.enabled) return this._ignore("disabled");
 
     if (parsed.kind === "reject") {
       try { await this._sendDiscord(`**bridge:** ${parsed.reason}`); }
@@ -319,6 +378,23 @@ export class RouteRuntime {
 
     const text = asString(envelope.text);
     if (!text.trim()) return this._ignore("empty");
+
+    // `/bridge on|off|status` from any member of the room. Possession of the
+    // room capability is the authority; handled before dedupe so every explicit
+    // control gets a reply, and before the enabled check so `on` still works.
+    const control = parseBridgeControl(text);
+    if (control) {
+      if (control.action === "invalid") {
+        try {
+          await this.sendToQos({ kind: "chat", text: "[bridge] usage: /bridge on|off|status", _bridge: this.bridgeId, _hops: 1 });
+        } catch (e) { this.stats.errors++; }
+        return { control: "invalid" };
+      }
+      const actor = this.peerNames.get(from) ?? shortPeer(from);
+      return this._applyControl(control.action, { source: "room", actor });
+    }
+
+    if (!this.enabled) return this._ignore("disabled");
     if (!this.seenQos.seen(`q:${from}:${text}`)) return this._ignore("duplicate");
 
     const name = this.peerNames.get(from) ?? shortPeer(from);

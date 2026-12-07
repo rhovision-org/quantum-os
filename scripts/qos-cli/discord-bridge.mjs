@@ -16,7 +16,7 @@
 // ignored. Message bodies are never logged.
 
 import fs from "node:fs";
-import { Client, GatewayIntentBits, Events, Partials } from "discord.js";
+import { Client, GatewayIntentBits, Events, Partials, PermissionFlagsBits } from "discord.js";
 import { QOSPeer } from "./qospeer.mjs";
 import { generateCapability } from "./zfa.mjs";
 import { validateRoutes, redactRoom, RouteRuntime } from "./discord-bridge-core.mjs";
@@ -155,6 +155,12 @@ async function main() {
       mentionsBot: Boolean(message.mentions?.users?.has(client.user.id)),
       botId: client.user.id,
       referenceId: message.reference?.messageId ?? null,
+      // `/bridge on|off|status` from Discord is restricted to channel moderators.
+      canManage: Boolean(
+        message.member?.permissions?.has(PermissionFlagsBits.ManageMessages) ||
+        message.member?.permissions?.has(PermissionFlagsBits.ManageChannels) ||
+        message.member?.permissions?.has(PermissionFlagsBits.Administrator)
+      ),
     }).then((r) => {
       if (r?.error) warn(entry.route, "relay to QOS failed:", r.error);
     }).catch((e) => warn(entry.route, "relay to QOS threw:", e?.message ?? e));
