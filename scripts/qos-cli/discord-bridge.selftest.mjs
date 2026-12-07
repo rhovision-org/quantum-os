@@ -71,6 +71,9 @@ ok(!redactRoom("cap:room:0123456789abcdef0123456789abcdef").includes("abcdef0123
   ok(attributeDiscord("hi", "Alice") === "[Discord: Alice] hi", "attribution prefix");
   ok(stripBotMentions(`<@${BOT}> hello`, BOT).trim() === "hello", "bot mention stripped");
   ok(stripBotMentions(`<@!${BOT}> hello`, BOT).trim() === "hello", "nickname bot mention stripped");
+  const ROLE = "333333333333333333";
+  ok(stripBotMentions(`<@&${ROLE}> hello`, BOT, [ROLE]).trim() === "hello", "managed-role mention stripped");
+  ok(stripBotMentions(`<@&${ROLE}> hello`, BOT, []).includes("<@&"), "unrelated role mention left alone");
 
   const chat = parseInbound({ content: "/rholang deploy x", speaker: "Bob", mentionsBot: false, botId: BOT, route });
   ok(chat.kind === "chat" && chat.text.startsWith("[Discord: Bob] "), "unmentioned slash text stays chat");
@@ -78,6 +81,9 @@ ok(!redactRoom("cap:room:0123456789abcdef0123456789abcdef").includes("abcdef0123
 
   const ask = parseInbound({ content: `<@${BOT}> /ask what is /poll`, speaker: "Bob", mentionsBot: true, botId: BOT, route });
   ok(ask.kind === "command" && ask.text === "/facil ask what is /poll", "/ask maps to /<askPrefix> ask");
+
+  const roleCmd = parseInbound({ content: `<@&${ROLE}> /bridge off`, speaker: "Bob", mentionsBot: true, botId: BOT, roleIds: [ROLE], route });
+  ok(roleCmd.kind === "control" && roleCmd.action === "off", "managed-role mention parses as a command");
 
   const allowed = parseInbound({ content: `<@${BOT}> /facil status`, speaker: "Bob", mentionsBot: true, botId: BOT, route });
   ok(allowed.kind === "reject", "unlisted command rejected on a route with no allowlist");
@@ -228,6 +234,11 @@ ok(!redactRoom("cap:room:0123456789abcdef0123456789abcdef").includes("abcdef0123
 
   const modOn = await rt.handleDiscord({ id: "c5", channelId: CH_A, authorName: "Mod", isBot: false, isWebhook: false, botId: BOT, mentionsBot: true, canManage: true, content: `<@${BOT}> /bridge on` });
   ok(modOn.control === "on" && rt.enabled === true, "moderator can turn it back on");
+
+  // Discord autocomplete can insert the bot's managed role instead of the bot.
+  const ROLE = "333333333333333333";
+  const roleOff = await rt.handleDiscord({ id: "c6", channelId: CH_A, authorName: "Mod", isBot: false, isWebhook: false, botId: BOT, mentionsBot: true, roleIds: [ROLE], canManage: true, content: `<@&${ROLE}> /bridge off` });
+  ok(roleOff.control === "off" && rt.enabled === false, "managed-role mention controls the bridge end to end");
 }
 
 // ---- 8. per-route fault isolation ----------------------------------------

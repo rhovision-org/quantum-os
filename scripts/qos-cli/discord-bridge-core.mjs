@@ -128,10 +128,17 @@ export function validateRoutes(rawRoutes) {
   return { routes: errors.length ? [] : routes, errors };
 }
 
-/** Remove the bridge bot's own <@id> / <@!id> mentions. */
-export function stripBotMentions(content, botId) {
-  if (!SNOWFLAKE.test(asString(botId))) return asString(content);
-  return asString(content).replace(new RegExp(`<@!?${botId}>`, "g"), " ");
+/** Remove the bridge bot's own mention forms: <@id>, <@!id>, and its managed
+ *  role <@&roleId> (Discord's autocomplete often offers the role, not the bot). */
+export function stripBotMentions(content, botId, roleIds = []) {
+  let s = asString(content);
+  if (SNOWFLAKE.test(asString(botId))) {
+    s = s.replace(new RegExp(`<@!?${botId}>`, "g"), " ");
+  }
+  for (const rid of Array.isArray(roleIds) ? roleIds : []) {
+    if (SNOWFLAKE.test(asString(rid))) s = s.replace(new RegExp(`<@&${rid}>`, "g"), " ");
+  }
+  return s;
 }
 
 /** Discord speaker → QOS text. The prefix is also a command-injection guard:
@@ -152,9 +159,9 @@ export function attributeDiscord(text, speaker) {
  *          |{kind:"command", command:string, text:string}
  *          |{kind:"reject", reason:string}}
  */
-export function parseInbound({ content, speaker, mentionsBot, botId, route }) {
+export function parseInbound({ content, speaker, mentionsBot, botId, roleIds, route }) {
   const raw = asString(content);
-  const base = mentionsBot ? stripBotMentions(raw, botId) : raw;
+  const base = mentionsBot ? stripBotMentions(raw, botId, roleIds) : raw;
   const trimmed = base.trim();
 
   if (!(mentionsBot && trimmed.startsWith("/"))) {
@@ -323,6 +330,7 @@ export class RouteRuntime {
       speaker: msg.authorName,
       mentionsBot: Boolean(msg.mentionsBot),
       botId: msg.botId,
+      roleIds: msg.roleIds ?? [],
       route: this.route,
     });
 

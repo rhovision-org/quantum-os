@@ -145,6 +145,12 @@ async function main() {
     if (!entry) return;
     // Ignore DMs, bots and webhooks before any parsing.
     if (!message.guildId || message.author?.bot || message.webhookId) return;
+    // Discord's autocomplete may insert the bot's MANAGED ROLE mention
+    // (<@&id>) instead of the user mention; either one means "the bot".
+    const roleIds = [...(message.mentions?.roles?.values?.() ?? [])]
+      .filter((r) => (r.tags?.botId ?? r.tags?.bot_id) === client.user.id)
+      .map((r) => r.id);
+
     entry.runtime.handleDiscord({
       id: message.id,
       channelId: message.channelId,
@@ -152,7 +158,8 @@ async function main() {
       authorName: message.member?.displayName ?? message.author?.username ?? "unknown",
       isBot: Boolean(message.author?.bot),
       isWebhook: Boolean(message.webhookId),
-      mentionsBot: Boolean(message.mentions?.users?.has(client.user.id)),
+      mentionsBot: Boolean(message.mentions?.users?.has(client.user.id) || roleIds.length),
+      roleIds,
       botId: client.user.id,
       referenceId: message.reference?.messageId ?? null,
       // `/bridge on|off|status` from Discord is restricted to channel moderators.

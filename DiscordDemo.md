@@ -123,6 +123,10 @@ paired with the room you send it in.
 | QOS room | `/bridge off`, `/bridge on`, `/bridge status` | any member; the room capability is the authority |
 | Discord channel | `@YourBot /bridge off` etc. | members with Manage Messages or Manage Channels |
 
+In Discord, mention either the bot **user** (the entry with the `BOT` tag) or its
+managed **role** — Discord's mention picker often inserts the role, which is
+`<@&…>` rather than `<@…>`. Both are accepted and stripped before parsing.
+
 `off` stops chat in both directions for that route; control commands still work,
 so it can be turned back on. The change is announced in both places and is never
 relayed as a chat line. It is **runtime-only**: restarting the bridge re-enables
@@ -142,6 +146,10 @@ command locally without sending it. Use the app's `//` escape instead:
   permissions in that channel.
 - **Bot replies “not allowed”** — the command is not in that route's
   `allowedCommands`; add the phrase without the slash.
+- **A Discord command does nothing** — it must mention the bot on the same line
+  (user mention or the bot's managed-role mention), with a single slash. Text
+  without a mention is chat; `//cmd` is the browser's literal-slash escape and
+  is chat in Discord.
 - **`/ask` answers “needs AI mode”** — the room's facilitator was started
   without `--ai`; the bridge is working, the agent is not.
 - **`/ask` reports the AI login expired** — with `--ai-backend claude-code` the
