@@ -146,6 +146,10 @@ command locally without sending it. Use the app's `//` escape instead:
   permissions in that channel.
 - **Bot replies “not allowed”** — the command is not in that route's
   `allowedCommands`; add the phrase without the slash.
+- **`/poll` (or another browser command) is rejected** — expected. Only `/ask`
+  and the route's allowlisted **agent** commands run from Discord; browser
+  commands such as `/poll`, `/lemma` and `/gov` run only in the QOS app. Adding
+  `poll` to `allowedCommands` forwards the text, but no peer executes it.
 - **A Discord command does nothing** — it must mention the bot on the same line
   (user mention or the bot's managed-role mention), with a single slash. Text
   without a mention is chat; `//cmd` is the browser's literal-slash escape and
@@ -191,3 +195,13 @@ Private messages, message history, edits/deletes, attachments, reactions,
 lemmas, `sync-*` state, governance envelopes, capability transfers and any
 financial operation. Discord bots and webhooks are ignored in both directions.
 Message bodies are never logged.
+
+**Commands are not turned into room commands.** Only a message that mentions the
+bot is parsed, and even then it must be `/ask` or a phrase in that route's
+`allowedCommands`. Those are forwarded as chat for an **agent** to execute. The
+bridge does not run browser commands: `/poll`, `/lemma`, `/estimate`, `/gov`,
+`/rholang` and the rest are implemented by the QOS app in the browser, and a
+browser does not execute a slash command that arrives as chat. From Discord,
+only `/ask` and the allowlisted agent commands can run; everything else belongs
+in the QOS app. An agent's answer about bridge policy is not authoritative —
+`bridge.config.json` is.

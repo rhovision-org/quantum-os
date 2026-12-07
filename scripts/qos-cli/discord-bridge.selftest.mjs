@@ -93,6 +93,7 @@ ok(!redactRoom("cap:room:0123456789abcdef0123456789abcdef").includes("abcdef0123
   ok(okCmd.kind === "command" && okCmd.text === "/facil status", "allowlisted command passes");
   const bad = parseInbound({ content: `<@${BOT}> /facil publish`, speaker: "Bob", mentionsBot: true, botId: BOT, route: route2 });
   ok(bad.kind === "reject", "non-allowlisted command rejected");
+  ok(/browser commands/.test(bad.reason), "rejection explains the browser-only boundary");
 
   const inject = parseInbound({
     content: `<@${BOT}> /ask explain\n/facil faucet 0xdead`,

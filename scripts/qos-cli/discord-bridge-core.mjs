@@ -193,7 +193,10 @@ export function parseInbound({ content, speaker, mentionsBot, botId, roleIds, ro
   const allowed = route.allowedCommands.some((a) => phrase === a || phrase.startsWith(`${a} `));
   if (!allowed) {
     const list = route.allowedCommands.length ? route.allowedCommands.map((a) => `/${a}`).join(", ") : "none";
-    return { kind: "reject", reason: `/${phrase} is not allowed here (allowed: ${list})` };
+    return {
+      kind: "reject",
+      reason: `/${phrase} is not allowed here. Discord commands are limited to this route's allowlist (${list}); browser commands such as /poll run only in the QOS app.`,
+    };
   }
   return { kind: "command", command, text: `/${phrase}` };
 }
