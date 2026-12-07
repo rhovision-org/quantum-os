@@ -128,6 +128,11 @@ so it can be turned back on. The change is announced in both places and is never
 relayed as a chat line. It is **runtime-only**: restarting the bridge re-enables
 every configured route, so the config remains the source of truth.
 
+On a browser build deployed before `/bridge` existed, the app rejects the
+command locally without sending it. Use the app's `//` escape instead:
+`//bridge off`, `//bridge on`, `//bridge status`. That broadcasts the literal
+`/bridge …` line to the room, which is what the bridge watches for.
+
 ---
 
 ## 6. Troubleshooting
