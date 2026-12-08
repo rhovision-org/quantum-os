@@ -360,7 +360,7 @@ export function powerboxSpec(mode: "eval" | "deploy"): string[] {
  * Read what the last deploy answered.
  *
  * It is at this key's registry slot — the uri `registryUriOf` derives — and
- * `lookup` answers with the whole record kept there, `(uri, (nonce, value))`.
+ * `lookup` answers with the stored record kept there, `(nonce, value)`.
  */
 export async function readResult(cfg: NodeConfig): Promise<string[]> {
   if (!cfg.key) return [];
@@ -368,7 +368,7 @@ export async function readResult(cfg: NodeConfig): Promise<string[]> {
   const r = await evalTerm(cfg, `new lookup(\`rho:registry:lookup\`), stored in {
   lookup!(\`${uri}\`, *stored) |
   for (@record <- stored) {
-    match record { (_, (_, value)) => { return!(value) }  _ => { Nil } }
+    match record { (_, value) => { return!(value) }  _ => { Nil } }
   }
 }`).catch(() => null);
   return r?.values ?? [];
@@ -376,7 +376,7 @@ export async function readResult(cfg: NodeConfig): Promise<string[]> {
 
 /**
  * The record with its nonce, so a reader can tell a fresh answer from a stale
- * one. The slot holds `(uri, (nonce, value))`; this returns `{ nonce, value }`
+ * one. The slot holds `(nonce, value)`; this returns `{ nonce, value }`
  * (value as rnode renders it). `nonce` is null when there is no record yet.
  */
 export async function readResultRecord(cfg: NodeConfig): Promise<{ nonce: number | null; value: string | null }> {
@@ -385,7 +385,7 @@ export async function readResultRecord(cfg: NodeConfig): Promise<{ nonce: number
   const r = await evalTerm(cfg, `new lookup(\`rho:registry:lookup\`), stored in {
   lookup!(\`${uri}\`, *stored) |
   for (@record <- stored) {
-    match record { (_, (n, value)) => { return!((n, value)) }  _ => { Nil } }
+    match record { (n, value) => { return!((n, value)) }  _ => { Nil } }
   }
 }`).catch(() => null);
   const raw = r?.values?.[0];
@@ -836,7 +836,7 @@ export async function syncResultNonce(cfg: NodeConfig): Promise<number | null> {
   const r = await evalTerm(cfg, `new lookup(\`rho:registry:lookup\`), stored in {
   lookup!(\`${uri}\`, *stored) |
   for (@record <- stored) {
-    match record { (_, (n, _)) => { return!(n) }  _ => { Nil } }
+    match record { (n, _) => { return!(n) }  _ => { Nil } }
   }
 }`).catch(() => null);
   const n = Number(r?.values?.[0]);

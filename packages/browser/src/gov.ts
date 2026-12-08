@@ -23,7 +23,12 @@ export type IssueStatus = "open" | "closed";
 // delegations and ratings mirrored on chain publishes theirs here — self-signed
 // and self-asserted, like `anchor`. Without it a delegation cannot be pushed,
 // because the delegate would have no on-chain name to point at.
-export interface Member { peerId: string; role: Role; label: string; at: number; anchor?: string; revAddr?: string }
+import type { MembershipLog } from "./group-membership.js";
+
+export interface Member {
+  peerId: string; role: Role; label: string; at: number; anchor?: string; revAddr?: string;
+  roomKey?: string; admission?: string;
+}
 
 /**
  * Where a group's on-chain governance lives: one registry uri per contract.
@@ -43,7 +48,7 @@ export interface ChainRefs { inbox?: string; group?: string; issue?: string }
 // the vault to the identity inside it (first-write-wins by handle, overwrite
 // only by the same anchor — the lemma squatting rule).
 export interface VaultRecord { handle: string; anchor: string; blob: string; at: number }
-export interface Delegation { delegate: string; at: number }      // delegator -> { delegate }
+export interface Delegation { delegate: string; at: number; fromAdmission?: string; toAdmission?: string }
 export interface Issue { id: string; title: string; by: string; at: number; status: IssueStatus; pollId?: string }
 
 export interface Group {
@@ -53,6 +58,7 @@ export interface Group {
   creatorLabel: string;
   createdAt: number;
   members: Record<string, Member>;          // peerId -> Member
+  membership?: MembershipLog;
   delegations: Record<string, Delegation>;  // delegator peerId -> { delegate, at } — standing/global
   // Optional per-issue delegate that overrides the global one for that issue:
   // issueId -> (delegator peerId -> { delegate, at }).
@@ -124,9 +130,8 @@ export function isMember(g: Group, peerId: string, anchor?: string): boolean {
   return memberKeyFor(g, peerId, anchor) !== undefined;
 }
 export function isAdmin(g: Group, peerId: string, anchor?: string): boolean {
-  if (peerId === g.creator) return true;
   const k = memberKeyFor(g, peerId, anchor);
-  return !!k && (k === g.creator || g.members[k]?.role === "admin");
+  return !!k && (g.members[k]?.role === "admin" || (!g.membership && k === g.creator));
 }
 export function memberLabel(g: Group, peerId: string, anchor?: string): string {
   const k = memberKeyFor(g, peerId, anchor);

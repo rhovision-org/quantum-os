@@ -612,6 +612,29 @@
     .gov-card { border:1px solid #3a2a5a; border-radius:8px; background:#0e0c14; padding:0.6rem 0.7rem; margin:0.4rem 0; max-width:440px; }
     .gov-card .gov-title { color:#fff; font-weight:600; margin-bottom:0.45rem; font-size:0.82rem; }
     .gov-row { display:flex; align-items:center; gap:0.5rem; margin:0.2rem 0; font-size:0.74rem; color:#cfcfcf; }
+    .wiki-card { border:1px solid #2a2a2a; border-radius:8px; background:#0e0e0e; padding:0.6rem 0.7rem; margin:0.4rem 0; max-width:560px; }
+    .wiki-card .wiki-title { color:#fff; font-weight:600; font-size:0.86rem; margin-bottom:0.35rem; }
+    .wiki-card .wiki-ref { color:#7a7a7a; font-weight:400; font-size:0.62rem; margin-left:0.5rem; font-family:ui-monospace,monospace; }
+    .wiki-voices { display:flex; flex-wrap:wrap; gap:0.3rem; margin:0 0 0.45rem; }
+    .wiki-voice { background:#141414; border:1px solid #2a2a2a; border-radius:10px; color:#bdbdbd; font-size:0.66rem; padding:0.1rem 0.55rem; cursor:pointer; }
+    .wiki-voice.active, .wiki-voice:hover { background:#16302e; border-color:#2a5a5a; color:#7fdbca; }
+    .wiki-item { position:relative; display:flex; gap:0.4rem; align-items:flex-start; padding:0.15rem 0.2rem; border-radius:4px; font-size:0.8rem; line-height:1.45; }
+    .wiki-item:hover { background:#141818; }
+    .wiki-item .wiki-text { flex:1; min-width:0; overflow-wrap:anywhere; }
+    .wiki-item .wiki-tools { visibility:hidden; display:flex; gap:0.2rem; }
+    .wiki-item:hover .wiki-tools, .wiki-item:focus-within .wiki-tools { visibility:visible; }
+    @media (hover:none) { .wiki-item .wiki-tools { visibility:visible; } }
+    .wiki-item:not(.wiki-paragraph):not(.wiki-markdown) .wiki-text { color:#9a9a9a; }
+    .wiki-link { color:#7fdbca; text-decoration:none; border-bottom:1px dotted #2a5a5a; }
+    .wiki-empty { color:#7a7a7a; font-size:0.75rem; }
+    .wiki-foot { display:flex; flex-wrap:wrap; gap:0.3rem; align-items:center; margin-top:0.45rem; }
+    .wiki-btn, .wiki-tools button { background:#141414; border:1px solid #2a2a2a; border-radius:4px; color:#bdbdbd; font-size:0.66rem; padding:0.12rem 0.45rem; cursor:pointer; }
+    .wiki-btn:hover, .wiki-tools button:hover { background:#1e2e2e; border-color:#2a5a5a; color:#7fdbca; }
+    .wiki-proposals { border-top:1px solid #222; margin-top:0.45rem; padding-top:0.35rem; }
+    .wiki-prop-head { color:#7a7a7a; font-size:0.64rem; margin-bottom:0.2rem; }
+    .wiki-prop { display:flex; flex-wrap:wrap; gap:0.3rem; align-items:center; font-size:0.72rem; margin:0.15rem 0; }
+    .wiki-prop-label { flex:1; min-width:12rem; color:#bdbdbd; }
+    .wiki-meta { color:#6a6a6a; font-size:0.62rem; margin-left:auto; }
     .poll-card { border:1px solid #2a2a2a; border-radius:8px; background:#0e0e0e; padding:0.6rem 0.7rem; margin:0.4rem 0; max-width:440px; }
     .poll-card .poll-q { color:#fff; font-weight:600; margin-bottom:0.45rem; font-size:0.82rem; }
     .poll-card .poll-badge { color:#7fdbca; font-size:0.6rem; border:1px solid #2a5a5a; border-radius:3px; padding:0 0.3rem; margin-left:0.35rem; vertical-align:middle; }

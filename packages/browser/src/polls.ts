@@ -24,6 +24,8 @@ export interface Poll {
   status: PollStatus;
   nominationsLocked?: boolean;         // creator may lock to stop new options
   ballots: Record<string, string[]>;   // peerId -> option ids (approval set / ranked order)
+  ballotAdmissions?: Record<string, string>;   // group seat at the time of each ballot
+  groupWeights?: Record<string, number>;       // group's weights frozen at closure
   result?: PollResult;
 }
 
