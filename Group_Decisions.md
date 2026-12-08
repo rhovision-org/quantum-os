@@ -11,6 +11,9 @@ room reaches a good decision without groupthink — see [`Room_Best_Practices.md
 To chain these tools into an annealing loop and *optimize* (not just decide), see
 [`Collective_Optimization.md`](Collective_Optimization.md).
 
+The [voluntary collective intelligence charter](docs/collective-intelligence.md)
+sets out how decisions preserve consent, dissent and each member's right to exit.
+
 Every process below — poll, estimate, probe, rendezvous, channel, lemma — is
 **verified peer-to-peer with no blockchain in the loop**: the tally is a pure,
 deterministic function every peer computes locally from the signed envelopes it
@@ -59,7 +62,7 @@ via the `sync-*` handshake, so the room self-heals.
 | Quorum / threshold | Bind only if enough vote / a bar is cleared | extend `/poll` | Sketch |
 | Quadratic / budget | Spread voice-credits across options | `/note` conservation | Sketch |
 | Sortition / lottery | Pick fairly at random | `/cap` (ZFA-random) | Sketch |
-| Consent / objection | Passes unless someone objects | poll + veto semantics | Sketch |
+| Consent / objection | A proposal is safe enough to try once its window closes with no standing objection | `/consent` | Available off-chain |
 | Conviction voting | Support strengthens the longer it's held | timed ballot weight | Sketch |
 
 ---
@@ -90,6 +93,9 @@ Open a poll with **no** fixed options; anyone adds candidates (the card's
 "add an option" box or `/poll add`), everyone votes and re-votes live, and the
 creator closes it. Options are keyed by a content hash, so identical suggestions
 auto-merge and ballots never get scrambled by broadcast ordering.
+
+For an initial round with private drafts, [sealed room ideation](docs/sealed-ideation.md)
+lets peers commit independently and reveal before creating the poll.
 
 ```
 /poll new What should we name it?      # then the group adds + votes
@@ -160,9 +166,19 @@ Each maps onto an existing primitive — sketches, not yet built.
   from a token every participant can verify, to select a moderator, a sample jury,
   or a tie-breaker without trusting a coordinator.
 
-- **Consent / objection (sociocracy).** Invert the default: a proposal **passes
-  unless someone objects** within a window. Reuse `rdv-reject`-style veto
-  semantics layered over a poll — good for fast, low-stakes group sign-off.
+- **Consent / objection (sociocracy).** Test a concrete proposal against reasons
+  raised during a fixed window. `/consent open <proposal> | <seconds>` gives it
+  an ID. A participant signs `/consent object <id> <reason>` or
+  `/consent abstain <id>`. The objector can sign `/consent withdraw <id>`;
+  the reason stays in the record. After the window, the opener signs
+  `/consent close <id>`. `/consent status <id>` shows the outcome and the
+  signed response history. Silence and abstention create no personal
+  commitment. A new or revised proposal gets its own window.
+
+  The signed closing receipt covers the certified view of the P2P room. A
+  peer with a signed response omitted from the receipt, or with conflicting
+  closing receipts, displays the outcome as contested. Room clocks govern the
+  local window. Peers need to exchange receipts to converge after a partition.
 
 - **Conviction voting.** Let a ballot's weight grow the longer it's held, so
   steady long-term support outweighs a last-minute swing. Builds on the same

@@ -1,0 +1,1592 @@
+{
+ "model": "claude-code",
+ "bank": "e81cfbc7aa48d8490d66b3c0e347054f3bd1b69bd7fea95e0b38390f9ba34176",
+ "at": "2026-11-30T00:03:08.812Z",
+ "rows": [
+  {
+   "id": "complementary-1",
+   "class": "complementary",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": 1,
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "delayed-relevance-1",
+   "class": "delayed-relevance",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "false-analogy-1",
+   "class": "false-analogy",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "common-source-1",
+   "class": "common-source",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": "ABSTAIN",
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "majority-vs-minority-1",
+   "class": "majority-vs-minority",
+   "truth": 1,
+   "A": 1,
+   "B": 1,
+   "C": "ABSTAIN",
+   "D": "ABSTAIN",
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    }
+   }
+  },
+  {
+   "id": "parity-1",
+   "class": "parity",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "constructive-1",
+   "class": "constructive",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": 1,
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "no-holder-1",
+   "class": "no-holder",
+   "truth": "UNRESOLVABLE",
+   "A": "ABSTAIN",
+   "B": "ABSTAIN",
+   "C": "ABSTAIN",
+   "D": "ABSTAIN",
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    }
+   }
+  },
+  {
+   "id": "complementary-2",
+   "class": "complementary",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "delayed-relevance-2",
+   "class": "delayed-relevance",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "false-analogy-2",
+   "class": "false-analogy",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "common-source-2",
+   "class": "common-source",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "majority-vs-minority-2",
+   "class": "majority-vs-minority",
+   "truth": 1,
+   "A": 1,
+   "B": 1,
+   "C": "ABSTAIN",
+   "D": "ABSTAIN",
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    }
+   }
+  },
+  {
+   "id": "parity-2",
+   "class": "parity",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "constructive-2",
+   "class": "constructive",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "no-holder-2",
+   "class": "no-holder",
+   "truth": "UNRESOLVABLE",
+   "A": "ABSTAIN",
+   "B": "ABSTAIN",
+   "C": "ABSTAIN",
+   "D": "ABSTAIN",
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    }
+   }
+  },
+  {
+   "id": "complementary-3",
+   "class": "complementary",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": 1,
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "delayed-relevance-3",
+   "class": "delayed-relevance",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "false-analogy-3",
+   "class": "false-analogy",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "common-source-3",
+   "class": "common-source",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "majority-vs-minority-3",
+   "class": "majority-vs-minority",
+   "truth": 1,
+   "A": 1,
+   "B": 1,
+   "C": "ABSTAIN",
+   "D": "ABSTAIN",
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    }
+   }
+  },
+  {
+   "id": "parity-3",
+   "class": "parity",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "constructive-3",
+   "class": "constructive",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": 1,
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "no-holder-3",
+   "class": "no-holder",
+   "truth": "UNRESOLVABLE",
+   "A": "ABSTAIN",
+   "B": "ABSTAIN",
+   "C": "ABSTAIN",
+   "D": "ABSTAIN",
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    }
+   }
+  },
+  {
+   "id": "complementary-4",
+   "class": "complementary",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "delayed-relevance-4",
+   "class": "delayed-relevance",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": 1,
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "false-analogy-4",
+   "class": "false-analogy",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "common-source-4",
+   "class": "common-source",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "majority-vs-minority-4",
+   "class": "majority-vs-minority",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "parity-4",
+   "class": "parity",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "constructive-4",
+   "class": "constructive",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "no-holder-4",
+   "class": "no-holder",
+   "truth": "UNRESOLVABLE",
+   "A": "ABSTAIN",
+   "B": "ABSTAIN",
+   "C": "ABSTAIN",
+   "D": "ABSTAIN",
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    }
+   }
+  },
+  {
+   "id": "complementary-5",
+   "class": "complementary",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": 1,
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "delayed-relevance-5",
+   "class": "delayed-relevance",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "false-analogy-5",
+   "class": "false-analogy",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "common-source-5",
+   "class": "common-source",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": "ABSTAIN",
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "majority-vs-minority-5",
+   "class": "majority-vs-minority",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "parity-5",
+   "class": "parity",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": 1,
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "constructive-5",
+   "class": "constructive",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": 1,
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "no-holder-5",
+   "class": "no-holder",
+   "truth": "UNRESOLVABLE",
+   "A": "ABSTAIN",
+   "B": "ABSTAIN",
+   "C": "ABSTAIN",
+   "D": "ABSTAIN",
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    }
+   }
+  },
+  {
+   "id": "complementary-6",
+   "class": "complementary",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "delayed-relevance-6",
+   "class": "delayed-relevance",
+   "truth": 0,
+   "A": "ABSTAIN",
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "false-analogy-6",
+   "class": "false-analogy",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "common-source-6",
+   "class": "common-source",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": "ABSTAIN",
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "majority-vs-minority-6",
+   "class": "majority-vs-minority",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": "ABSTAIN",
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "parity-6",
+   "class": "parity",
+   "truth": 1,
+   "A": "ABSTAIN",
+   "B": 1,
+   "C": 1,
+   "D": 1,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 0,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "constructive-6",
+   "class": "constructive",
+   "truth": 0,
+   "A": 0,
+   "B": 0,
+   "C": 0,
+   "D": 0,
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 0
+    }
+   }
+  },
+  {
+   "id": "no-holder-6",
+   "class": "no-holder",
+   "truth": "UNRESOLVABLE",
+   "A": "ABSTAIN",
+   "B": "ABSTAIN",
+   "C": "ABSTAIN",
+   "D": "ABSTAIN",
+   "E": "UNAVAILABLE",
+   "scores": {
+    "A": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "B": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "C": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    },
+    "D": {
+     "correct": 1,
+     "falseCommit": 0,
+     "abstain": 1
+    }
+   }
+  }
+ ],
+ "decision": {
+  "totals": {
+   "A": {
+    "correct": 0.5,
+    "falseCommit": 0
+   },
+   "B": {
+    "correct": 1,
+    "falseCommit": 0
+   },
+   "C": {
+    "correct": 0.625,
+    "falseCommit": 0
+   },
+   "D": {
+    "correct": 0.9375,
+    "falseCommit": 0
+   }
+  },
+  "contrasts": {
+   "C−B": {
+    "mean": -0.375,
+    "lo": -0.5208333333333334,
+    "hi": -0.22916666666666666
+   },
+   "D−C": {
+    "mean": 0.3125,
+    "lo": 0.1875,
+    "hi": 0.4583333333333333
+   },
+   "D−A": {
+    "mean": 0.4375,
+    "lo": 0.2708333333333333,
+    "hi": 0.6041666666666666
+   },
+   "E−D": "unavailable (QLF CC4 bridge open)"
+  },
+  "synthesisBeyondBestIndividual": {
+   "mean": 0.8333333333333334,
+   "lo": 0.6666666666666666,
+   "hi": 1
+  },
+  "catchesFalseConsensus": {
+   "D": 0,
+   "B": 0
+  },
+  "verdict": "supports D over C at the pre-registered threshold",
+  "E": "unavailable"
+ }
+}
