@@ -4,6 +4,8 @@
 > [Governance](../Governance.md), [Collective Optimization](../Collective_Optimization.md)
 > and [The EIES legacy](../EIES_Legacy.md).
 
+> **Start here: the [trials gate (#420)](https://github.com/rhovision-org/quantum-os/issues/420).** Trials begin on the **Playground**, with hosted QuantumOS rooms and decision records published to RhoGov on `playground.rhobot.net`. Full decentralization comes later (Phase 2 of #420: self-hosted signaling, groups of groups, Testnet and a scale demonstration).
+
 **This page is a research plan, not a result.** It says what we are trying to do, what the theory
 does and does not give us, which of our tools a trial can test, and how to take part. Nothing here is
 evidence yet. No trial has produced a result we would act on.
@@ -105,6 +107,11 @@ collective intelligence research*.
 and their data analysis, and carried what they learned into the next system. So this section is not a
 survey of the literature — it is a participant's account, and that is why it can say something a
 citation cannot: **the practices the EIES team settled on were not rediscovered until this century.**
+
+The account also has a boundary in what was published. The published results came from real corporate
+trials with companies such as IBM; the dozens of student pretrials Jim witnessed were never reported.
+We intend to replicate both streams — the published corporate findings and those unreported student
+pretrials — treating the latter as a reconstruction target, not recovered evidence.
 
 The repo already holds the receipts. [`EIES_Legacy.md`](../EIES_Legacy.md) runs EIES across eighteen
 dimensions against Web 1.0, 2.0 and 3.0, and on interface tailorability, authoring, privacy by default,
@@ -462,6 +469,27 @@ Rooms are local-first, and browsers keep their own records:
 - **Export and hand over the record** when a trial ends; the observer's record is the one to keep.
 - A participant can leave, and leaving withdraws no governance delegation automatically — that takes
   its own command. Say so when you invite people, since C39's exit right is the point.
+
+### External chat bridges (Discord)
+
+A Discord ↔ QOS bridge relays ordinary chat only, and the bridge itself logs no message bodies. That
+does not make the channel private:
+
+- **Discord is a separate store.** Messages live on Discord's infrastructure under its retention and
+  can be exported by server admins. Bridging neither moves nor deletes them.
+- **Room persistence is a second copy.** A memory peer started with `--persist` appends every chat line
+  to `rooms/<roomHex>/transcript.jsonl` as `{t, from, msg}` (`room-memory.mjs`). Agents also log their
+  own replies, and `--verbose` logs held inbound text.
+- **`/ask` is AI processing.** It sends the question and the context the agent assembles to the
+  configured provider (for example `claude-code`). Disclose that in consent; if the trial does not
+  include it, leave `ask` and `facil ask` out of the bridge's `allowedCommands`.
+- **Display names are relayed** as `[Discord: <name>]`, so participants are identifiable in the room.
+  Use pseudonymous Discord accounts where the protocol calls for pseudonyms.
+- **Retention is two policies, not one.** State a window for the QOS transcript and enforce it with
+  `scripts/qos-cli/prune-transcript.mjs --state <dir> --days <n>` (dry run) then `--apply`. Undated and
+  unparseable lines are preserved. Discord's copy needs its own answer.
+- **Notice before speech.** Set the bridge's `notice` (and `noticePin`) so the data flow is visible in
+  the channel before the session, not only in the consent form.
 
 ## How to participate
 

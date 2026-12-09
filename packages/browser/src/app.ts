@@ -4208,6 +4208,21 @@ function handleCommand(raw: string): string[] {
   const sys = (text: string) => { addMessage("", text, "system"); lines.push(text); };
 
   switch (cmd) {
+    case "bridge": {
+      const action = arg.trim().toLowerCase() || "status";
+      if (action !== "on" && action !== "off" && action !== "status") {
+        sys("usage: /bridge on | off | status");
+        break;
+      }
+      if (!qpeer) { sys("not connected — connect first"); break; }
+      // The bridge peer is a room member: it watches for this exact line and
+      // does not relay it as chat. Everyone else just sees the control line.
+      qpeer.broadcast({ kind: "chat", text: `/bridge ${action}` });
+      sys(action === "status"
+        ? "→ asked the room's bridge for its status"
+        : `→ asked the room's bridge to turn ${action}`);
+      break;
+    }
     case "help": {
       const rawTopic = arg.trim().replace(/^\//, "");
       const all = /^(--all|all)$/i.test(rawTopic);

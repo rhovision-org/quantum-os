@@ -102,6 +102,7 @@ export const CMD_HELP: Record<string, string[]> = {
   poll: ["/poll new <q> [| seed1, seed2] [ranked] — open a poll (approval or ranked-choice IRV); no seeds = open nominations.",
          "/poll add <option> · vote [id] <choices> · lock · close · status · remove · list",
          "ranked vote uses >, e.g. /poll vote pizza > salad > tacos"],
+  bridge: ["/bridge on | off | status — turn this room's Discord bridge on or off, or ask its status (any member)."],
   consent: ["/consent open <proposal> [| seconds] · object <id> <reason> · withdraw <id> · abstain <id> · status · close"],
   ideate: ["/ideate open <question> [| seconds per phase] — start a voluntary sealed round.",
            "/ideate commit [round] <idea> · reveal [round] · withdraw [round] · status [round]",
@@ -269,6 +270,7 @@ export const HELP_GROUPS: readonly HelpGroup[] = [
   { title: "Chat and people", entries: [
     { cmd: "help", text: "/help [command] — this list, or detail for one command. /help --all shows every command.", feature: "help" },
     { cmd: "name", text: "/name <your name> — set the display name peers see.", feature: "name" },
+    { cmd: "bridge", text: "/bridge on | off | status — this room's Discord bridge.", feature: "bridge" },
   ] },
   { title: "Decisions", entries: [
     { cmd: "poll", text: "/poll new <q> [| choices] [ranked] · add · vote · lock · close · status — a group vote.", feature: "polls" },

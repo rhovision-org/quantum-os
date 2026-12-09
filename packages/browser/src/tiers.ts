@@ -136,6 +136,7 @@ export const FEATURES: ReadonlyMap<FeatureId, FeatureDef> = new Map<FeatureId, F
   // Sealed ideation and reasoned objections are the trial flow (quantum-os#420 A2).
   ["ideation", { minTier: "simple" }],
   ["consent", { minTier: "simple" }],
+  ["bridge", { minTier: "simple" }],
   ["assistant", { minTier: "simple", dom: ['[data-action="ask"]'] }],
   ["help", { minTier: "simple" }],
   ["settings", { minTier: "simple", dom: ["#settings-btn"] }],
@@ -256,6 +257,7 @@ export const COMMAND_FEATURE: Readonly<Record<string, FeatureId>> = {
   ideate: "ideation",
   consent: "consent",
   evidence: "consent",
+  bridge: "bridge",
   wiki: "wiki",
 };
 
