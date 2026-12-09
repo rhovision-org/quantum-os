@@ -10,6 +10,26 @@ details live. It doesn't repeat those docs — follow the links for depth.
 > [Open a room →](https://rhovision-org.github.io/quantum-os/), set a name, share the
 > room link. Everyone with the link is a peer; holding the link **is** your membership.
 
+**Choose your experience.** The page has three levels, set behind the **Settings**
+gear in the header and remembered per browser:
+
+- **Simple** (the default for a new browser) — people, chat, files, calls, and
+  click-through **Poll · Estimate · Decision · Ask**. No capability tokens, hex ids
+  or twist counts on screen.
+- **Advanced** — adds notes/value, governance and delegation, room and file
+  management, identity recovery, and feature packs for custom commands, AI agents
+  and chain.
+- **Expert** — everything, including the QLF/kernel, chain and diagnostics.
+
+The tier changes what is **on screen**, never what you are allowed to do: every
+command still works when typed. `/help` lists what the current level offers;
+`/help --all` lists everything. → **[Experience tiers](docs/experience-tiers.md)**
+
+**Make it yours.** **Settings → Appearance** picks a **Consumer / Standard /
+IDE** look and a **Light / Neutral / Dark** colour scheme. The style follows
+your Experience until you choose one; the scheme is independent. It is purely
+cosmetic. → **[Appearance](docs/appearance.md)**
+
 **The arc of a session:** gather → **discuss & brainstorm** → **build trust** →
 **decide** → **record**. Stop at any stage; nothing binds a peer who didn't take part.
 
@@ -17,7 +37,7 @@ details live. It doesn't repeat those docs — follow the links for depth.
 
 ## 1. Be known
 `/name <you>` sets your display name so people (and the agents) know who's talking.
-`/help` lists every command in the app.
+`/help` lists the commands the current Experience offers; `/help --all` lists every one.
 
 Your identity is a per-browser key, so by default clearing storage or switching
 browsers makes you a stranger. `/password` protects it with a password — and, if

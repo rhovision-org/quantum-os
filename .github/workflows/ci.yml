@@ -236,6 +236,24 @@ jobs:
       - name: Room names test
         run: node packages/browser/test/room-names.test.mjs
 
+      # Experience tiers (Simple / Advanced / Expert): legacy migration is never
+      # silent, pack defaults, fail-closed command mapping (every SLASH_COMMANDS /
+      # CMD_HELP / handleCommand case has a tier), help filtering, and the rule
+      # that an off pack still shows content that actually arrived.
+      - name: Experience tiers test
+        run: node packages/browser/test/tiers.test.mjs
+
+      # The toolbar and command palette: argument collection, the filtered
+      # experience view, and the tier surface each action belongs to.
+      - name: Command palette test
+        run: node packages/browser/test/palette.test.mjs
+
+      # Appearance presets (style × colour scheme): state and Follow semantics,
+      # pre-paint parity with the modules, no colour literal outside the token
+      # block, WCAG AA for every palette, and the 3×3 token cascade.
+      - name: Appearance presets test
+        run: node packages/browser/test/appearance.test.mjs
+
       # `/wiki`: real fedWiki pages round-trip losslessly and their journals
       # replay; forks, diff, three-way merge and who may write each key.
       - name: Federated Wiki pages (lossless fedWiki round trip, journal replay, forks, merge, proposals)

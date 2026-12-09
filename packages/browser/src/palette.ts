@@ -8,6 +8,9 @@
 // app.ts keeps the input element and the command dispatcher; this keeps what
 // they offer.
 
+import { commandVisible, featureVisible, applyExperienceToDocument, minTierFor,
+         EXPERT_EXPERIENCE, type ExperienceState, type FeatureId } from "./tiers.js";
+
 // Per-command detailed help, shown by `/help <command>`. Keep each entry to a
 // few scannable lines: syntax, key subcommands, and a short note/example.
 export const CMD_HELP: Record<string, string[]> = {
@@ -86,6 +89,9 @@ export const CMD_HELP: Record<string, string[]> = {
     "  /lemma @concl Socrates is mortal | @mortal @man   →  explicit twists composed from refs",
     "A bare multi-word name works too (/lemma socrates is a man → @[socrates is a man]); so does the old /lemma [name] twists.",
     "Twists (after |, or legacy space form): symbolic ^v<>/\\+- · hex 0-7 · cap:token · @ref1 @ref2. Omitted → auto-allocated from the handle."],
+  decide: ["/decide <what the room decided> — record a decision as a room lemma, with no twist syntax.",
+           "Everyone sees it in Decisions; the underlying lemma and its capability are available at Advanced/Expert.",
+           "/decision is an alias. The Decision toolbar button asks for the sentence."],
   request: ["/request <name> — broadcast that you need @name; whoever holds it sees a /pass prompt."],
   pass: ["/pass <name> <peer> — transfer a lemma @name directly to a named peer (removed from yours).", "multi-word: /pass [name with spaces] Alice"],
   note: ["/note [list] — held notes / currencies / receipts.   /note balance [currency]",
@@ -96,6 +102,7 @@ export const CMD_HELP: Record<string, string[]> = {
   poll: ["/poll new <q> [| seed1, seed2] [ranked] — open a poll (approval or ranked-choice IRV); no seeds = open nominations.",
          "/poll add <option> · vote [id] <choices> · lock · close · status · remove · list",
          "ranked vote uses >, e.g. /poll vote pizza > salad > tacos"],
+  bridge: ["/bridge on | off | status — turn this room's Discord bridge on or off, or ask its status (any member)."],
   consent: ["/consent open <proposal> [| seconds] · object <id> <reason> · withdraw <id> · abstain <id> · status · close"],
   ideate: ["/ideate open <question> [| seconds per phase] — start a voluntary sealed round.",
            "/ideate commit [round] <idea> · reveal [round] · withdraw [round] · status [round]",
@@ -190,55 +197,167 @@ export const CMD_HELP: Record<string, string[]> = {
   ],
 };
 
-export interface SlashCmd { name: string; template: string; desc: string }
+export interface SlashCmd { name: string; template: string; desc: string; feature: FeatureId }
 export const SLASH_COMMANDS: SlashCmd[] = [
-  { name: "help",    template: "/help",       desc: "show all commands" },
-  { name: "rholang", template: "/rholang ",    desc: "run rholang on rnode: eval · deploy · status" },
-  { name: "macro",   template: "/macro ",      desc: "write a +command: define · list · show · find · echo" },
-  { name: "id",      template: "/id",         desc: "your peer ID and ZFA proof" },
-  { name: "password", template: "/password",  desc: "password-protect your identity (+ publish to groups)" },
-  { name: "login",   template: "/login ",     desc: "restore identity: /login <handle> (from group) or paste a string" },
-  { name: "cap",     template: "/cap ",       desc: "generate a new ZFA capability" },
-  { name: "grant",   template: "/grant ",     desc: "generate + share a capability token" },
-  { name: "zfa",     template: "/zfa ",       desc: "validate a capability token" },
-  { name: "braket",  template: "/braket ",    desc: "evaluate bra-ket (0 1 + - i -i)" },
-  { name: "record",  template: "/record",     desc: "record your screen with audio" },
-  { name: "file",    template: "/file ",      desc: "the room's library: add · list · drop · forget" },
-  { name: "ice",     template: "/ice ",       desc: "how peers connect: list · auto · test · turn · stun · reset" },
-  { name: "version", template: "/version",    desc: "which build this is, and what it is pointed at" },
-  { name: "conn",    template: "/conn",       desc: "what each peer connection is actually doing" },
-  { name: "reset",   template: "/reset",      desc: "fresh peer ID for this browser when peers show you contested / as a hex id" },
-  { name: "qucalc",  template: "/qucalc ",    desc: "evaluate a RhoQuCalc twist sequence" },
-  { name: "conj",    template: "/conj ",      desc: "Hermitian adjoint of a twist sequence" },
-  { name: "freq",    template: "/freq ",      desc: "ZFA frequency spectrum / C(2n,n)" },
-  { name: "coupling", template: "/coupling ", desc: "shared closure, or several side by side?" },
-  { name: "dump",    template: "/dump",       desc: "summary of logic shared this session" },
-  { name: "lemma",   template: "/lemma ",     desc: "register / list named lemmas" },
-  { name: "request", template: "/request ",   desc: "request a lemma from its holder" },
-  { name: "pass",    template: "/pass ",      desc: "transfer a lemma to a named peer" },
-  { name: "note",    template: "/note ",      desc: "promissory notes (grant|pass|redeem…)" },
-  { name: "rdv",     template: "/rdv ",       desc: "atomic n-party swap (swap|accept…)" },
-  { name: "poll",    template: "/poll ",      desc: "group vote (approval / ranked-choice)" },
-  { name: "consent", template: "/consent ",   desc: "proposal with a reasoned objection window" },
-  { name: "ideate",  template: "/ideate ",    desc: "sealed group ideation" },
-  { name: "forget",  template: "/forget ",    desc: "remove a poll / lemma / note / group" },
-  { name: "gov",     template: "/gov ",       desc: "liquid-democracy groups + delegated voting" },
-  { name: "dyncap",  template: "/dyncap ",    desc: "dynamic capabilities (status|peers)" },
-  { name: "ask",     template: "/ask ",       desc: "ask the room's AI agent (facilitator first)" },
-  { name: "goal",    template: "/goal ",      desc: "private personal goals (add|list|done|review|share)" },
-  { name: "qos",     template: "/qos ",       desc: "named QOS processes (start|status|suspend|resume|terminate)" },
-  { name: "ps",      template: "/ps",         desc: "QOS process table (pid|name|state|owner)" },
-  { name: "kill",    template: "/kill ",      desc: "terminate a QOS process you own" },
-  { name: "probe",   template: "/probe ",     desc: "consensus discrepancy probe" },
-  { name: "room",    template: "/room ",      desc: "multi-room tabs (new|name|list|join|leave)" },
-  { name: "share",   template: "/share ",     desc: "bridge a lemma/note into another room" },
-  { name: "channel", template: "/channel ",   desc: "tagged messages (listen|send|list)" },
-  { name: "render",  template: "/render",     desc: "animate this room (perspectives, closures, groups)" },
-  { name: "facil",   template: "/facil ",     desc: "ask/control the room facilitator (help|off|on)" },
-  { name: "script",  template: "/script ",    desc: "run a sequential command chain" },
-  { name: "persist", template: "/persist ",   desc: "agreed replication of public state" },
-  { name: "rhoqu",   template: "/rhoqu ",     desc: "RhoQu macro → commands" },
+  { name: "help",    template: "/help",       desc: "show all commands", feature: "help" },
+  { name: "name",    template: "/name ",      desc: "set the display name peers see", feature: "name" },
+  { name: "poll",    template: "/poll ",      desc: "group vote (approval / ranked-choice)", feature: "polls" },
+  { name: "ideate",  template: "/ideate ",    desc: "sealed group ideation", feature: "ideation" },
+  { name: "consent", template: "/consent ",   desc: "proposal with a reasoned objection window", feature: "consent" },
+  { name: "estimate", template: "/estimate ", desc: "robust group number (median)", feature: "estimates" },
+  { name: "decide",  template: "/decide ",    desc: "record a decision the room made", feature: "decisions" },
+  { name: "forget",  template: "/forget ",    desc: "remove a poll / decision / note / group", feature: "maintenance" },
+  { name: "ask",     template: "/ask ",       desc: "ask the room's AI assistant", feature: "assistant" },
+  { name: "room",    template: "/room ",      desc: "multi-room tabs (new|name|list|join|leave)", feature: "tabs" },
+
+  { name: "record",  template: "/record",     desc: "record your screen with audio", feature: "record" },
+  { name: "file",    template: "/file ",      desc: "the room's library: add · list · get · drop · forget", feature: "file-manage" },
+  { name: "password", template: "/password",  desc: "password-protect your identity", feature: "identity" },
+  { name: "login",   template: "/login ",     desc: "restore a former identity", feature: "identity" },
+  { name: "wiki",    template: "/wiki ",      desc: "Federated Wiki pages, every voice kept", feature: "wiki" },
+  { name: "goal",    template: "/goal ",      desc: "private personal goals (add|list|done|review|share)", feature: "goal" },
+  { name: "share",   template: "/share ",     desc: "bridge a lemma/note into another room", feature: "share" },
+  { name: "channel", template: "/channel ",   desc: "tagged messages (listen|send|list)", feature: "channel" },
+  { name: "persist", template: "/persist ",   desc: "agreed replication of public state", feature: "persist" },
+  { name: "lemma",   template: "/lemma ",     desc: "register / list named claims", feature: "claims" },
+  { name: "request", template: "/request ",   desc: "request a claim from its holder", feature: "claims" },
+  { name: "pass",    template: "/pass ",      desc: "transfer a claim to a named peer", feature: "claims" },
+
+  { name: "note",    template: "/note ",      desc: "promissory notes (grant|pass|redeem…)", feature: "value" },
+  { name: "rdv",     template: "/rdv ",       desc: "atomic n-party swap (swap|accept…)", feature: "value" },
+  { name: "gov",     template: "/gov ",       desc: "liquid-democracy groups + delegated voting", feature: "governance" },
+  { name: "macro",   template: "/macro ",     desc: "write a +command: define · list · show · find · echo", feature: "automation" },
+  { name: "script",  template: "/script ",    desc: "run a sequential command chain", feature: "automation" },
+  { name: "agent",   template: "/agent ",     desc: "AI agents: add · roles · grant · fork · revoke", feature: "agents" },
+  { name: "facil",   template: "/facil ",     desc: "ask/control the room facilitator (help|off|on)", feature: "agents" },
+  { name: "rholang", template: "/rholang ",   desc: "run rholang on rnode: eval · deploy · status", feature: "chain" },
+
+  { name: "id",      template: "/id",         desc: "your peer ID and ZFA proof", feature: "peer-id" },
+  { name: "cap",     template: "/cap ",       desc: "generate a new ZFA capability", feature: "capabilities" },
+  { name: "grant",   template: "/grant ",     desc: "generate + share a capability token", feature: "capabilities" },
+  { name: "zfa",     template: "/zfa ",       desc: "validate a capability token", feature: "capabilities" },
+  { name: "braket",  template: "/braket ",    desc: "evaluate bra-ket (0 1 + - i -i)", feature: "qlf" },
+  { name: "qucalc",  template: "/qucalc ",    desc: "evaluate a RhoQuCalc twist sequence", feature: "qlf" },
+  { name: "conj",    template: "/conj ",      desc: "Hermitian adjoint of a twist sequence", feature: "qlf" },
+  { name: "freq",    template: "/freq ",      desc: "ZFA frequency spectrum / C(2n,n)", feature: "qlf" },
+  { name: "coupling", template: "/coupling ", desc: "shared closure, or several side by side?", feature: "qlf" },
+  { name: "qlf-action", template: "/qlf-action ", desc: "propose a history for the room to verify", feature: "qlf" },
+  { name: "zfa-check", template: "/zfa-check ", desc: "verify ZFA closure locally", feature: "qlf" },
+  { name: "search",  template: "/search ",    desc: "admissible next closures (local)", feature: "qlf" },
+  { name: "solve",   template: "/solve ",     desc: "the closure the substrate takes (local)", feature: "qlf" },
+  { name: "dump",    template: "/dump",       desc: "summary of logic shared this session", feature: "dump" },
+  { name: "dyncap",  template: "/dyncap ",    desc: "dynamic capabilities (status|peers)", feature: "dyncap" },
+  { name: "qos",     template: "/qos ",       desc: "named QOS processes (start|status|suspend|resume|terminate)", feature: "qos" },
+  { name: "ps",      template: "/ps",         desc: "QOS process table (pid|name|state|owner)", feature: "qos" },
+  { name: "kill",    template: "/kill ",      desc: "terminate a QOS process you own", feature: "qos" },
+  { name: "probe",   template: "/probe ",     desc: "consensus discrepancy probe", feature: "probe" },
+  { name: "render",  template: "/render",     desc: "animate this room (perspectives, closures, groups)", feature: "render" },
+  { name: "rhoqu",   template: "/rhoqu ",     desc: "RhoQu macro → commands", feature: "rhoqu" },
+  { name: "ice",     template: "/ice ",       desc: "how peers connect: list · auto · test · turn · stun · reset", feature: "diagnostics" },
+  { name: "version", template: "/version",    desc: "which build this is, and what it is pointed at", feature: "diagnostics" },
+  { name: "conn",    template: "/conn",       desc: "what each peer connection is actually doing", feature: "diagnostics" },
+  { name: "reset",   template: "/reset",      desc: "fresh peer ID for this browser", feature: "diagnostics" },
 ];
+
+/**
+ * The grouped help catalogue. `/help` prints the groups that have a visible
+ * entry; `/help --all` (or Settings' "show all commands") prints everything.
+ * `CMD_HELP` remains the detailed per-command reference at every tier.
+ */
+export interface HelpEntry { cmd: string; text: string; feature: FeatureId }
+export interface HelpGroup { title: string; entries: readonly HelpEntry[] }
+export const HELP_GROUPS: readonly HelpGroup[] = [
+  { title: "Chat and people", entries: [
+    { cmd: "help", text: "/help [command] — this list, or detail for one command. /help --all shows every command.", feature: "help" },
+    { cmd: "name", text: "/name <your name> — set the display name peers see.", feature: "name" },
+    { cmd: "bridge", text: "/bridge on | off | status — this room's Discord bridge.", feature: "bridge" },
+  ] },
+  { title: "Decisions", entries: [
+    { cmd: "poll", text: "/poll new <q> [| choices] [ranked] · add · vote · lock · close · status — a group vote.", feature: "polls" },
+    { cmd: "estimate", text: "/estimate new <q> · <number> · status · close — a robust group number (median).", feature: "estimates" },
+    { cmd: "decide", text: "/decide <what the room decided> — record it; everyone sees it in Decisions.", feature: "decisions" },
+    { cmd: "forget", text: "/forget <poll <id> | lemma <name> | note … | group <name>> — remove an item.", feature: "maintenance" },
+  ] },
+  { title: "Files and calls", entries: [
+    { cmd: "file", text: "/file add · list · get · holders · drop · forget — the room's library.", feature: "file-manage" },
+    { cmd: "record", text: "/record — record your screen with audio to a .webm.", feature: "record" },
+  ] },
+  { title: "Claims and records", entries: [
+    { cmd: "lemma", text: "/lemma <claim> [| twists] — register a named claim; @name cites it.", feature: "claims" },
+    { cmd: "request", text: "/request <name> — ask whoever holds @name for it.", feature: "claims" },
+    { cmd: "pass", text: "/pass <name> <peer> — hand @name to a peer directly.", feature: "claims" },
+  ] },
+  { title: "Value and notes", entries: [
+    { cmd: "note", text: "/note declare · grant · pass · redeem · split · merge · balance — promissory notes.", feature: "value" },
+    { cmd: "rdv", text: "/rdv swap · accept · reject · abort · list — atomic n-party exchange.", feature: "value" },
+  ] },
+  { title: "Governance", entries: [
+    { cmd: "gov", text: "/gov new · member · issue · delegate · trust · censure · vote · status — liquid democracy.", feature: "governance" },
+  ] },
+  { title: "Automation", entries: [
+    { cmd: "macro", text: "/macro define · list · show · find · echo — write a +command.", feature: "automation" },
+    { cmd: "script", text: "/script <c1>; <c2>; … — run a command chain.", feature: "automation" },
+  ] },
+  { title: "AI agents", entries: [
+    { cmd: "ask", text: "/ask <question> — ask the room's assistant (when one is present).", feature: "assistant" },
+    { cmd: "agent", text: "/agent add · roles · grant · fork · revoke — AI assistants in the room.", feature: "agents" },
+    { cmd: "facil", text: "/facil help · ask · off · on — address the facilitator directly.", feature: "agents" },
+    { cmd: "goal", text: "/goal add · list · done · review · share — private personal goals.", feature: "goal" },
+  ] },
+  { title: "Rooms", entries: [
+    { cmd: "room", text: "/room new · name · list · join · leave · ref — room tabs.", feature: "tabs" },
+    { cmd: "share", text: "/share <selector> to <room> — bridge an item into another room.", feature: "share" },
+    { cmd: "channel", text: "/channel listen · send · list — tagged messages; /channel chain … on chain.", feature: "channel" },
+    { cmd: "persist", text: "/persist <@lemma|currency …> to <peer> — ask a peer to hold it too.", feature: "persist" },
+  ] },
+  { title: "Chain", entries: [
+    { cmd: "rholang", text: "/rholang eval · deploy · status · key · rnode — run rholang on rnode.", feature: "chain" },
+    { cmd: "rhoqu", text: "/rhoqu <text> — RhoQu macros → /commands.", feature: "rhoqu" },
+  ] },
+  { title: "Under the hood", entries: [
+    { cmd: "id", text: "/id — your peer ID and its ZFA proof.", feature: "peer-id" },
+    { cmd: "cap", text: "/cap [label] — mint a ZFA capability token locally.", feature: "capabilities" },
+    { cmd: "grant", text: "/grant [label] — mint and share a capability token.", feature: "capabilities" },
+    { cmd: "zfa", text: "/zfa <token> — validate a capability token.", feature: "capabilities" },
+    { cmd: "braket", text: "/braket <state> — evaluate bra-ket states.", feature: "qlf" },
+    { cmd: "qucalc", text: "/qucalc [twists] — evaluate a RhoQuCalc sequence.", feature: "qlf" },
+    { cmd: "conj", text: "/conj <twists> — Hermitian adjoint.", feature: "qlf" },
+    { cmd: "freq", text: "/freq [n] — ZFA frequency spectrum.", feature: "qlf" },
+    { cmd: "qlf-action", text: "/qlf-action <twists> — propose a history for the room.", feature: "qlf" },
+    { cmd: "zfa-check", text: "/zfa-check <twists> — verify closure locally.", feature: "qlf" },
+    { cmd: "coupling", text: "/coupling [twists …] — shared closure or several side by side?", feature: "qlf" },
+    { cmd: "search", text: "/search [position] — admissible next closures (local).", feature: "qlf" },
+    { cmd: "solve", text: "/solve [position] — the closure the substrate takes (local).", feature: "qlf" },
+    { cmd: "dump", text: "/dump — summary of logic shared this session.", feature: "dump" },
+    { cmd: "conn", text: "/conn — what each peer connection is doing.", feature: "diagnostics" },
+    { cmd: "version", text: "/version — which build this is and what it points at.", feature: "diagnostics" },
+    { cmd: "ice", text: "/ice — STUN/TURN and network reachability.", feature: "diagnostics" },
+    { cmd: "reset", text: "/reset — fresh peer ID for this browser.", feature: "diagnostics" },
+    { cmd: "dyncap", text: "/dyncap status · peers — hash-only dynamic capabilities.", feature: "dyncap" },
+    { cmd: "qos", text: "/qos start · status · suspend · resume · terminate — named processes.", feature: "qos" },
+    { cmd: "ps", text: "/ps — the QOS process table.", feature: "qos" },
+    { cmd: "kill", text: "/kill <name|id> — terminate a process you own.", feature: "qos" },
+    { cmd: "probe", text: "/probe status · clear — consensus probe state.", feature: "probe" },
+    { cmd: "render", text: "/render — animate the room (perspectives, closures, groups).", feature: "render" },
+    { cmd: "password", text: "/password — protect your identity under a password.", feature: "identity" },
+    { cmd: "login", text: "/login [handle] — restore a former identity.", feature: "identity" },
+  ] },
+];
+
+/** The lines `/help` prints for this experience, filtered by what it offers. */
+export function helpLines(exp: ExperienceState, all = false): string[] {
+  const out: string[] = [];
+  for (const g of HELP_GROUPS) {
+    const entries = g.entries.filter((e) => commandVisible(e.cmd, exp, all));
+    if (!entries.length) continue;
+    out.push(`${g.title}:`);
+    for (const e of entries) out.push(`  ${e.text}`);
+  }
+  if (!all && exp.tier !== "expert" && !exp.showAllCommands) {
+    out.push("More commands exist at Advanced and Expert. Type /help --all, or change Experience in Settings.");
+  }
+  return out;
+}
 
 /**
  * The toolbar.
@@ -278,6 +397,10 @@ interface QuickAction {
   hint?: string;
   /** Heading this entry sits under, in a menu that has sections. */
   section?: string;
+  /** The tier/pack surface that owns this action. */
+  feature: FeatureId;
+  /** Shown only when an AI agent is live in the room (Ask). */
+  requiresAgent?: boolean;
 }
 
 /**
@@ -291,19 +414,19 @@ interface QuickAction {
  * one. Peers, decisions, notes and groups need no rnode, no key and no phlo.
  */
 const OTHER_ACTIONS: QuickAction[] = [
-  { label: "Groups", ico: "🏛", kind: "command", cmd: "/gov", section: "Group",
+  { label: "Groups", ico: "🏛", kind: "command", cmd: "/gov", section: "Group", feature: "governance",
     hint: "the groups in this room, and the one you are focused on — members, issues, delegation, trust" },
-  { label: "Start a group", ico: "⚖", kind: "command", cmd: "/gov new", section: "Group",
+  { label: "Start a group", ico: "⚖", kind: "command", cmd: "/gov new", section: "Group", feature: "governance",
     args: [{ prompt: "What is the group called?", example: "Steering" }],
     hint: "members, issues, delegated voting" },
-  { label: "Rate a member's trust", ico: "★", kind: "command", cmd: "/gov trust", section: "Group",
+  { label: "Rate a member's trust", ico: "★", kind: "command", cmd: "/gov trust", section: "Group", feature: "governance",
     args: [
       { prompt: "Which member?", example: "Ann" },
       { prompt: "How far do you trust them, 0–5? You can confer at most one level below your own",
         example: "3" },
     ],
     hint: "trust weights their vote — and is staked: a ⅔ censure quorum slashes whoever vouched" },
-  { label: "Mint a note", ico: "$", kind: "command", cmd: "/note grant", section: "Value",
+  { label: "Mint a note", ico: "$", kind: "command", cmd: "/note grant", section: "Value", feature: "value",
     args: [
       { prompt: "Which currency?", example: "USD" },
       { prompt: "How much?", example: "10" },
@@ -312,71 +435,74 @@ const OTHER_ACTIONS: QuickAction[] = [
     ],
     hint: "a bearer note in a currency you issue — terms make it its own series" },
 
-  { label: "Say who you are", ico: "🙂", kind: "command", cmd: "/name", section: "Getting set up",
+  { label: "Say who you are", ico: "🙂", kind: "command", cmd: "/name", section: "Getting set up", feature: "name",
     args: [{ prompt: "What should the room call you?", example: "Jim" }],
     hint: "your display name, so peers see a person and not a hex id" },
-  { label: "Protect your identity", ico: "🔐", kind: "command", cmd: "/password", section: "Getting set up",
+  { label: "Protect your identity", ico: "🔐", kind: "command", cmd: "/password", section: "Getting set up", feature: "identity",
     hint: "encrypt your identity under a password so you can come back as you" },
   { label: "Log in as someone you already are", ico: "🔑", kind: "command", cmd: "/login",
-    section: "Getting set up",
+    section: "Getting set up", feature: "identity",
     args: [{ prompt: "Which handle? (blank to paste a recovery string instead)", example: "jim", optional: true }],
     hint: "restore an identity from a group you have rejoined" },
-  { label: "Add an AI agent", ico: "🤖", kind: "command", cmd: "/agent add", section: "Getting set up",
+  { label: "Add an AI agent", ico: "🤖", kind: "command", cmd: "/agent add", section: "Getting set up", feature: "agents",
     args: [
       { prompt: "Which role? facilitator, skeptic, scribe, greeter or observer (blank for facilitator)", example: "facilitator", optional: true },
       { prompt: "Which AI? claude, deepseek, anthropic or none (blank: whatever that computer has)", example: "deepseek", optional: true, join: " --ai " },
       { prompt: "Give it an activity's rules? A skill name like twenty-questions (blank for none)", example: "twenty-questions", optional: true, join: " --skill " },
     ],
     hint: "copies the one command that puts an AI agent in this room — run it on a computer with Node and your own AI key or Claude plan" },
-  { label: "Show the invite link", ico: "✉", kind: "command", cmd: "/room ref", section: "Getting set up",
+  { label: "Show the invite link", ico: "✉", kind: "command", cmd: "/room ref", section: "Getting set up", feature: "invite",
     hint: "prints the room URL into the transcript — it is a capability, so only do this on a screen you trust" },
-  { label: "Reset this browser's peer ID", ico: "♻", kind: "command", cmd: "/reset", section: "Getting set up",
+  { label: "Reset this browser's peer ID", ico: "♻", kind: "command", cmd: "/reset", section: "Getting set up", feature: "diagnostics",
     hint: "a fresh peer ID (identity, name and groups kept) for when others show you as a hex id or ⚠ after an identity change — asks first, then reloads" },
-  { label: "What can I type?", ico: "?", kind: "command", cmd: "/help", section: "Getting set up",
+  { label: "What can I type?", ico: "?", kind: "command", cmd: "/help", section: "Getting set up", feature: "help",
     hint: "every command, with per-command detail behind /help <command>" },
 
   // Last, and named so it reads as a branch rather than a next step. A room is
   // whole without a chain: peers, decisions, notes and groups all work with no
   // rnode, no key and no phlo. A chain is for the part you want to outlive the
   // room, and most rooms never need it.
-  { label: "Point at an rnode", ico: "🔗", kind: "command", cmd: "/rholang rnode", section: "If you use a chain",
+  { label: "Point at an rnode", ico: "🔗", kind: "command", cmd: "/rholang rnode", section: "If you use a chain", feature: "chain",
     args: [{ prompt: "Which rnode? (the playground is the default)", example: "https://rnodeapi.rhobot.net" }],
     hint: "where /rholang eval and deploy send programs — nothing else in the app needs an rnode" },
   { label: "Make a signing key", ico: "🗝", kind: "command", cmd: "/rholang key generate",
-    section: "If you use a chain",
+    section: "If you use a chain", feature: "chain",
     hint: "a secp256k1 key held in this browser, wrapped by a passphrase — only a deploy needs one" },
   { label: "Claim your locker record", ico: "📇", kind: "command", cmd: "/rholang register",
-    section: "If you use a chain",
+    section: "If you use a chain", feature: "chain",
     hint: "the on-chain record that makes later lookups answer" },
   { label: "Record where a group lives on chain", ico: "📇", kind: "command", cmd: "/gov uri",
-    section: "If you use a chain",
+    section: "If you use a chain", feature: "chain",
     args: [{ prompt: "Which registry URI? (blank to see the one recorded)",
              example: "rho:id:…", optional: true }],
     hint: "a room is ephemeral and a registry entry is not — an admin records where the group was deployed" },
 ];
 
 const QUICK_ACTIONS: QuickAction[] = [
-  { label: "Ask", ico: "🙋", kind: "fill", cmd: "/ask ",
-    hint: "drops /ask into the box — routes to the facilitator when one is present, "
-        + "otherwise another AI agent; says so if no agent is in the room" },
-  { label: "Call", ico: "📞", kind: "call", hint: "start or leave a call" },
-  { label: "Record", ico: "⏺", kind: "record", hint: "record your screen with audio" },
-  { label: "Rholang", ico: "⛓", kind: "command", cmd: "/rholang eval",
-    hint: "write rholang and run it on an rnode — the editor offers Echo, Evaluate and Sign-and-deploy, "
-        + "so the choice is made once you can see the program. Needs an rnode: Other ▸ If you use a chain. "
-        + "Nothing else in the room does" },
-  { label: "Poll", ico: "🗳", kind: "command", cmd: "/poll new",
+  { label: "Call", ico: "📞", kind: "call", feature: "calls", hint: "start or leave a call" },
+  { label: "Poll", ico: "🗳", kind: "command", cmd: "/poll new", feature: "polls",
     args: [
       { prompt: "What are you deciding?", example: "Lunch — pizza, burgers or salad?" },
       { prompt: "Options, comma-separated — or blank, and let people add their own",
         example: "pizza, burgers, salad", optional: true, join: " | " },
     ],
     hint: "a group decision: approval or ranked-choice, tallied the same way on every peer" },
-  { label: "Estimate", ico: "📊", kind: "command", cmd: "/estimate new",
+  { label: "Estimate", ico: "📊", kind: "command", cmd: "/estimate new", feature: "estimates",
     args: [{ prompt: "What are you estimating?", example: "How many hours to finish the deploy?" }],
     hint: "a group number — median and spread, so one confident outlier cannot swing it" },
-  { label: "Commands", ico: "⌘", kind: "commands", hint: "every command there is" },
-  { label: "Other", ico: "▾", kind: "next", hint: "notes, and getting set up" },
+  { label: "Decision", ico: "✓", kind: "command", cmd: "/decide", feature: "decisions",
+    args: [{ prompt: "What did the room decide?", example: "Lunch is pizza" }],
+    hint: "records the decision as a room lemma — everyone sees it in Decisions" },
+  { label: "Ask", ico: "🙋", kind: "fill", cmd: "/ask ", feature: "assistant", requiresAgent: true,
+    hint: "drops /ask into the box — routes to the facilitator when one is present, "
+        + "otherwise another AI agent; says so if no agent is in the room" },
+  { label: "Record", ico: "⏺", kind: "record", feature: "record", hint: "record your screen with audio" },
+  { label: "Rholang", ico: "⛓", kind: "command", cmd: "/rholang eval", feature: "chain",
+    hint: "write rholang and run it on an rnode — the editor offers Echo, Evaluate and Sign-and-deploy, "
+        + "so the choice is made once you can see the program. Needs an rnode: Other ▸ If you use a chain. "
+        + "Nothing else in the room does" },
+  { label: "Commands", ico: "⌘", kind: "commands", feature: "command-browser", hint: "every command there is" },
+  { label: "Other", ico: "▾", kind: "next", feature: "other-menu", hint: "notes, and getting set up" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -420,9 +546,17 @@ export interface Palette {
   submitArg(): void;
   /** Abandon the collection, leaving nothing behind. */
   cancel(): void;
+  /** Re-apply experience-dependent visibility (Ask appeared, packs changed). */
+  refresh(): void;
 }
 
-export function createPalette(host: PaletteHost, menu: HTMLElement | null): Palette {
+export interface PaletteOptions {
+  /** The current experience. Defaults to Expert-all for tests and non-app callers. */
+  experience?: () => ExperienceState;
+}
+
+export function createPalette(host: PaletteHost, menu: HTMLElement | null, options: PaletteOptions = {}): Palette {
+  const experience = options.experience ?? (() => EXPERT_EXPERIENCE);
   let sel = -1;
   let matches: SlashCmd[] = [];
   /** The action currently asking for arguments, if any. */
@@ -588,7 +722,8 @@ export function createPalette(host: PaletteHost, menu: HTMLElement | null): Pale
   function show(filter: string, all = false): void {
     if (!menu) return;
     const f = filter.toLowerCase();
-    matches = all ? SLASH_COMMANDS.slice() : SLASH_COMMANDS.filter((c) => c.name.startsWith(f));
+    const exp = experience();
+    matches = SLASH_COMMANDS.filter((c) => c.name.startsWith(f) && commandVisible(c.name, exp, all));
     if (matches.length === 0) { hide(); return; }
     menu.innerHTML = "";
     addCloseBar();
@@ -611,8 +746,11 @@ export function createPalette(host: PaletteHost, menu: HTMLElement | null): Pale
     if (!menu) return;
     menu.innerHTML = "";
     addCloseBar();
+    const exp = experience();
+    const visible = OTHER_ACTIONS.filter((step) => featureVisible(step.feature, exp));
+    if (visible.length === 0) { hide(); return; }
     let section = "";
-    for (const step of OTHER_ACTIONS) {
+    for (const step of visible) {
       if (step.section && step.section !== section) {
         section = step.section;
         const head = document.createElement("div");
@@ -643,6 +781,12 @@ export function createPalette(host: PaletteHost, menu: HTMLElement | null): Pale
         // Named so a module that owns an action can find its own button —
         // recording repaints its one with the elapsed time.
         btn.dataset.action = a.label.toLowerCase();
+        // The tier/pack surface this action belongs to. Static CSS hides by
+        // `data-tier-min`; tiers.ts toggles `.qos-hidden` for packs; the
+        // agent-live rule hides Ask when no AI agent is in the room.
+        btn.dataset.feature = a.feature;
+        btn.dataset.tierMin = minTierFor(a.feature);
+        if (a.requiresAgent) btn.dataset.requiresAgent = "yes";
         btn.title = a.hint ?? "";
         const ico = document.createElement("span"); ico.className = "ico"; ico.textContent = a.ico;
         const lab = document.createElement("span"); lab.className = "act-label"; lab.textContent = a.label;
@@ -657,7 +801,9 @@ export function createPalette(host: PaletteHost, menu: HTMLElement | null): Pale
             case "record": host.toggleRecord(); return;
             case "commands":
               if (wasOpen) { hide(); return; }
-              sel = -1; show("", true); host.input.focus(); return;
+              // The current Experience's commands, not every tier's: `all` is
+              // reserved for /help --all and the Settings show-all toggle.
+              sel = -1; show("", false); host.input.focus(); return;
             case "next":
               if (wasOpen) { hide(); return; }
               showNext(); host.input.focus(); return;
@@ -732,5 +878,7 @@ export function createPalette(host: PaletteHost, menu: HTMLElement | null): Pale
       const pick = sel >= 0 ? matches[sel] : matches[0];
       if (pick) apply(pick);
     },
+
+    refresh() { applyExperienceToDocument(experience()); },
   };
 }
