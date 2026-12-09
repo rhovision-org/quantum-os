@@ -84,5 +84,19 @@ ok("invite carries name", m.nameFromInvite("https://x.io/q/#/my-room?name=My+Roo
 ok("legacy invite has no name", m.nameFromInvite("https://x.io/q/#room=cap:room:1") === null);
 ok("bare cap has no name", m.nameFromInvite("cap:room:1") === null);
 
+// suggested experience (an advisory tier= parameter on the invite)
+ok("invite carries a suggested tier",
+  m.tierFromInvite("https://x.io/q/#/my-room?name=My+Room&room=cap:room:1&tier=advanced") === "advanced");
+ok("an unknown tier is ignored",
+  m.tierFromInvite("https://x.io/q/#/r?room=cap:room:1&tier=medium") === null);
+ok("a bare cap has no tier", m.tierFromInvite("cap:room:1") === null);
+{
+  const tp = new URLSearchParams();
+  m.setInviteTier(tp, "expert");
+  ok("setInviteTier adds the parameter", tp.get("tier") === "expert");
+  m.setInviteTier(tp, null);
+  ok("setInviteTier removes it", tp.get("tier") === null);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

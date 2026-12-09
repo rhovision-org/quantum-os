@@ -63,9 +63,15 @@ const button = (label) => row.children.find((b) => b.dataset.action === label);
 // --- the toolbar itself ------------------------------------------------------
 const labels = row.children.map((b) => b.dataset.action);
 check("the room comes first and the catch-all closes",
-      labels.slice(0, 4).join(",") === "ask,call,record,rholang"
+      labels.slice(0, 5).join(",") === "call,poll,estimate,decision,ask"
       && labels[labels.length - 1] === "other", labels.join(","));
-check("it is a short toolbar", labels.length <= 8, `${labels.length} buttons`);
+check("it is a short toolbar", labels.length <= 9, `${labels.length} buttons`);
+check("actions carry the tier surface that owns them",
+      button("poll").dataset.tierMin === "simple"
+      && button("rholang").dataset.tierMin === "advanced"
+      && button("record").dataset.tierMin === "advanced",
+      [button("poll").dataset.tierMin, button("rholang").dataset.tierMin, button("record").dataset.tierMin].join(","));
+check("Ask is tied to the assistant surface", button("ask").dataset.feature === "assistant", button("ask").dataset.feature);
 
 // --- an action with no arguments just runs -----------------------------------
 button("rholang").fire("click");
@@ -76,7 +82,7 @@ input.value = ""; ran.length = 0;
 button("ask").fire("click");
 check("fill does not run anything itself", ran.length === 0, JSON.stringify(ran));
 check("fill does not start a guided collection", !palette.guiding(), "started guiding");
-check("fill leaves the command in the box to finish typing", input.value === "/facil ask ", input.value);
+check("fill leaves the command in the box to finish typing", input.value === "/ask ", input.value);
 
 // --- an action with arguments asks for them ----------------------------------
 ran.length = 0;
@@ -195,6 +201,18 @@ check("trust will not take an empty member", palette.guiding(), "moved on");
 input.value = "Ann"; palette.submitArg();
 input.value = "3";   palette.submitArg();
 check("trust is conferred from its answers", ran[0] === "/gov trust Ann 3", JSON.stringify(ran));
+
+// --- the Simple experience filters discovery, not capability ------------------
+const simpleMenu = el();
+const simple = mod.createPalette({
+  input, say: () => {}, toggleCall: () => {}, toggleRecord: () => {}, run: () => {},
+}, simpleMenu, {
+  experience: () => ({ tier: "simple", packs: new Set(), showAllCommands: false, legacyChoicePending: false }),
+});
+simple.onInput("/rhol");
+check("Simple autocomplete omits Expert commands", !simple.isOpen(), "opened");
+simple.onInput("/poll");
+check("Simple autocomplete keeps Simple commands", simple.isOpen(), "not open");
 
 console.log(failed === 0 ? "\npalette: all passed" : `\npalette: ${failed} FAILED`);
 process.exit(failed ? 1 : 0);
