@@ -2,6 +2,7 @@ name: Pareto efficiency (#393)
 
 on:
   pull_request:
+    branches: [work]
     types: [opened, edited, reopened, synchronize, ready_for_review]
 
 permissions: {}
@@ -64,6 +65,8 @@ jobs:
               (good.replace("Defer custom backend.", "- [ ]"), [FIELDS[1]]),
               (good.replace("Defer custom backend.", "N/A"), [FIELDS[1]]),
               ("", list(FIELDS)),
+              (good.replace("## The 20% Lever", "## The 20% Lever:"), [FIELDS[0]]),
+              (good.replace("## The 80% Deferred", "### The 80% deferred"), [FIELDS[1]]),
               (good.replace("## The 20% Lever", "## Other"), [FIELDS[0]]),
               ("```md\n" + good + "\n```", list(FIELDS)),
               (good + "\n## The 20% Lever\nSecond answer.", [FIELDS[0]]),
@@ -81,6 +84,8 @@ jobs:
           missing = check(body)
           if missing:
               print("Missing, duplicate or placeholder Pareto sections: " + ", ".join(missing))
+              for field in missing:
+                  print(f"Expected exactly one non-placeholder section headed: ## {field}")
               sys.exit(1)
           print("PASS: both Pareto sections completed; substance requires review")
           PY
