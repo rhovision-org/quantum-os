@@ -1,0 +1,91 @@
+name: Pareto efficiency (#393)
+
+on:
+  pull_request:
+    branches: [work]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  pareto-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      # No checkout, secrets, write permissions or interpolation of PR text.
+      # This is a compliance check, not an authorization or branch-protection rule.
+      - name: Validate PR declarations
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          FIELDS = ("The 20% Lever", "The 80% Deferred")
+          PLACEHOLDER = re.compile(r"(?i)^(?:tbd|todo|n/?a|none|pending|fill(?: this)? in|\.{2,}|[-_?]+)[.! ]*$")
+
+          def check(body):
+              body = re.sub(r"<!--.*?(?:-->|$)", "", body or "", flags=re.S)
+              sections = {field: [] for field in FIELDS}
+              seen = {field: 0 for field in FIELDS}
+              current = None
+              fence = None
+              for line in body.splitlines():
+                  # A heading inside a fenced example is not a PR declaration.
+                  match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+                  if match:
+                      marker, tail = match.groups()
+                      if fence is None:
+                          fence = marker
+                      elif marker[0] == fence[0] and len(marker) >= len(fence) and not tail.strip():
+                          fence = None
+                      continue
+                  if fence is not None:
+                      continue
+                  heading = re.match(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$", line)
+                  if heading:
+                      title = heading.group(1).strip()
+                      current = title if title in sections else None
+                      if current:
+                          seen[current] += 1
+                  elif current:
+                      value = re.sub(r"^\s*(?:[-*+]\s+|\d+\.\s+)?(?:\[[ xX]\]\s*)?", "", line).strip()
+                      value = value.strip("*_` ")
+                      if value and not PLACEHOLDER.fullmatch(value):
+                          sections[current].append(value)
+              return [field for field in FIELDS if seen[field] != 1 or not sections[field]]
+
+          good = "## The 20% Lever\nReuse existing primitive.\n## The 80% Deferred\nDefer custom backend."
+          cases = [
+              (good, []),
+              (good.replace("Reuse existing primitive.", "<!-- answer -->"), [FIELDS[0]]),
+              (good.replace("Defer custom backend.", "- TBD"), [FIELDS[1]]),
+              (good.replace("Defer custom backend.", "- [ ]"), [FIELDS[1]]),
+              (good.replace("Defer custom backend.", "N/A"), [FIELDS[1]]),
+              ("", list(FIELDS)),
+              (good.replace("## The 20% Lever", "## The 20% Lever:"), [FIELDS[0]]),
+              (good.replace("## The 80% Deferred", "### The 80% deferred"), [FIELDS[1]]),
+              (good.replace("## The 20% Lever", "## Other"), [FIELDS[0]]),
+              ("```md\n" + good + "\n```", list(FIELDS)),
+              (good + "\n## The 20% Lever\nSecond answer.", [FIELDS[0]]),
+              (good.replace("Reuse existing primitive.", "<!-- hidden\ncomment -->\nReuse /grant."), []),
+              (good.replace("Reuse existing primitive.", "## Unrelated\nNot a lever."), [FIELDS[0]]),
+              (good.replace("Reuse existing primitive.", "Reuse $(printf data); no execution."), []),
+          ]
+          for n, (body, expected) in enumerate(cases, 1):
+              actual = check(body)
+              if actual != expected:
+                  raise SystemExit(f"Pareto parser regression {n}: {actual!r} != {expected!r}")
+          print(f"PASS: {len(cases)} Pareto parser cases")
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+              body = json.load(event)["pull_request"].get("body")
+          missing = check(body)
+          if missing:
+              print("Missing, duplicate or placeholder Pareto sections: " + ", ".join(missing))
+              for field in missing:
+                  print(f"Expected exactly one non-placeholder section headed: ## {field}")
+              sys.exit(1)
+          print("PASS: both Pareto sections completed; substance requires review")
+          PY
