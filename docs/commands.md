@@ -10,6 +10,13 @@ Type these in the chat input after connecting. The `/help` list is shown automat
 startup. Commands marked **shared** broadcast their output to all peers in the room;
 **[direct]** ones address one peer.
 
+**Availability by Experience.** The page can be shown as **Simple**, **Advanced** or
+**Expert** (Settings → Experience; see [experience-tiers.md](experience-tiers.md)).
+`/help` lists the commands the current tier offers and `/help --all` lists everything;
+the tier filters *discovery*, not capability — every command below still runs when typed
+at any tier. Simple's click-through decision tools are `/poll`, `/estimate`, `/decide`
+and `/ask`.
+
 ---
 ### `/help`
 Lists all available commands.
@@ -392,6 +399,23 @@ Output (peers see):
 ·   cap:fork-b:024602460246024602460246…
 ·   run /zfa cap:fork-b:… to verify
 ```
+
+### `/decide <what the room decided>` [shared]
+Alias `/decision`. Records a decision as a room lemma *without* exposing the twist
+grammar — the Simple experience's click-through decision. The capability is
+auto-allocated deterministically from the sentence, so every peer derives the same
+record; names are first-write-wins like any lemma.
+
+- The **Decision** toolbar button asks for the sentence and runs the same path.
+- A closed poll card offers **"✓ Record this decision"**, which derives the statement
+  and handle from the poll itself (`decisionFor(poll)` in `polls.ts`), so every peer
+  agrees and a reload can show "recorded".
+- Simple's **Decisions** panel lists only these entries; Advanced and Expert see the
+  underlying lemma with its twists and capability. The `decision` flag rides the
+  `lemma` / `sync-lemmas` envelope and is cosmetic — never part of the immutability
+  check (only `twists` is).
+- A non-decision lemma already holding the chosen name is refused rather than
+  overwritten.
 
 ### `/lemma <claim> [| <twists>]` [shared]
 Names a logical claim so peers can reference it by `@name` in any command. Lemmas sync to all peers when registered and persist to `localStorage` per room URL — they survive page reloads.
