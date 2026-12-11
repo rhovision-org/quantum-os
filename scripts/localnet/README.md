@@ -51,12 +51,24 @@ the exact Rholo revision in `build-rhogov-node.sh` (the merge of Rholo #727) and
 builds it with that revision's Rust toolchain and `Cargo.lock`. The binary is
 cached under `${XDG_CACHE_HOME:-$HOME/.cache}/quantum-os/rhogov-rnode` or in
 `QOS_RNODE_CACHE`. The runner checks the embedded commit and prints the binary's
-SHA-256 at startup. An `RNODE` override must report the same pinned revision.
+SHA-256 at startup using `sha256sum` or, on systems such as macOS,
+`shasum -a 256`. An `RNODE` override must report the same pinned revision.
+The two flags may be supplied in either order; unknown or duplicate arguments
+fail before building or modifying a data directory.
 
 This mode uses the funded fixture keys and its own default data directory
 (`~/.rnode-rhogov-local`). Use a disposable directory as shown above for tests
 and stop any other local node using the same ports before starting it. Use the
 default invocation at the top of this page for the legacy `/rholang` tools.
+
+RhoGov #143 pins Quantum OS fixture commit
+`86277d2f2923c6e6dd67c7b0255a7f02e6e0db29`. Land #419 through `work`
+with a merge commit and retain that ancestor in the subsequent `work` → `main`
+sync. Do not squash/rebase away the pinned commit; if history must change,
+coordinate the replacement pin with RhoGov before its PR merges.
+
+The offline runner regression is `bash scripts/localnet/test-run-node.sh` from
+the repository root. It uses a stub node and disposable inputs, not a live chain.
 
 ## The files
 

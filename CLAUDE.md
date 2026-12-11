@@ -493,6 +493,13 @@ gh pr create --base main --head "sync/main-$(date +%Y%m%d)" \
 gh pr merge <n> --merge        # deletes sync/main-YYYYMMDD; work survives
 ```
 
+Preserve cross-repository fixture pins when landing feature PRs and release syncs.
+For #419, RhoGov #143 pins `86277d2f2923c6e6dd67c7b0255a7f02e6e0db29`;
+merge rather than squash/rebase that history. Include the pin in the release
+sync PR body and verify it is an ancestor of the proposed sync head. If a
+replacement pin is unavoidable, coordinate it with RhoGov before #143 lands.
+
+
 If `work` is ever deleted anyway, recreate it at `main`'s tip and retarget open PRs back:
 
 ```bash
