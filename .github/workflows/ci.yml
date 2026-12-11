@@ -73,6 +73,8 @@ jobs:
       # The macro language is plain JS so it runs under node with no build,
       # which is the whole reason it is plain JS: its tests are the only ones
       # covering the two lexers and the expander.
+      - name: Localnet launcher regression
+        run: bash scripts/localnet/test-run-node.sh
       - name: Macro language selftest
         run: node packages/browser/src/macro-lang.js --selftest
 

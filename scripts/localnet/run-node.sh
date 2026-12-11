@@ -9,6 +9,8 @@
 # PATH symlink. Set RNODE=/path/to/rnode to run a different build against the
 # same genesis, which is how a candidate rnode gets tested before it replaces
 # bin/rnode.
+# Pass --rhogov for the pinned D-1 HTTP fixture used by RhoGov;
+# --rhogov and --fresh may appear in either order.
 #
 # The flags are not decoration; each one earns its place:
 #
@@ -44,8 +46,43 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-DATA_DIR="${QOS_RNODE_DATA:-$HOME/.rnode-local}"
-RNODE="${RNODE:-$(cd ../.. && pwd)/bin/rnode}"
+usage_error() {
+  printf 'run-node.sh: %s\nUsage: bash run-node.sh [--rhogov] [--fresh]\n' "$1" >&2
+  exit 2
+}
+
+# Validate the complete argument list before building or touching either data dir.
+rhogov=false
+fresh=false
+for arg in "$@"; do
+  case "$arg" in
+    --rhogov)
+      if $rhogov; then usage_error "duplicate --rhogov"; fi
+      rhogov=true ;;
+    --fresh)
+      if $fresh; then usage_error "duplicate --fresh"; fi
+      fresh=true ;;
+    *) usage_error "unknown argument: $arg" ;;
+  esac
+done
+
+if $rhogov; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    checksum=(sha256sum)
+  elif command -v shasum >/dev/null 2>&1; then
+    checksum=(shasum -a 256)
+  else
+    echo "run-node.sh: SHA-256 utility required (sha256sum or shasum)" >&2
+    exit 1
+  fi
+  DATA_DIR="${QOS_RNODE_DATA:-$HOME/.rnode-rhogov-local}"
+  RNODE=$(bash build-rhogov-node.sh)
+  "$RNODE" --version 2>/dev/null
+  "${checksum[@]}" "$RNODE"
+else
+  DATA_DIR="${QOS_RNODE_DATA:-$HOME/.rnode-local}"
+  RNODE="${RNODE:-$(cd ../.. && pwd)/bin/rnode}"
+fi
 KEY="$(grep '^validator=' pk.txt | cut -d= -f2)"
 DEPLOYER_KEY="${DEPLOYER_KEY-$(grep '^deployer=' pk.txt | cut -d= -f2)}"
 
@@ -61,7 +98,7 @@ echo "rnode: $RNODE"
 # against the existing chain and see if it reads it), which --fresh defeats.
 # So --fresh does not delete: it MOVES the old data dir aside to a timestamped
 # .bak, keeping the last few, so a genesis you didn't mean is recoverable.
-if [ "${1:-}" = "--fresh" ]; then
+if $fresh; then
   if [ -d "$DATA_DIR" ]; then
     bak="$DATA_DIR.bak-$(date +%Y%m%d-%H%M%S)"
     echo "--fresh: moving $DATA_DIR -> $bak (not deleting)"
@@ -79,6 +116,13 @@ cp wallet.txt "$DATA_DIR/genesis/wallets.txt"
 faucet=()
 if [ -n "$DEPLOYER_KEY" ]; then faucet=(--deployer-private-key "$DEPLOYER_KEY"); fi
 
+validator=(--validator-private-key "$KEY")
+if $rhogov; then
+  key_file="$DATA_DIR/genesis/validator.key"
+  (umask 077; printf '%s\n' "$KEY" > "$key_file")
+  validator=(--validator-private-key-path "$key_file")
+fi
+
 exec "$RNODE" run -s \
   --dev-mode "${faucet[@]}" \
   --autopropose \
@@ -88,4 +132,4 @@ exec "$RNODE" run -s \
   --data-dir "$DATA_DIR" \
   --bonds-file "$DATA_DIR/genesis/bonds.txt" \
   --wallets-file "$DATA_DIR/genesis/wallets.txt" \
-  --validator-private-key "$KEY"
+  "${validator[@]}"
