@@ -1,5 +1,9 @@
 # quantum-os
 
+> **The rhovision vision: decentralized collective intelligence, so that humanity acts with collective intelligence rather than collective stupidity.** QuantumOS is where groups put that into practice.
+>
+> **Trials first: help your group make better decisions.** We are starting decision trials on the Playground now. See [Trials: testing collective intelligence](docs/trials.md) and the [trials gate (#420)](https://github.com/rhovision-org/quantum-os/issues/420) for what is ready, what is next, and how a group can take part.
+
 **In summary:**
 
 QuantumOS (QOS) is a P2P Slack or Discord designed for making group decisions and deploying group resources, with a Rholo interface for when consensus needs to be publicly recorded and resources need to be exchanged.
@@ -16,7 +20,7 @@ Peer-to-peer QuantumOS running in the browser. ZFA kernel in Rust/WASM, WebRTC d
 
 **[Open a room →](https://rhovision-org.github.io/quantum-os/)** · **[My room →](MyRoom.md)** · **[Syllogism Demo →](SyllogismDemo.md)** · **[Promissory Note Demo →](PromissoryNoteDemo.md)** · **[Atomic Swap Demo →](AtomicSwapDemo.md)** · **[Token Exchange Demo →](ExchangeDemo.md)** · **[Multisig Demo →](MultisigDemo.md)** · **[Dining Philosophers Demo →](DiningPhilosophersDemo.md)** · **[RhoQu Macro Demo →](RhoQuDemo.md)** · **[Optimization Demo →](OptimizationDemo.md)** · **[Consensus →](Consensus.md)** · **[EIES legacy →](EIES_Legacy.md)** · **[Security →](SECURITY.md)** · **[New issue →](https://github.com/rhovision-org/quantum-os/issues/new)**
 
-**Group processes:** **[User Guide →](User_Guide.md)** · **[Developer Guide (build agents) →](Developer_Guide.md)** · **[MacRhoLang — write your own commands →](MacRhoLang.md)** · **[Group Decisions →](Group_Decisions.md)** · **[QOS process orchestration (gate #264) →](docs/qos-process.md)** · **[Quantum Problem Solver →](Collective_Optimization.md)** · **[Governance (liquid democracy) →](Governance.md)** · **[Room Best Practices →](Room_Best_Practices.md)** · **[Live Testing (2+ people) →](Live_Testing.md)** · **[RhoQuCalc Macros — protocols as verified ρ-processes →](RhoQuCalc_Macros.md)**
+**Group processes:** **[User Guide →](User_Guide.md)** · **[Developer Guide (build agents) →](Developer_Guide.md)** · **[MacRhoLang — write your own commands →](MacRhoLang.md)** · **[Group Decisions →](Group_Decisions.md)** · **[QOS process orchestration (gate #264) →](docs/qos-process.md)** · **[Quantum Problem Solver →](Collective_Optimization.md)** · **[Governance (liquid democracy) →](Governance.md)** · **[Room Best Practices →](Room_Best_Practices.md)** · **[Live Testing (2+ people) →](Live_Testing.md)** · **[Trials — testing collective intelligence (with an observer) →](docs/trials.md)** · **[RhoQuCalc Macros — protocols as verified ρ-processes →](RhoQuCalc_Macros.md)**
 
 **Case studies:** **[Multi-Stakeholder Governance →](GovernanceCaseStudy.md)** · **[Collaborative Learning →](CollaborativeLearningCaseStudy.md)** · **[Specialist Closure Room →](SpecialistRoomCaseStudy.md)** · **[Framework Self-Inquiry (draft) →](SelfInquiryCaseStudy.md)**
 
@@ -24,10 +28,10 @@ Peer-to-peer QuantumOS running in the browser. ZFA kernel in Rust/WASM, WebRTC d
 
 | You are… | Start here | Then |
 |---|---|---|
-| **Using it** — joining a room, deciding things together | **[Open a room](https://rhovision-org.github.io/quantum-os/)** · [User Guide](User_Guide.md) · [My Room](MyRoom.md) | [Group Decisions](Group_Decisions.md) · [Governance](Governance.md) · [Room Best Practices](Room_Best_Practices.md) · the demos below |
+| **Using it** — joining a room, deciding things together | **[Open a room](https://rhovision-org.github.io/quantum-os/)** · [User Guide](User_Guide.md) · [My Room](MyRoom.md) · [Experience tiers](docs/experience-tiers.md) | [Group Decisions](Group_Decisions.md) · [Governance](Governance.md) · [Room Best Practices](Room_Best_Practices.md) · the demos below |
 | **Building it** — compiling, running a node, the wire contracts | [Quick Start](#quick-start) · [Build commands](#build-commands) · **[docs/architecture.md](docs/architecture.md)** | [docs/connection.md](docs/connection.md) · [docs/commands.md](docs/commands.md) · [SECURITY.md](SECURITY.md) · [Testing](#testing) |
 | **Extending it** — agents, macros, a chain behind the room | [Developer Guide](Developer_Guide.md) · [scripts/qos-cli](scripts/qos-cli/README.md) | [MacRhoLang](MacRhoLang.md) · [docs/rholang.md](docs/rholang.md) · [scripts/localnet](scripts/localnet/README.md) · **[The public testnet](https://github.com/rhovision-org/rholo/blob/dev/docs/src/node/testnet.md)** (the live net: hosts, genesis, the verified onboarding path, r-wallet) · [CLAUDE.md](CLAUDE.md) (the per-feature module map) |
-| **Understanding it** — why ZFA is the security model, the proofs | [Manifesto](Manifesto.md) · **[quantum-logical-framework](https://github.com/rhovision-org/quantum-logical-framework)** (Lean 4, 218 modules, zero `sorry`) | [Consensus](Consensus.md) · [Collective Optimization](Collective_Optimization.md) · [RhoQuCalc Macros](RhoQuCalc_Macros.md) · [Related](#related) |
+| **Understanding it** — why ZFA is the security model, the proofs | **[Where the quantum is](docs/the-quantum.md)** (the four ideas behind it, across repos) · [Manifesto](Manifesto.md) · **[quantum-logical-framework](https://github.com/rhovision-org/quantum-logical-framework)** (Lean 4, 218 modules, zero `sorry`) | [Consensus](Consensus.md) · [Collective Optimization](Collective_Optimization.md) · [RhoQuCalc Macros](RhoQuCalc_Macros.md) · [Related](#related) |
 | **Planning it** — what is designed but not yet code | [Roadmap](#roadmap--what-is-design-not-code) | the [`feature`](https://github.com/rhovision-org/quantum-os/issues?q=is%3Aissue+is%3Aopen+label%3Afeature) issues |
 
 Everything linked from the first four rows is **running code or a verified proof**; the last row is the only place a design lives without an implementation behind it.
@@ -55,8 +59,8 @@ The room URL encodes a ZFA capability token in the hash (`#room=cap:room:…`). 
 **A QuantumOS room optimizes the way a quantum annealer actually does — by relaxing toward a low-energy consensus, not by "trying every answer at once."** Many minds (human *and* AI) propose candidates in parallel; the room scores them cheaply and **trust-weighted**; a facilitator lowers the "temperature" each round — explore wide early, refine the leader late — until the room settles on a ZFA-balanced closure and records it with `/lemma` + `/persist`. That is a physically faithful metaheuristic: the [Quantum Logical Framework](https://github.com/rhovision-org/quantum-logical-framework) says the substrate itself selects by closure / least free action (`ΔF = −log 2` per event), and the room realizes that same selection principle at the *logical* layer where human-meaningful problems live.
 
 - **`/facil optimize <objective + constraints>`** — an AI facilitator runs a round: proposes candidates, suggests the scoring step (`/estimate` or `/poll`), and on the next call refines the leaders (the *anneal*) toward `/probe` → `/lemma`.
-- **`/search [position]`** — the possibility step made literal, and **the search is the experiment**: the browser enumerates the admissible **next closures** from the room's current QuCalc position — the a-priori possibility space the room is annealing over — and asks the substrate which of them close from *here* (truth divination; truth is what closes). A port of the [QLF reference](https://github.com/rhovision-org/quantum-logical-framework/blob/main/QucalcSearch.md), run locally — no service. Bare `/search` runs one enumeration over every peer's position with shared listeners — a **meeting of minds**, the room reading its own possibility space.
-- **`/solve [position]`** — the selection step: **`/search` renders every way to close; `/solve` finds the solution, or the path to it.** It picks the one closure the substrate takes by a deterministic least-free-action cascade (so every peer agrees), widening the horizon until something closes; on a miss it reports the residual — what a completion still owes.
+- **`/search [position]`** — the possibility step made literal, and **the search is the experiment**: the browser enumerates the admissible **next closures** from the room's current QuCalc position — the a-priori possibility space the room is annealing over — and asks the substrate which of them close from *here* (truth divination; truth is what closes, in QLF's sense of a closure receipt: logical closure, not evidence about the world — [cooperative closure](docs/cooperative-closure.md#what-a-shared-solve-is-and-is-not)). A port of the [QLF reference](https://github.com/rhovision-org/quantum-logical-framework/blob/main/QucalcSearch.md), run locally — no service. Bare `/search` runs one enumeration over every peer's position with shared listeners — a **meeting of minds**, the room reading its own possibility space.
+- **`/solve [position]`** — the selection step: **`/search` renders every way to close; `/solve` finds the solution, or the path to it.** It picks the one closure the substrate takes by a deterministic least-free-action cascade (so every peer agrees), widening the horizon until something closes; on a miss it reports the residual — what a completion still owes. A shared `/solve` is logical closure; it is evidence only with an observation in its provenance.
 - **Why a room, not a QPU:** runs in a browser with nothing to cool; takes the problem in plain language (no lossy QUBO/Ising encoding); handles soft, qualitative, evolving objectives an energy function can't express; and every step is explainable and dyncap-auditable — a trust-weighted decision trail, not a black-box bitstring.
 
 **Honest scope:** like every metaheuristic — and like a real annealer — it finds *good* solutions, not provably optimal ones; it is not an NP solver. Full method, worked example, and the QLF grounding: **[Collective Optimization →](Collective_Optimization.md)** · runnable demo (a room session converging to the brute-force TSP optimum): **[OptimizationDemo.md →](OptimizationDemo.md)** (`node scripts/qos-cli/optimize-demo.mjs`).
@@ -76,7 +80,7 @@ and the source file behind it, is in [docs/commands.md](docs/commands.md)**. By 
 | Identity & room | `/name` `/password` `/login` `/id` `/room` `/conn` `/ice` `/dyncap` | [SECURITY.md](SECURITY.md) · [docs/connection.md](docs/connection.md) |
 | QLF kernel | `/braket` `/qucalc` `/conj` `/coupling` `/zfa` `/cap` `/search` `/solve` | [Collective_Optimization.md](Collective_Optimization.md) |
 | Claims & value | `/lemma` `/grant` `/request` `/pass` `/note` `/rdv` `/persist` `/forget` | [PromissoryNoteDemo.md](PromissoryNoteDemo.md) · [AtomicSwapDemo.md](AtomicSwapDemo.md) |
-| Deciding | `/poll` `/estimate` `/probe` `/gov` `/channel` | [Group_Decisions.md](Group_Decisions.md) · [Governance.md](Governance.md) · [Consensus.md](Consensus.md) |
+| Deciding | `/poll` `/estimate` `/probe` `/gov` `/channel` | [Group_Decisions.md](Group_Decisions.md) · [Governance.md](Governance.md) · [Consensus.md](Consensus.md) · [Voluntary collective intelligence charter](docs/collective-intelligence.md) |
 | Processes | `/qos` `/ps` `/kill` | [docs/qos-process.md](docs/qos-process.md) · [docs/os-roadmap.md](docs/os-roadmap.md) |
 | Agents | `/agent` (`add` · `grant` · `fork`) `/ask` `/facil` `/scribe` `/skeptic` `/observer` `/greeter` | [docs/agents-from-claude.md](docs/agents-from-claude.md) · [scripts/qos-cli/README.md](scripts/qos-cli/README.md) · [skills](scripts/qos-cli/skills/README.md) · [AI providers](scripts/qos-cli/ai-providers/README.md) |
 | Personal goals | `/goal` | [docs/success-frameworks.md](docs/success-frameworks.md) · [docs/success-charter.md](docs/success-charter.md) |
@@ -239,8 +243,17 @@ is the room's persistence layer, not a server. Full docs: **[scripts/qos-cli/REA
 Everything above runs. These are written down but **not implemented**; each is tracked by an
 issue, and a design document says so in its first lines:
 
+> **Direction update (approved 2026-12-02, changes coming soon):** QuantumOS is organized
+> around cooperative intelligence — ease of participation, cooperative synthesis, agency,
+> trustworthy closure and resilience. Recovery, security and capability integrity are
+> release gates; agreement is not evidence of truth. Read the
+> [approved direction](docs/cooperative-intelligence.md) and its
+> [coordination thread](https://github.com/rhovision-org/quantum-os/issues/388).
+
 | Design | Doc | Issue |
 |---|---|---|
+| Cooperative intelligence — approved direction, priorities and release gates | [docs/cooperative-intelligence.md](docs/cooperative-intelligence.md) | [#388](https://github.com/rhovision-org/quantum-os/issues/388) · [#387](https://github.com/rhovision-org/quantum-os/issues/387) |
+| Factorial experiments for cooperative intelligence | [docs/factorial-experiments.md](docs/factorial-experiments.md) | [#390](https://github.com/rhovision-org/quantum-os/issues/390) · [#322](https://github.com/rhovision-org/quantum-os/pull/322) |
 | QOS/1 — QuantumOS as a full operating system (kernel ABI, scheduler, VFS, shell, devices) | [docs/os-roadmap.md](docs/os-roadmap.md) · [docs/os-abi.md](docs/os-abi.md) | [#276](https://github.com/rhovision-org/quantum-os/issues/276) |
 | Libraries of audio and video built in a room | [Media_Libraries.md](Media_Libraries.md) | [#99](https://github.com/rhovision-org/quantum-os/issues/99) |
 | Cross-shard CapTP: revocable proxies, promise pipelining (Layer 2; Layer 1 in draft) | [CapabilityTransport.md](CapabilityTransport.md) | [#173](https://github.com/rhovision-org/quantum-os/issues/173) · [#107](https://github.com/rhovision-org/quantum-os/issues/107) |

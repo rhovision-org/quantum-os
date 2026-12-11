@@ -21,6 +21,13 @@ import path from "node:path";
 import { generateCapability, validateCapability, parseTwists, achievesZfa } from "./zfa.mjs";
 import { verifyEnvelope, serializeChain, deserializeChain } from "./dyncap.mjs";
 
+import { createMembershipProtocol, membershipScope, signedGroupId }
+  from "../../packages/browser/src/group-membership-core.mjs";
+import { digest, verifyRoomRecord } from "./room-records.mjs";
+
+const { bindMembershipPeer, delegationApplies, groupFromRoot, mergeMembership, mergeMembershipSnapshot } =
+  createMembershipProtocol({ digest, verifyRoomRecord });
+
 /** Envelope kinds the carrier must dyncap-sign for the state it re-serves to be trusted. */
 export const MEMORY_SIGNED_KINDS = ["sync-lemmas", "sync-currencies", "sync-series", "sync-gov", "lemma", "note-declare"];
 
@@ -80,12 +87,13 @@ const groups = new Map(Object.entries(readJSON(groupsPath, {})));         // gro
 const chains = deserializeChain(fs.existsSync(chainsPath) ? fs.readFileSync(chainsPath, "utf8") : "{}");
 const retracted = new Set(readJSON(retractedPath, []));                  // canonical lemma names + "group:<id>" retracted by their owner
 const peerNames = new Map();
+const peerKeys = new Map();
 const persistLemmas = () => writeJSON(lemmasPath, Object.fromEntries(lemmas));
 const persistCurrencies = () => writeJSON(currenciesPath, Object.fromEntries(currencies));
 const persistSeries = () => writeJSON(seriesPath, Object.fromEntries(seriesTerms));
 const persistGroups = () => writeJSON(groupsPath, Object.fromEntries(groups));
 const persistRetracted = () => writeJSON(retractedPath, [...retracted]);
-const groupIsAdmin = (g, peerId) => peerId === g.creator || g.members?.[peerId]?.role === "admin";
+const groupIsAdmin = (g, peerId) => g.members?.[peerId]?.role === "admin" || (!g.membership && peerId === g.creator);
 const persistChains = () => writeJSON(chainsPath, JSON.parse(serializeChain(chains)));
 const transcribe = (from, msg) => { try { fs.mkdirSync(roomDir, { recursive: true }); fs.appendFileSync(transcriptPath, JSON.stringify({ t: new Date().toISOString(), from, msg }) + "\n"); } catch {} };
 
@@ -147,7 +155,7 @@ function serveStateTo(peerId) {
   signedSend(peerId, { kind: "sync-lemmas", entries: [...lemmas.entries()].map(([name, e]) => ({ name, twists: e.twists, who: e.who, cap: e.cap, dyncap: e.dyncap })) });
   signedSend(peerId, { kind: "sync-currencies", entries: [...currencies.values()] });
   if (seriesTerms.size) signedSend(peerId, { kind: "sync-series", entries: [...seriesTerms.values()] });
-  if (groups.size) signedSend(peerId, { kind: "sync-gov", groups: [...groups.values()] });
+  for (const group of groups.values()) signedSend(peerId, { kind: "sync-gov", groups: [group] });
 }
 
 async function verifyChain(from, d) {
@@ -207,30 +215,37 @@ function ingestSeries(e, fromName, senderAnchor, requireIssuer) {
 function mergeGroup(raw) {
   if (!raw || typeof raw !== "object") return false;
   const id = String(raw.id ?? ""); if (!id || retracted.has("group:" + id)) return false;
-  const ex = groups.get(id);
+  let ex = groups.get(id);
+  const added = !ex;
   if (!ex) {
-    groups.set(id, {
-      id, name: String(raw.name ?? ""), creator: String(raw.creator ?? ""), creatorLabel: String(raw.creatorLabel ?? "?"),
-      createdAt: raw.createdAt ?? 0,
-      members: (raw.members && typeof raw.members === "object") ? raw.members : {},
-      delegations: (raw.delegations && typeof raw.delegations === "object") ? raw.delegations : {},
-      topicDelegations: (raw.topicDelegations && typeof raw.topicDelegations === "object") ? raw.topicDelegations : {},
-      issues: Array.isArray(raw.issues) ? raw.issues : [],
-      ...(typeof raw.treasury === "string" ? { treasury: raw.treasury } : {}),
-      ...(typeof raw.kudos === "string" ? { kudos: raw.kudos } : {}),
-      ...(raw.vaults && typeof raw.vaults === "object" ? { vaults: raw.vaults } : {}),
-    });
-    return true;
+    if (signedGroupId(id)) {
+      ex = groupFromRoot(roomId, id, raw.membership?.root);
+      if (!ex) return false;
+    } else {
+      ex = { id, name: String(raw.name ?? ""), creator: String(raw.creator ?? ""),
+        creatorLabel: String(raw.creatorLabel ?? "?"), createdAt: raw.createdAt ?? 0,
+        members: raw.membership?.baseline ?? raw.members ?? {}, delegations: {}, issues: [] };
+    }
+    groups.set(id, ex);
   }
-  let changed = false;
-  for (const [pid, m] of Object.entries((raw.members && typeof raw.members === "object") ? raw.members : {})) {
-    const cur = ex.members?.[pid]; if (!cur || (m.at ?? 0) > (cur.at ?? 0)) { (ex.members ??= {})[pid] = m; changed = true; }
+  for (const [peer, key] of peerKeys) bindMembershipPeer(ex, peer, key);
+  const evidence = [
+    ...(Array.isArray(raw.membership?.records) ? raw.membership.records : []),
+    ...(Array.isArray(raw.membership?.deferred) ? raw.membership.deferred.slice(0,64) : []),
+  ];
+  let changed = mergeMembershipSnapshot(ex, roomId, evidence) || added;
+  if (!ex.membership) {
+    for (const [pid, m] of Object.entries(raw.members ?? {})) {
+      if (!m || ["__proto__", "constructor", "prototype"].includes(pid)) continue;
+      const cur = ex.members[pid];
+      if (!cur || (m.at ?? 0) > (cur.at ?? 0)) { ex.members[pid] = m; changed = true; }
+    }
   }
   for (const [pid, dl] of Object.entries((raw.delegations && typeof raw.delegations === "object") ? raw.delegations : {})) {
-    const cur = ex.delegations?.[pid]; if (dl?.delegate && (!cur || (dl.at ?? 0) > (cur.at ?? 0))) { (ex.delegations ??= {})[pid] = dl; changed = true; }
+    const cur = ex.delegations?.[pid]; if (dl && delegationApplies(ex, pid, dl) && (!cur || (dl.at ?? 0) > (cur.at ?? 0))) { (ex.delegations ??= {})[pid] = dl; changed = true; }
   }
   for (const [iid, mp] of Object.entries((raw.topicDelegations && typeof raw.topicDelegations === "object") ? raw.topicDelegations : {})) {
-    for (const [pid, dl] of Object.entries(mp || {})) { const cur = ex.topicDelegations?.[iid]?.[pid]; if (dl?.delegate && (!cur || (dl.at ?? 0) > (cur.at ?? 0))) { ex.topicDelegations ??= {}; (ex.topicDelegations[iid] ??= {})[pid] = dl; changed = true; } }
+    for (const [pid, dl] of Object.entries(mp || {})) { const cur = ex.topicDelegations?.[iid]?.[pid]; if (dl && delegationApplies(ex, pid, dl) && (!cur || (dl.at ?? 0) > (cur.at ?? 0))) { ex.topicDelegations ??= {}; (ex.topicDelegations[iid] ??= {})[pid] = dl; changed = true; } }
   }
   for (const i of Array.isArray(raw.issues) ? raw.issues : []) {
     const iid = String(i.id ?? ""); if (!iid) continue;
@@ -275,14 +290,56 @@ async function ingest(from, d) {
     // Governance: persist + re-serve groups so they survive when every browser
     // leaves. Mutations are gated like the browser (admin by peerId; delegations
     // self-signed). The daemon stores state only — no tally/resolver.
+    case "gov-identity": {
+      const record = d.record;
+      if (record?.data?.kind !== "peer" || record.data.peer !== from ||
+          !verifyRoomRecord(membershipScope(roomId), record) ||
+          (peerKeys.has(from) && peerKeys.get(from) !== record.author)) break;
+      peerKeys.set(from, record.author);
+      let changed = false;
+      for (const g of groups.values()) {
+        const previous = Object.values(g.members).find(member => member.roomKey === record.author);
+        if (previous && previous.peerId !== from && !g.members[from]) {
+          const oldId = previous.peerId;
+          delete g.members[oldId];
+          g.members[from] = { ...previous, peerId: from };
+          if (g.creator === oldId) g.creator = from;
+          for (const rows of [g.delegations, ...Object.values(g.topicDelegations ?? {})]) {
+            if (rows[oldId]) { rows[from] = rows[oldId]; delete rows[oldId]; }
+            for (const row of Object.values(rows)) if (row.delegate === oldId) row.delegate = from;
+          }
+          changed = true;
+        } else changed = bindMembershipPeer(g, from, record.author) || changed;
+      }
+      if (changed) persistGroups();
+      break;
+    }
     case "group-open": {
       const id = String(d.id ?? "");
       if (!id || groups.has(id) || retracted.has("group:" + id)) break;
-      groups.set(id, { id, name: String(d.name ?? ""), creator: from, creatorLabel: String(d.creatorLabel ?? fromName), createdAt: typeof d.createdAt === "number" ? d.createdAt : 0, members: { [from]: { peerId: from, role: "admin", label: String(d.creatorLabel ?? fromName), at: 0 } }, delegations: {}, topicDelegations: {}, issues: [] });
-      persistGroups(); log(`+group "${groups.get(id).name}"`); break;
+      const rootGroup = signedGroupId(id) ? groupFromRoot(roomId, id, d.root) : null;
+      if (signedGroupId(id) && rootGroup?.creator !== from) break;
+      const g = rootGroup ?? { id, name: String(d.name ?? ""), creator: from,
+        creatorLabel: String(d.creatorLabel ?? fromName), createdAt: typeof d.createdAt === "number" ? d.createdAt : 0,
+        members: { [from]: { peerId: from, role: "admin", label: String(d.creatorLabel ?? fromName), at: 0 } },
+        delegations: {}, issues: [] };
+      const key = peerKeys.get(from);
+      if (rootGroup && key && g.members[from].roomKey !== key) break;
+      if (key) bindMembershipPeer(g, from, key);
+      groups.set(id, g);
+      persistGroups(); log(`+group "${g.name}"`); break;
+    }
+    case "group-membership": {
+      const id = String(d.groupId ?? "");
+      if (retracted.has("group:" + id) || !Array.isArray(d.records)) break;
+      const g = groups.get(id) ?? groupFromRoot(roomId, id, d.root);
+      if (!g || !mergeMembership(g, roomId, d.records)) break;
+      groups.set(id, g);
+      persistGroups();
+      break;
     }
     case "group-member": {
-      const g = groups.get(String(d.groupId ?? "")); if (!g || !groupIsAdmin(g, from)) break;
+      const g = groups.get(String(d.groupId ?? "")); if (!g || g.membership || !groupIsAdmin(g, from)) break;
       const pid = String(d.peerId ?? ""); if (!pid) break;
       if (d.remove === true) { delete g.members[pid]; if (g.delegations) delete g.delegations[pid]; }
       else g.members[pid] = { peerId: pid, role: d.role === "admin" ? "admin" : "member", label: String(d.label ?? pid.slice(0, 8)), at: 0 };
@@ -299,9 +356,16 @@ async function ingest(from, d) {
       if (!g || from !== delegator || !g.members?.[delegator]) break;
       const delegate = d.delegate == null ? null : String(d.delegate);
       const iid = d.issueId ? String(d.issueId) : null;
-      if (!(delegate === null || (g.members?.[delegate] && delegate !== delegator))) break;
-      if (iid) { g.topicDelegations ??= {}; const m = (g.topicDelegations[iid] ??= {}); if (delegate === null) delete m[delegator]; else m[delegator] = { delegate, at: 0 }; if (Object.keys(m).length === 0) delete g.topicDelegations[iid]; }
-      else if (delegate === null) delete g.delegations[delegator]; else g.delegations[delegator] = { delegate, at: 0 };
+      const row = { delegate, at: typeof d.at === "number" ? d.at : 0,
+        fromAdmission: d.fromAdmission, toAdmission: d.toAdmission };
+      if (g.members[delegator].admission !== d.fromAdmission ||
+          (delegate !== null && !delegationApplies(g, delegator, row))) break;
+      if (iid) {
+        g.topicDelegations ??= {};
+        const rows = (g.topicDelegations[iid] ??= {});
+        if (delegate === null) delete rows[delegator]; else rows[delegator] = row;
+        if (!Object.keys(rows).length) delete g.topicDelegations[iid];
+      } else if (delegate === null) delete g.delegations[delegator]; else g.delegations[delegator] = row;
       persistGroups(); break;
     }
     case "gov-vault": {
@@ -346,7 +410,7 @@ async function ingest(from, d) {
         log(`-lemma "${name}" retracted by author ${fromName}`);
       } else if (d.what === "group") {
         const id = String(d.id ?? ""); const g = groups.get(id);
-        if (!g || from !== g.creator) break;            // only the creator disbands
+        if (!g || from !== g.creator || !groupIsAdmin(g, from)) break;
         groups.delete(id); retracted.add("group:" + id); persistGroups(); persistRetracted();
         log(`-group "${g.name}" disbanded by ${fromName}`);
       }

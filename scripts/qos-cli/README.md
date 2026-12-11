@@ -235,6 +235,7 @@ and checks the replies (and, for the observer, the files it writes):
 node list-cmd.e2e.mjs    # `/scribe list N` — the room's screen history
 node mentions.e2e.mjs    # `@skeptic` / `@scribe` in plain chat: each robot reads the mention for its own role (#341)
 node mentions.mjs --selftest   # the `@name` parser: word boundaries, ambiguity, lemmas, code, emails
+node cooperative-closure-experiment.mjs --selftest   # #354 experiment harness: frozen bank, arms A–D, E unavailable (docs/cooperative-closure-experiment.md)
 node history.e2e.mjs    # a joiner is handed the conversation the facilitator heard (sync-chat)
 node chat-history.mjs --selftest   # history trimming + reading it back from a --persist transcript
 node observer.e2e.mjs    # `/observer start … stop` — records a game, materializes the qos-game/1 record + index
@@ -557,13 +558,14 @@ first (`/root` on rhobot.net) and signs for that.
 **Chaired deliberation (`/facil chair <topic>`, needs `--ai`).** The facilitator
 becomes the room's **single neutral chair** and walks the group through six phases —
 **define → alternatives → evaluate → disagreements → agreements → closure** — posting
-a short neutral synthesis at each step and recording a **decision of record** at the
-end. Steer it with `/facil next` (a *participant readiness signal* — anyone can send it;
+a short neutral synthesis at each step and recording an **attributed proposal** at the
+end. Any participant can request it without a grant from the agent owner. Steer it with `/facil next` (a *participant readiness signal* — anyone can send it;
 the one chair performs the transition), `/facil back` (reopen the previous phase),
 `/facil close` (jump to closure), and `/facil cancel`. `/facil status` shows the current
 phase. The closure receipt is written under
 `<state>/rooms/<room>/deliberations/<ts>-<slug>.json` (with a `deliberations.json`
-index); `/lemma` it to enter the decision as a room decision of record. **One leader by
+index). The proposal does not speak for the group or establish a decision of record.
+**One leader by
 design:** Jim's EIES research found a computer leader *and* a human leader at once
 stymies consensus, so the chair is the single leader for the session — don't run it on
 top of a separately human-led topic. It follows best-practice facilitation (neutral

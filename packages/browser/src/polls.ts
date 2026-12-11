@@ -24,6 +24,8 @@ export interface Poll {
   status: PollStatus;
   nominationsLocked?: boolean;         // creator may lock to stop new options
   ballots: Record<string, string[]>;   // peerId -> option ids (approval set / ranked order)
+  ballotAdmissions?: Record<string, string>;   // group seat at the time of each ballot
+  groupWeights?: Record<string, number>;       // group's weights frozen at closure
   result?: PollResult;
 }
 
@@ -149,4 +151,18 @@ export function summarizeWinners(poll: Poll, result: PollResult): string {
   if (result.winners.length === 0) return "no winner (no votes)";
   if (result.winners.length === 1) return `winner: ${text(result.winners)}`;
   return `tie: ${text(result.winners)}`;
+}
+
+/**
+ * The decision a closed poll records — a deterministic handle and sentence, so
+ * every peer that clicks "Record this decision" derives the same lemma and a
+ * reload can ask whether it is already recorded. Pure, like the tallies.
+ */
+export function decisionFor(poll: Poll): { name: string; text: string } {
+  const result = poll.result ?? tally(poll);
+  const outcome = summarizeWinners(poll, result);
+  return {
+    name: `decision-${poll.id}`,
+    text: `Decision: ${poll.question} — ${outcome}`,
+  };
 }

@@ -119,6 +119,28 @@ export function parseRoomHash(hash: string): RoomHash {
   return { slug, params: new URLSearchParams(h) };
 }
 
+/** The invite-link parameter that carries a room's suggested experience. */
+export const INVITE_TIER_PARAM = "tier";
+
+/**
+ * The experience an invite link suggests, if any. A suggestion is advisory:
+ * the joiner's browser asks before applying it, and an explicit choice always
+ * wins. (The type is kept loose so this module stays free of tiers.ts.)
+ */
+export function tierFromInvite(input: string): "simple" | "advanced" | "expert" | null {
+  const s = input.trim();
+  const i = s.indexOf("#");
+  if (i === -1) return null;
+  const v = parseRoomHash(s.slice(i)).params.get(INVITE_TIER_PARAM);
+  return v === "simple" || v === "advanced" || v === "expert" ? v : null;
+}
+
+/** Add (or remove) the suggested-experience parameter on an invite hash. */
+export function setInviteTier(params: URLSearchParams, tier: "simple" | "advanced" | "expert" | null): void {
+  if (tier) params.set(INVITE_TIER_PARAM, tier);
+  else params.delete(INVITE_TIER_PARAM);
+}
+
 /** Write a hash (including `#`), or "" when there is nothing to carry. */
 export function buildRoomHash(slug: string | null, params: URLSearchParams): string {
   // `:` is legal in a fragment; keep `cap:room:…` readable and matchable by
