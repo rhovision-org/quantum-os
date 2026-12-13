@@ -89,3 +89,37 @@ test("a missing pre-close signed objection contests the closing view across relo
   assert.match(run(witness, alice, "status " + id, clock + 10_000).messages[0], /contested/);
   assert.match(run(host, alice, "status " + id, clock + 10_000).messages[0], /contested/);
 });
+
+test("the card view keeps reasons, withdrawn ones too, and offers only what this identity may do", () => {
+  const host = new RoomConsent(room, storage());
+  const guest = new RoomConsent(room, storage());
+  const open = run(host, alice, "open Try the lake house | 10", clock).records[0];
+  const id = open.data.id;
+  assert.ok(send(guest, open, clock));
+  let v = guest.view(id, bob, clock + 1);
+  assert.equal(v.status, "open");
+  assert.equal(v.opener, false);
+  assert.ok(v.canRespond && !v.canWithdraw && !v.canClose);
+  const objection = run(guest, bob, "object " + id + " Too far for two of us", clock + 1).records[0];
+  assert.ok(send(host, objection, clock + 2));
+  v = guest.view(id, bob, clock + 2);
+  assert.ok(!v.canRespond && v.canWithdraw && v.responded);
+  assert.deepEqual(v.objections.map(o => o.reason), ["Too far for two of us"]);
+  const withdraw = run(guest, bob, "withdraw " + id, clock + 3).records[0];
+  assert.ok(send(host, withdraw, clock + 4));
+  const abstain = run(host, carol, "abstain " + id, clock + 5).records[0];
+  assert.ok(abstain);
+  v = host.view(id, alice, clock + 6);
+  assert.equal(v.opener, true);
+  assert.equal(v.canClose, false, "the window is still open");
+  assert.deepEqual(v.objections, []);
+  assert.deepEqual(v.withdrawn.map(o => o.reason), ["Too far for two of us"]);
+  assert.equal(v.abstentions, 1);
+  assert.equal(host.view(id, alice, clock + 10_000).canClose, true);
+  run(host, alice, "close " + id, clock + 10_000);
+  v = host.view(id, alice, clock + 10_001);
+  assert.equal(v.status, "safe enough to try");
+  assert.equal(v.canClose, false);
+  assert.deepEqual(v.withdrawn.map(o => o.reason), ["Too far for two of us"], "the reason outlives the decision");
+  assert.equal(host.view("0".repeat(24), alice, clock), null);
+});

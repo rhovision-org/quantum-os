@@ -63,9 +63,10 @@ const button = (label) => row.children.find((b) => b.dataset.action === label);
 // --- the toolbar itself ------------------------------------------------------
 const labels = row.children.map((b) => b.dataset.action);
 check("the room comes first and the catch-all closes",
-      labels.slice(0, 5).join(",") === "call,poll,estimate,decision,ask"
+      labels.slice(0, 6).join(",") === "call,decide together,poll,estimate,decision,ask"
       && labels[labels.length - 1] === "other", labels.join(","));
-check("it is a short toolbar", labels.length <= 9, `${labels.length} buttons`);
+// Ten since Decide together joined (quantum-os#420 A2); Simple shows six of them.
+check("it is a short toolbar", labels.length <= 10, `${labels.length} buttons`);
 check("actions carry the tier surface that owns them",
       button("poll").dataset.tierMin === "simple"
       && button("rholang").dataset.tierMin === "advanced"

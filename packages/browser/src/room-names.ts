@@ -135,6 +135,22 @@ export function tierFromInvite(input: string): "simple" | "advanced" | "expert" 
   return v === "simple" || v === "advanced" || v === "expert" ? v : null;
 }
 
+export const INVITE_PRESET_PARAM = "preset";
+/** Room presets an invite can carry. Only "decide" (Decide together) exists today. */
+export type RoomPreset = "decide";
+
+/**
+ * The room preset an invite link names, if any. Like the tier, a preset is a
+ * presentation hint: it changes what the joiner is shown first, never what
+ * they are allowed to do.
+ */
+export function presetFromInvite(input: string): RoomPreset | null {
+  const s = input.trim();
+  const i = s.indexOf("#");
+  if (i === -1) return null;
+  return parseRoomHash(s.slice(i)).params.get(INVITE_PRESET_PARAM) === "decide" ? "decide" : null;
+}
+
 /** Add (or remove) the suggested-experience parameter on an invite hash. */
 export function setInviteTier(params: URLSearchParams, tier: "simple" | "advanced" | "expert" | null): void {
   if (tier) params.set(INVITE_TIER_PARAM, tier);

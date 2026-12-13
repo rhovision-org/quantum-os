@@ -1228,6 +1228,12 @@
     .estimate-row { display:flex; gap:0.4rem; margin-top:0.4rem; }
     .estimate-input { flex:1; background:var(--chrome); border:1px solid var(--border); border-radius: var(--radius-sm); color:var(--text); font-family:inherit; font-size: var(--fs-sm); padding:0.25rem 0.45rem; }
     .estimate-input:focus { outline:none; border-color:var(--accent-border); }
+    /* Decide together — sealed-idea and objection cards (app.ts, quantum-os#420 A2). */
+    .decide-ideas { margin:0.4rem 0 0; padding-left:1.1rem; font-size: var(--fs-sm); color:var(--text); }
+    .decide-ideas li { margin:0.2rem 0; }
+    .decide-ideas li .poll-ctlbtn { margin-left:0.5rem; }
+    .decide-ideas li.decide-withdrawn { color:var(--muted); text-decoration: line-through; }
+    .decide-ctrls { margin-top:0.4rem; display:flex; flex-wrap:wrap; gap:0.3rem 0; }
 
     /* Onboarding / empty state */
     .welcome { color:var(--muted); font-size: var(--fs-md); line-height: var(--lh-loose); border:1px dashed var(--code-border); border-radius: var(--radius-lg); padding:1rem 1.1rem; margin:0.5rem 0; }

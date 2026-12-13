@@ -7,6 +7,26 @@ type Poll = (question: string, ideas: string[]) => void;
 type Secret = { text: string; nonce: string };
 const NONCE = /^[0-9a-f]{32}$/;
 
+export interface IdeationView {
+  id: string;
+  question: string;
+  phase: ReturnType<typeof roundPhase>;
+  /** This identity opened the round, so it can move it on. */
+  opener: boolean;
+  /** Sealed entries still in the round (withdrawals excluded). */
+  commits: number;
+  /** Revealed ideas, de-duplicated, in arrival order. */
+  ideas: string[];
+  canCommit: boolean;
+  /** This browser holds a sealed, unrevealed idea for the round. */
+  sealed: boolean;
+  canReveal: boolean;
+  canWithdraw: boolean;
+  revealed: boolean;
+  /** When the current phase ends (commit phase: commitBy, else revealBy). */
+  deadline: number;
+}
+
 export const IDEATION_HELP = [
   "/ideate open <question> [| seconds per phase] · /ideate status [round]",
   "/ideate commit [round] <idea> · reveal [round] · withdraw [round]",
@@ -97,6 +117,37 @@ export class IdeationCommand {
       if (round.lock && now >= round.open.data.revealBy) this.close(round, signer, publish);
       if (!round.lock && roundPhase(round, now) === "waiting") this.lock(round, signer, publish);
     }
+  }
+
+  /**
+   * What the click-through card shows for one round, from this identity's point
+   * of view. Read-only: every action still goes through `handle`, exactly as if
+   * the matching /ideate line had been typed.
+   */
+  view(id: string, seed: Uint8Array, now = Date.now()): IdeationView | null {
+    const round = this.engine.rounds.get(id);
+    if (!round) return null;
+    const me = roomSigner(seed, this.engine.scope).author;
+    const phase = roundPhase(round, now);
+    const local = this.secret(this.secretKey(id, me));
+    const mine = !!local && !round.withdrawals.has(me);
+    const commits = round.lock
+      ? round.lock.data.commits.length
+      : [...round.commits.keys()].filter(a => !round.withdrawals.has(a)).length;
+    return {
+      id,
+      question: round.open.data.question,
+      phase,
+      opener: round.open.author === me,
+      commits,
+      ideas: [...new Set([...round.reveals.values()].map(r => r.data.text))],
+      canCommit: phase === "commit" && !round.commits.has(me) && !round.withdrawals.has(me),
+      sealed: mine && round.commits.has(me),
+      canReveal: phase === "reveal" && mine && !!lockedCommit(round, me),
+      canWithdraw: mine && ["commit", "waiting", "reveal"].includes(phase),
+      revealed: round.reveals.has(me),
+      deadline: phase === "commit" ? round.open.data.commitBy : round.open.data.revealBy,
+    };
   }
 
   handle(arg: string, seed: Uint8Array, publish: Publish, poll: Poll, say: (text: string) => void, now = Date.now()): void {

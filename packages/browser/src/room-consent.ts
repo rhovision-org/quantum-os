@@ -34,6 +34,23 @@ const compare = (a: RoomRecord<ConsentEvent>, b: RoomRecord<ConsentEvent>) =>
 export const consentScope = (roomId: string) => digest(["quantum-os/room-consent/1", roomId]);
 export const consentId = (scope: string, author: string, nonce: string) => digest([scope, author, nonce]).slice(0, 24);
 
+export interface ConsentView {
+  id: string;
+  proposal: string;
+  status: ConsentStatus;
+  deadline: number;
+  opener: boolean;
+  /** Objections still standing, with their reasons. Withdrawn ones are listed separately. */
+  objections: { author: string; reason: string }[];
+  withdrawn: { author: string; reason: string }[];
+  abstentions: number;
+  /** This identity has already responded (object or abstain) in this round. */
+  responded: boolean;
+  canRespond: boolean;
+  canWithdraw: boolean;
+  canClose: boolean;
+}
+
 export const CONSENT_HELP = [
   "/consent open <proposal> [| seconds, default 300]",
   "/consent object <id> <reason> · withdraw <id> · abstain <id>",
@@ -156,6 +173,35 @@ export class RoomConsent {
     const withdrawn = new Set([...round.responses.values()].flatMap(r => r.data.kind === "withdraw" ? [r.data.objection] : []));
     return [...round.responses.values()].some(r => r.data.kind === "object" && !withdrawn.has(r.signature))
       ? "objection outstanding" : "safe enough to try";
+  }
+
+  /** What the click-through card shows for one round, from this identity's view. */
+  view(id: string, seed: Uint8Array, now = Date.now()): ConsentView | null {
+    const round = this.rounds.get(id);
+    if (!round) return null;
+    const me = roomSigner(seed, this.scope).author;
+    const { proposal, deadline } = round.opening.data;
+    const responses = [...round.responses.values()].sort(compare);
+    const withdrawnSigs = new Set(responses.flatMap(r => r.data.kind === "withdraw" ? [r.data.objection] : []));
+    const objections: ConsentView["objections"] = [], withdrawn: ConsentView["withdrawn"] = [];
+    let abstentions = 0;
+    for (const r of responses) {
+      if (r.data.kind === "object") (withdrawnSigs.has(r.signature) ? withdrawn : objections).push({ author: r.author, reason: r.data.reason });
+      else if (r.data.kind === "abstain") abstentions++;
+    }
+    const mine = responses.filter(r => r.author === me);
+    const open = !round.close && now < deadline;
+    const myObjection = mine.find(r => r.data.kind === "object");
+    return {
+      id, proposal, deadline,
+      status: this.status(round, now),
+      opener: round.opening.author === me,
+      objections, withdrawn, abstentions,
+      responded: mine.length > 0,
+      canRespond: open && mine.length === 0,
+      canWithdraw: open && !!myObjection && !withdrawnSigs.has(myObjection.signature),
+      canClose: !round.close && round.opening.author === me && now >= deadline,
+    };
   }
 
   handle(arg: string, seed: Uint8Array, publish: (r: RoomRecord<ConsentEvent>) => void,

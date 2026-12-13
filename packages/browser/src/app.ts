@@ -80,7 +80,7 @@ import { qucalcSearch, qucalcSolve,
          type SearchDone as QucalcSearchDone } from "./qucalc-search.js";
 import * as wiki from "./wiki";
 import { checkRoomName, slugify, findRoomBySlug, parseRoomHash, buildRoomHash,
-         nameFromInvite, tierFromInvite, ROOM_NAME_MAX } from "./room-names.js";
+         nameFromInvite, tierFromInvite, presetFromInvite, INVITE_PRESET_PARAM, type RoomPreset, ROOM_NAME_MAX } from "./room-names.js";
 
 // ---------------------------------------------------------------------------
 // Room ID from URL hash: #/slug?room=cap:..., #room=cap:... (legacy), or a
@@ -165,6 +165,43 @@ function saveRoomTierSuggestions(): void {
   catch { /* storage refused: the suggestion lasts for this session */ }
 }
 
+// Rooms an invite (or a started round) marked as "Decide together". Their
+// invite links carry preset=decide, and a joiner is shown how the flow works.
+const ROOM_PRESETS_KEY = "qos-room-presets";
+const roomPresets: Map<string, RoomPreset> = (() => {
+  try {
+    const obj = JSON.parse(localStorage.getItem(ROOM_PRESETS_KEY) || "{}");
+    if (obj && typeof obj === "object") {
+      return new Map(Object.entries(obj).filter(([, v]) => v === "decide") as [string, RoomPreset][]);
+    }
+  } catch { /* corrupt store: start empty */ }
+  return new Map<string, RoomPreset>();
+})();
+
+const DECIDE_WELCOME = "🤝 This room is set up to decide together. Click 🤝 Decide together below to pose a question: "
+  + "everyone writes an idea privately, then all the ideas are revealed at once. Pick one and click propose (or ✋ Propose) "
+  + "to test it: it is adopted as safe enough to try unless someone objects with a reason, and every reason stays on the record.";
+
+/** Mark a room as Decide together; true the first time. */
+function setRoomPreset(roomId: string, preset: RoomPreset): boolean {
+  if (roomPresets.get(roomId) === preset) return false;
+  roomPresets.set(roomId, preset);
+  try { localStorage.setItem(ROOM_PRESETS_KEY, JSON.stringify(Object.fromEntries(roomPresets))); }
+  catch { /* storage refused: the preset lasts for this session */ }
+  return true;
+}
+
+/** Adopt an invite's preset: remember it, suggest Simple, and return the welcome line once. */
+function adoptInvitePreset(roomId: string, href: string): string | null {
+  const preset = presetFromInvite(href);
+  if (!preset) return null;
+  if (!roomTierSuggestions.has(roomId)) {
+    roomTierSuggestions.set(roomId, "simple");
+    saveRoomTierSuggestions();
+  }
+  return setRoomPreset(roomId, preset) ? DECIDE_WELCOME : null;
+}
+
 function suggestedTierFor(roomId: string): Tier | null {
   return roomTierSuggestions.get(roomId) ?? null;
 }
@@ -222,6 +259,8 @@ function adoptInviteName(roomId: string, invited: string | null): string | null 
 
 /** Said once the chat is up: the address bar named a room this browser doesn't know. */
 let pendingRoomNotice: string | null = null;
+/** The Decide-together welcome an invite link asked for, shown once the transcript exists. */
+let presetNote: string | null = null;
 
 function resolveRoomId(): string {
   const { slug, params } = parseRoomHash(window.location.hash);
@@ -252,6 +291,7 @@ function getRoomId(): string {
     roomTierSuggestions.set(id, tier);
     saveRoomTierSuggestions();
   }
+  presetNote = adoptInvitePreset(id, window.location.hash);
   return id;
 }
 
@@ -263,6 +303,8 @@ function roomHash(roomId: string, withCap: boolean, suggestTier: Tier | null = n
     if (name) params.set("name", name);
     params.set("room", roomId);
     if (suggestTier) params.set("tier", suggestTier);
+    const preset = suggestTier ? roomPresets.get(roomId) : undefined;
+    if (preset) params.set(INVITE_PRESET_PARAM, preset);
   }
   return buildRoomHash(name ? slugify(name) : null, params);
 }
@@ -388,6 +430,8 @@ interface ChatLine {
   from: string; text: string; kind: ChatKind; label?: string; media?: MediaAttachment; pollId?: string; groupId?: string; issueId?: string; estimateId?: string;
   /** A Federated Wiki page card: the key of the voice it opened on (wiki.ts). */
   wikiKey?: string;
+  /** A decide-together card: `ideation:<round>` or `consent:<round>`. */
+  decideKey?: string;
   /** When this browser saw it (epoch ms). Older saved lines have none and get no time mark. */
   at?: number;
   /** A conversation line (typed chat, ours or a peer's) — what `sync-chat` hands a joiner. */
@@ -1726,6 +1770,12 @@ function renderChatLine(line: ChatLine): void {
     messagesEl.appendChild(div);
     return;
   }
+  if (line.decideKey) {
+    div.className = "msg estimate-msg";
+    renderDecideCardInto(div, line.decideKey);
+    messagesEl.appendChild(div);
+    return;
+  }
   if (line.wikiKey) {
     div.className = "msg wiki-msg";
     div.appendChild(buildWikiCard(line.wikiKey));
@@ -2182,6 +2232,8 @@ function onRoomHashChange(): void {
       saveRoomTierSuggestions();
     }
     if (note) addMessage("", note, "system");
+    const welcome = adoptInvitePreset(cap, window.location.href);
+    if (welcome) addMessage("", welcome, "system");
   } else if (slug) {
     const target = findRoomBySlug(slug, roomNames);
     if (target && rooms.has(target)) switchToRoom(target);
@@ -4325,18 +4377,28 @@ function handleCommand(raw: string): string[] {
     case "consent": {
       if (!dyncapState) { sys("Room identity is still loading."); break; }
       const ctx = activeRoom;
+      const out = decideSay(sys);
       ctx.consent.handle(arg, dyncapState.seed,
-        record => ctx.qpeer?.broadcast({ kind: "consent-record", record }), sys);
+        record => { out.published = true; ctx.qpeer?.broadcast({ kind: "consent-record", record }); }, out.say);
+      out.flush();
+      syncDecideCards();
+      refreshDecideCards();
       break;
     }
 
     case "ideate": {
       if (!dyncapState) { sys("Room identity is still loading."); break; }
       const ctx = activeRoom;
+      const out = decideSay(sys);
       ctx.ideation.handle(arg, dyncapState.seed,
-        record => ctx.qpeer?.broadcast({ kind: "ideation-record", record }),
-        (question, ideas) => { createPoll(question, ideas, "approval"); }, sys);
+        record => { out.published = true; ctx.qpeer?.broadcast({ kind: "ideation-record", record }); },
+        (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say);
+      out.flush();
       scheduleIdeation(ctx);
+      // Starting a round makes this a Decide-together room: its invite links say so.
+      if (/^open\b/.test(arg.trim()) && setRoomPreset(ctx.roomId, "decide")) updateShareLink();
+      syncDecideCards();
+      refreshDecideCards();
       break;
     }
 
@@ -9086,10 +9148,12 @@ async function connect(): Promise<void> {
         if (d.kind === "consent-record") {
           if (ctx.consent.receive(d.record, d.sync === true) && !d.sync) {
             const { data } = d.record as RoomRecord<ConsentEvent>;
-            if (data.kind === "open" || data.kind === "close") {
+            if (data.kind === "open") addDecideCard(`consent:${data.id}`);
+            if (experience.tier === "expert" && (data.kind === "open" || data.kind === "close")) {
               addMessage("", `Consent round ${data.kind === "open" ? "opened" : "closed"}. Use /consent status ${data.id}.`, "system");
             }
           }
+          refreshDecideCards();
           return;
         }
         if (d.kind === "ideation-record") {
@@ -9102,10 +9166,16 @@ async function connect(): Promise<void> {
           if (accepted) scheduleIdeation(ctx);
           if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<IdeationEvent>;
-            if (data.kind === "open") addMessage("", `Sealed ideation opened. View it with /ideate status ${data.id}.`, "system");
-            if (data.kind === "lock") addMessage("", `Reveal phase opened. Use /ideate reveal ${data.id} to share your idea.`, "system");
-            if (data.kind === "close") addMessage("", `Sealed ideation ${data.id} closed.`, "system");
+            // The card carries the round and re-reads its phase on every record;
+            // Expert also keeps the terse transcript lines.
+            if (data.kind === "open") addDecideCard(`ideation:${data.id}`);
+            if (experience.tier === "expert") {
+              if (data.kind === "open") addMessage("", `Sealed ideation opened. View it with /ideate status ${data.id}.`, "system");
+              if (data.kind === "lock") addMessage("", `Reveal phase opened. Use /ideate reveal ${data.id} to share your idea.`, "system");
+              if (data.kind === "close") addMessage("", `Sealed ideation ${data.id} closed.`, "system");
+            }
           }
+          refreshDecideCards();
           return;
         }
         if (d.kind === "poll-open") {
@@ -11033,6 +11103,262 @@ function addEstimateCard(round: EstimateRound): void {
     markUnread(activeRoom);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Decide together — click-through cards for sealed ideas and objections
+// ---------------------------------------------------------------------------
+//
+// The Simple tier's trial flow (quantum-os#420 A2): pose a question, everyone
+// seals an idea before seeing anyone else's, reveal and discuss, then test a
+// proposal for reasoned objections. The engines are ideation-command.ts and
+// room-consent.ts; these cards only read their views and run the same /ideate
+// and /consent lines a person could type, so the signed records are identical.
+
+const decideCards = new Map<string, HTMLElement>();   // "ideation:<id>" | "consent:<id>" -> card
+
+function decideCountdown(deadline: number): string {
+  const s = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
+function decideButton(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = `poll-ctlbtn${cls ? " " + cls : ""}`;
+  b.textContent = label;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+/** A text box with one button; Enter submits. Returns the row. */
+function decideInputRow(placeholder: string, label: string, onSubmit: (text: string) => void): HTMLElement {
+  const row = document.createElement("div");
+  row.className = "estimate-row";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "estimate-input decide-input";
+  input.placeholder = placeholder;
+  input.setAttribute("aria-label", placeholder);
+  input.maxLength = 500;
+  const go = () => { const t = input.value.trim(); if (!t) return; input.value = ""; onSubmit(t); };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+  row.appendChild(input);
+  row.appendChild(decideButton(label, go));
+  return row;
+}
+
+function runDecide(line: string): void {
+  handleCommand(line);   // prints its own lines
+  refreshDecideCards();
+}
+
+/**
+ * Below Expert, a successful /ideate or /consent action is shown by its card,
+ * so its terse confirmation (round ids, slash hints) is dropped. A refusal,
+ * status or help still prints. Expert sees every line, as before.
+ */
+function decideSay(sys: (t: string) => void): { say: (t: string) => void; published: boolean; flush: () => void } {
+  const held: string[] = [];
+  const out = {
+    published: false,
+    say: (t: string) => { held.push(t); },
+    flush: () => {
+      if (out.published && experience.tier !== "expert") return;
+      for (const t of held) sys(t);
+    },
+  };
+  return out;
+}
+
+const IDEATION_PHASE_TEXT: Record<string, string> = {
+  commit: "Everyone writes an idea privately. Nobody sees anyone else's until the reveal.",
+  waiting: "Writing time is over. Waiting for the reveal to start.",
+  reveal: "Reveal time: share the idea you sealed.",
+  closed: "Ideas are revealed. Discuss, then propose one or vote.",
+  expired: "This round ran out of time before it was closed.",
+  contested: "Peers hold conflicting records for this round.",
+};
+
+function buildIdeationCard(id: string): HTMLElement | null {
+  const v = dyncapState ? activeRoom.ideation.view(id, dyncapState.seed) : null;
+  if (!v) return null;
+  const card = document.createElement("div");
+  card.className = "estimate-card decide-card";
+  const q = document.createElement("div");
+  q.className = "estimate-q";
+  q.textContent = `🤝 ${v.question}`;
+  card.appendChild(q);
+
+  const stat = document.createElement("div");
+  stat.className = "estimate-stat";
+  const live = v.phase === "commit" || v.phase === "reveal";
+  stat.textContent = `${IDEATION_PHASE_TEXT[v.phase] ?? v.phase} · ${v.commits} sealed`
+    + (v.ideas.length ? ` · ${v.ideas.length} revealed` : "")
+    + (live ? ` · ${decideCountdown(v.deadline)} left` : "");
+  card.appendChild(stat);
+
+  if (v.canCommit) {
+    card.appendChild(decideInputRow("your idea, kept private until the reveal…", "seal",
+      (text) => runDecide(`/ideate commit ${id} ${text}`)));
+  } else if (v.sealed && !v.revealed && v.phase === "commit") {
+    const you = document.createElement("div");
+    you.className = "estimate-stat";
+    you.textContent = "✓ Your idea is sealed in this browser.";
+    card.appendChild(you);
+  }
+
+  if (v.ideas.length) {
+    const list = document.createElement("ul");
+    list.className = "decide-ideas";
+    for (const idea of v.ideas) {
+      const li = document.createElement("li");
+      const span = document.createElement("span");
+      span.textContent = idea;
+      li.appendChild(span);
+      if (v.phase === "closed") {
+        li.appendChild(decideButton("propose", () => runDecide(`/consent open ${idea.replace(/\|/g, "/")}`)));
+      }
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  const ctrls = document.createElement("div");
+  ctrls.className = "decide-ctrls";
+  if (v.canReveal) ctrls.appendChild(decideButton("reveal my idea", () => runDecide(`/ideate reveal ${id}`)));
+  if (v.canWithdraw && !v.revealed) ctrls.appendChild(decideButton("withdraw my idea", () => runDecide(`/ideate withdraw ${id}`)));
+  if (v.opener && (v.phase === "commit" || v.phase === "waiting")) {
+    ctrls.appendChild(decideButton("start the reveal", () => runDecide(`/ideate lock ${id}`)));
+  }
+  if (v.opener && v.phase === "reveal") ctrls.appendChild(decideButton("finish the reveal", () => runDecide(`/ideate close ${id}`), "poll-close"));
+  if (v.opener && v.phase === "closed" && v.ideas.length > 1) {
+    ctrls.appendChild(decideButton("vote on these ideas", () => runDecide(`/ideate poll ${id}`)));
+  }
+  if (ctrls.childElementCount) card.appendChild(ctrls);
+  return card;
+}
+
+const CONSENT_STATUS_TEXT: Record<string, string> = {
+  "open": "Anyone may object, with a reason, before the window closes.",
+  "awaiting close": "The objection window has ended. Waiting for the proposer to close it.",
+  "safe enough to try": "✓ Safe enough to try: no objection is standing.",
+  "objection outstanding": "Not adopted: an objection is standing.",
+  "contested": "Peers hold conflicting records for this proposal.",
+};
+
+function buildConsentCard(id: string): HTMLElement | null {
+  const v = dyncapState ? activeRoom.consent.view(id, dyncapState.seed) : null;
+  if (!v) return null;
+  const card = document.createElement("div");
+  card.className = "estimate-card decide-card";
+  const q = document.createElement("div");
+  q.className = "estimate-q";
+  q.textContent = `✋ Proposal: ${v.proposal}`;
+  card.appendChild(q);
+
+  const stat = document.createElement("div");
+  stat.className = "estimate-stat";
+  stat.textContent = `${CONSENT_STATUS_TEXT[v.status] ?? v.status}`
+    + (v.status === "open" ? ` · ${decideCountdown(v.deadline)} left` : "")
+    + (v.abstentions ? ` · ${v.abstentions} stood aside` : "");
+  card.appendChild(stat);
+
+  // Reasons are the point of the record: they stay on the card after the
+  // decision, withdrawn ones included.
+  if (v.objections.length || v.withdrawn.length) {
+    const list = document.createElement("ul");
+    list.className = "decide-ideas";
+    for (const o of v.objections) {
+      const li = document.createElement("li");
+      li.textContent = `Objection: ${o.reason}`;
+      list.appendChild(li);
+    }
+    for (const o of v.withdrawn) {
+      const li = document.createElement("li");
+      li.className = "decide-withdrawn";
+      li.textContent = `Withdrawn objection: ${o.reason}`;
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  if (v.canRespond) {
+    card.appendChild(decideInputRow("your reason for objecting…", "object",
+      (reason) => runDecide(`/consent object ${id} ${reason}`)));
+  }
+  const ctrls = document.createElement("div");
+  ctrls.className = "decide-ctrls";
+  if (v.canRespond) ctrls.appendChild(decideButton("stand aside", () => runDecide(`/consent abstain ${id}`)));
+  if (v.canWithdraw) ctrls.appendChild(decideButton("withdraw my objection", () => runDecide(`/consent withdraw ${id}`)));
+  if (v.canClose) ctrls.appendChild(decideButton("close and record", () => runDecide(`/consent close ${id}`), "poll-close"));
+  if (v.status === "safe enough to try") {
+    ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+  }
+  if (ctrls.childElementCount) card.appendChild(ctrls);
+  return card;
+}
+
+function buildDecideCard(key: string): HTMLElement | null {
+  const [kind, id] = key.split(":", 2);
+  return kind === "ideation" ? buildIdeationCard(id) : kind === "consent" ? buildConsentCard(id) : null;
+}
+
+function renderDecideCardInto(host: HTMLElement, key: string): void {
+  const card = buildDecideCard(key);
+  if (!card) {
+    const ph = document.createElement("span");
+    ph.className = "poll-you";
+    ph.textContent = "🤝 round unavailable in this browser";
+    host.appendChild(ph);
+    return;
+  }
+  decideCards.set(key, card);
+  host.appendChild(card);
+}
+
+/** Re-render visible decide cards, keeping a half-typed entry. */
+function refreshDecideCards(): void {
+  if (!isUiActive()) return;
+  for (const [key, node] of decideCards) {
+    if (!node.isConnected) { decideCards.delete(key); continue; }
+    const active = document.activeElement;
+    const draft = active instanceof HTMLInputElement && node.contains(active) ? active.value : null;
+    const fresh = buildDecideCard(key);
+    if (!fresh) continue;
+    node.replaceWith(fresh);
+    decideCards.set(key, fresh);
+    if (draft !== null) {
+      const inp = fresh.querySelector(".decide-input") as HTMLInputElement | null;
+      if (inp) { inp.value = draft; inp.focus(); }
+    }
+  }
+}
+
+/** Put a card for a round in the active room's transcript, once. */
+function addDecideCard(key: string): void {
+  if (activeRoom.chatLog.some((l) => l.decideKey === key)) { refreshDecideCards(); return; }
+  pushChatLine({ from: "", text: key, kind: "peer", decideKey: key, at: Date.now() });
+}
+
+/** Cards for every live round the active room knows that has none yet. */
+function syncDecideCards(): void {
+  if (!dyncapState) return;
+  const now = Date.now();
+  for (const r of activeRoom.ideation.records()) {
+    if (r.data.kind !== "open") continue;
+    const phase = activeRoom.ideation.view(r.data.id, dyncapState.seed, now)?.phase;
+    if (phase === "commit" || phase === "waiting" || phase === "reveal") addDecideCard(`ideation:${r.data.id}`);
+  }
+  for (const r of activeRoom.consent.records()) {
+    if (r.data.kind !== "open") continue;
+    const status = activeRoom.consent.view(r.data.id, dyncapState.seed, now)?.status;
+    if (status === "open" || status === "awaiting close") addDecideCard(`consent:${r.data.id}`);
+  }
+}
+
+// Phases move on with the clock, so a live card re-reads its view every few seconds.
+setInterval(() => { if (decideCards.size) refreshDecideCards(); }, 3000);
 
 function quantileOf(sorted: number[], q: number): number {
   if (sorted.length === 0) return NaN;
@@ -13195,6 +13521,9 @@ async function init(): Promise<void> {
   } else {
     showWelcome();
   }
+  // After the restore, so the line is painted once: a Decide-together invite
+  // explains the flow in place of the general welcome.
+  if (presetNote) { addMessage("", presetNote, "system"); presetNote = null; }
 }
 
 /**
