@@ -1,4 +1,5 @@
 // Real disposable Rholo D-1 module-level qualification, never a public node.
+import {replayInput} from "./charter-replay.mjs";
 import assert from "node:assert/strict";
 import {readFileSync,writeFileSync,existsSync} from "node:fs";
 import {createHash} from "node:crypto";
@@ -174,6 +175,10 @@ async function main(){
     const included=verifyRawDeploy(await offline(item.blockHash),item.blockHash,genesis,item.deployId,shard);
     assert.deepEqual(included.trace,item.recordedTrace);
   }
+  // Preserve the original inclusion witness separately from the full replay input.
+  const fixture=await replayInput(witness,h=>get("/api/v1/block/"+h+"/raw"),
+    ["opened",charterProposalId(charter.charterHash),gid,wallet],term);
+  writeFileSync("qos291-replay-input.json",JSON.stringify(fixture)+"\n",{mode:0o600});
   const witnessBytes=JSON.stringify(witness,null,2)+"\n";
   writeFileSync("qos291-d1-raw-witness.json",witnessBytes,{mode:0o600});
   report.rawWitnessSha256=createHash("sha256").update(witnessBytes).digest("hex");

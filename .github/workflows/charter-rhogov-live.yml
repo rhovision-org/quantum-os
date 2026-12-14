@@ -18,6 +18,9 @@ on:
       - "scripts/qos-cli/package.json"
       - "scripts/localnet/charter-handoff-live.mjs"
       - "scripts/localnet/charter-d1-recovery.mjs"
+      - "scripts/localnet/charter-replay.*"
+      - "scripts/localnet/bonds.txt"
+      - "scripts/localnet/wallet.txt"
       - "scripts/localnet/build-rhogov-node.sh"
       - "scripts/localnet/run-node.sh"
       - "contract/check-charter-policy.mjs"
@@ -168,6 +171,8 @@ jobs:
           test "$ready" = yes
           node scripts/localnet/charter-d1-recovery.mjs
           sha256sum -c qos291-d1-recovery.SHA256SUMS
+      - name: Replay from genesis in a fresh store and check native facets
+        run: bash scripts/localnet/charter-replay.sh
       - name: Preserve scoped D-1 evidence
         if: always()
         uses: actions/upload-artifact@v6
@@ -177,5 +182,6 @@ jobs:
             qos291-d1-recovery.json
             qos291-d1-recovery.SHA256SUMS
             qos291-d1-raw-witness.json
+            qos291-replay*
           if-no-files-found: warn
           retention-days: 30
