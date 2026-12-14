@@ -143,11 +143,10 @@ are read at the same explicit block hash. If that pinned snapshot cannot be
 read, handoff refuses to submit. This is snapshot-level consistency, not a
 proof of finality or of atomic read-before-write across concurrent submitters.
 Group metadata records only a proposal
-ID/hash/Issue URI after independent read-back of the exact artifact.
+ID/hash/Issue URI after independent read-back of the exact reference.
 
 `status` is read-only and reports `pending | unknown` under the current
-Issue/4 protocol. It can resolve the artifact from its stored hash even
-after a browser reload. The status carries read-block provenance, including
+Issue/4 protocol. It checks locally available signed bytes after a browser reload. The status carries read-block provenance, including
 whether the observation could come from an unfinalized tip. **Do not**
 interpret an opener's `closed` or `proposed` result as independent
 multi-stakeholder approval/rejection; native tally + council policy
@@ -155,14 +154,29 @@ verification is still required for those labels.
 
 ### On-chain encoding
 
-`Issue.id = "success-charter-" + charterHash`, and the immutable title is
-`qos/success-charter/1:` plus URI-encoded canonical JSON of the entire
-**signed** `success-charter/1` artifact. That stores the exact record, not
-merely its hash. The 12 kB transport bound is explicit; oversized charters
-are refused, not silently truncated. A colliding id or changed on-chain
-payload is a blocking mismatch. The wire validator also rejects fields or
-unnormalized values that differ from the hashed canonical schema projection;
-it cannot validate a hash for one document and transmit another.
+The proposal id is `success-charter-<charterHash>`.
+
+The immutable Issue/4 title uses `qos/charter-ref/1:` plus URI-encoded canonical JSON.
+It binds the charter content hash, sorted signer public keys, a SHA-256 URN for
+the exact signed file, a digest of the sorted Group/4 voter addresses and the
+rule. The opening sends every address as an Issue/4 voter. Reject guest rolls,
+any logged roll edit (including before the first ballot), and digest drift.
+Group/4 and Issue/4 are separate contracts. An opening-block membership
+comparison is still needed to rule out a concurrent change.
+
+The browser keeps the signed file under its URN in local storage before
+submission. A different browser needs a copy from the group. The reference
+alone proves neither availability nor authorization. A matching local copy
+is reported as `hash-verified`. Missing bytes are reported as `unavailable`.
+Older full-title proposals require separate inspection and block a new
+submission under the same id.
+
+One explicit choice per voter counts toward turnout. Strictly more than half
+the frozen roll must cast approve, reject or abstain. Below that threshold the
+audit reports `no-quorum`. The current interpretation includes abstention weight
+in cast weight. Approval requires strictly more than half that weight and a
+matching native winner. A diagnostic never changes the chain-facing status.
+A common deadline and a pinned settlement and native tally are outstanding.
 
 Signatures use `sc1:<anchor>:<compressed-secp256k1-pubkey>:<compact-signature>`
 over `SHA-256("qos:success-charter/1:handoff\\n" + charterHash + "\\n" + anchor)`.

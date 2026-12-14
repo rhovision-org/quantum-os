@@ -1,6 +1,7 @@
 // Cross-repository success-charter/1 → RhoGov Issue/4 binding (#291).
 // Pure, source-reviewable functions. The on-chain RhoGov issue is the durable
 // record, *not* proof that its declared signatures or tally are legitimate.
+import { inspectReference, opening, checkLocalCopy } from "./charter-policy.js";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
@@ -110,8 +111,7 @@ export function verifyCharterAuthorizations(charter, members) {
 export function charterIssueTitle(charter) {
   if (!charter || charter.schema !== "success-charter/1" || charter.version !== 1
       || !HEX64.test(charter.charterHash || "")) throw new Error("invalid success-charter/1 artifact");
-  // Serialize the exact shared artifact. Do not store only its hash; RhoGov
-  // must be able to return exactly the content peers voted to export.
+  // Legacy codec for validating the off-chain artifact only.
   if (!Array.isArray(charter.members) || !Array.isArray(charter.signatures) || !charter.group?.id)
     throw new Error("bad charter schema");
   if (charter.members.some(m => !m || typeof m !== "object" || "signature" in m))
@@ -142,17 +142,14 @@ export async function inspectCharterIssue(raw, expected) {
   const proposalId = charterProposalId(expected.charterHash);
   if (raw === null || raw === undefined) return { status: "unknown", proposalId, reason: "not found" };
   if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("chain returned invalid Issue record");
-  if (raw.gid !== expected.group.id || raw.mode !== "approval"
-      || canonicalJson(raw.options) !== canonicalJson(["approve", "reject"])) {
-    throw new Error("chain proposal metadata does not match charter");
-  }
-  const got = parseCharterIssueTitle(raw.title);
-  if (got.charterHash !== expected.charterHash || got.group?.id !== expected.group.id
-      || canonicalJson(got) !== canonicalJson(expected)) throw new Error("CHAIN_HASH_OR_ARTIFACT_MISMATCH");
-  // The Issue/4 contract records claimed outcomes but never runs the tally:
-  // closed+proposed(result) alone is NOT verified multi-stakeholder approval.
-  const phase = raw.status;
-  return { status: phase === "open" || phase === "locked" ? "pending" : "unknown",
-           proposalId, storedHash: got.charterHash, chainPhase: phase || "unknown",
-           reason: phase === "closed" ? "closed issue requires independent tally/ratification proof" : null };
+  const keys = (map) => {
+    if (!map || typeof map !== "object" || Array.isArray(map)) throw new Error("invalid Issue roll");
+    return Object.keys(map);
+  };
+  const ref = inspectReference({ ...raw, voters: keys(raw.voters), guests: keys(raw.guests),
+    rollLog: raw.rollLog ?? [] }, expected.group.id, expected.charterHash);
+  if (expected.signatures !== undefined && opening(expected, ref.voters).title !== raw.title)
+    throw new Error("CHAIN_HASH_OR_ARTIFACT_MISMATCH");
+  return { status: "pending", proposalId, storedHash: expected.charterHash,
+    locator: ref.locator, artifact: checkLocalCopy(raw, ref), chainPhase: raw.status, reason: "awaiting verified settlement and tally" };
 }

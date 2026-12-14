@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main, work]
     paths:
+      - "packages/browser/src/charter-policy.js"
       - "packages/browser/src/charter-chain.js"
       - "packages/browser/src/charter-rhogov.js"
       - "packages/browser/src/success-charter.ts"
@@ -11,6 +12,7 @@ on:
       - "scripts/qos-cli/rholang-client.mjs"
       - "scripts/qos-cli/package.json"
       - "scripts/localnet/charter-handoff-live.mjs"
+      - "contract/check-charter-policy.mjs"
       - "contract/success-charter-1-vector.json"
       - "contract/success-charter-1-negative-vector.json"
       - ".github/workflows/charter-rhogov-live.yml"

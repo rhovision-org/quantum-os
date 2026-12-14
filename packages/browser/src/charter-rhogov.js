@@ -2,9 +2,9 @@
 // Deliberately no private-key or room-capability handling in this module.
 // Caller must enforce authorization and require explicit human confirmation.
 import * as rgov from "./rgov-core.js";
-import { charterProposalId, charterIssueTitle, parseCharterIssueTitle,
+import { charterProposalId, charterIssueTitle,
          inspectCharterIssue, canonicalJson } from "./charter-chain.js";
-import { sha256 } from "@noble/hashes/sha2.js";
+import { opening, frozenRoll } from "./charter-policy.js";
 
 export function decodeRhoExpr(node) {
   if (node === null || node === undefined || typeof node !== "object") return node;
@@ -90,7 +90,7 @@ export async function readRhoGovGroup(nodeUrl, groupUri, groupId) {
   const r = await explore(nodeUrl, rgov.readProgram(groupUri, "groupOf", [JSON.stringify(groupId)]));
   if (r.values.length !== 1) throw new Error("Group/4 did not return exactly one value");
   const g = r.values[0];
-  if (!g || typeof g !== "object" || Array.isArray(g) || !g.members || !g.admins) {
+  if (!g || typeof g !== "object" || Array.isArray(g) || !g.members || typeof g.members !== "object" || Array.isArray(g.members) || !g.admins || typeof g.admins !== "object" || Array.isArray(g.admins)) {
     throw new Error("no on-chain RhoGov group or invalid group record");
   }
   return { group: g, readAt: r.readAt, observedBlockHash:r.observedHash };
@@ -126,16 +126,6 @@ export async function readCharterStatus(nodeUrl, issueUri, charter) {
 }
 async function inspectObservedCharter(record, issueUri, charter) {
   const status = await inspectCharterIssue(record.raw,charter);
-  // Rehash the exact independently retrieved on-chain artifact.
-  if (record.raw) {
-    const stored = parseCharterIssueTitle(record.raw.title);
-    const { charterHash: claimed, signatures, ...content } = stored;
-    const digest = [...sha256(new TextEncoder().encode(canonicalJson(content)))]
-      .map((b) => b.toString(16).padStart(2,"0")).join("");
-    if (digest !== stored.charterHash || claimed !== charter.charterHash) {
-      throw new Error("CHAIN_CONTENT_HASH_MISMATCH");
-    }
-  }
   return { ...status, issueUri, chainRef:issueUri+"/"+charterProposalId(charter.charterHash),
            observedBlockHash:record.observedBlockHash, readAt:record.readAt,
            blockNumber:record.observedHeight ?? record.block?.blockNumber ?? null };
@@ -144,17 +134,24 @@ async function inspectObservedCharter(record, issueUri, charter) {
  * Idempotent prepare+submit. Reads first. Unknown outcomes are NOT retried
  * automatically: a deploy might already have been accepted at the node.
  */
-export async function submitCharter(nodeUrl, issueUri, charter, submitTerm) {
+export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, preview) {
   // Refuse malformed/hash-mismatched input before any read or signing callback.
-  const title = charterIssueTitle(charter);
+  charterIssueTitle(charter);
   const before = await readCharterStatus(nodeUrl, issueUri, charter);
   if (before.storedHash === charter.charterHash) return { ...before, submitted:false, idempotent:true };
   if (before.status !== "unknown" || before.reason !== "not found") {
     throw new Error("cannot confirm proposal absence; refusing automatic write");
   }
   const pid = charterProposalId(charter.charterHash);
+  if (!preview?.groupUri || !preview.wallet) throw new Error("missing charter electorate preview");
+  const {group} = await readRhoGovGroup(nodeUrl, preview.groupUri, charter.group.id);
+  const voters = frozenRoll(Object.keys(group.members));
+  if (!voters.includes(preview.wallet) || !group.admins[preview.wallet] ||
+      canonicalJson(voters) !== canonicalJson(preview.voters))
+    throw new Error("Group electorate or admin changed since preview");
+  const plan = opening(charter, voters);
   const term = rgov.openIssueProgram(issueUri, pid, charter.group.id,
-    title, "approval", ["approve","reject"], []);
+    plan.title, "approval", plan.options, plan.voters);
   const send = await submitTerm(term);
   if (!send || !send.ok || !send.sig) throw new Error("RhoGov deploy not accepted: " + String(send?.message ?? "unknown"));
   // Acceptance is not execution. A separate read may lag until the deploy
@@ -173,14 +170,9 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm) {
            signedDeployReference:send.sig, reason:"accepted but read-back not yet observed" };
 }
 
-/** Read by hash after a reload; the complete immutable artifact lives on chain. */
+/** Read by hash after a reload; this checks the reference only, without claiming possession of the artifact. */
 export async function readCharterStatusByHash(nodeUrl, issueUri, hash, groupId) {
   const record = await readCharterIssue(nodeUrl, issueUri, hash);
   if (!record.raw) return { status:"unknown", proposalId:charterProposalId(hash),reason:"not found" };
-  const expected = parseCharterIssueTitle(record.raw.title);
-  if (expected.group?.id !== groupId || expected.charterHash !== hash) {
-    throw new Error("CHAIN_CONTENT_HASH_MISMATCH");
-  }
-  // Inspect the record already obtained, not a second observation at a moving tip.
-  return inspectObservedCharter(record, issueUri, expected);
+  return inspectObservedCharter(record, issueUri, { charterHash: hash, group: { id: groupId } });
 }

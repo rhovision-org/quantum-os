@@ -1,6 +1,7 @@
 // #291: shared content-addressed RhoGov Issue/4 handoff contract, no network.
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
+import { opening } from "../src/charter-policy.js";
 import { charterProposalId, charterIssueTitle, parseCharterIssueTitle,
          revAddressFromPublicKey, signCharterAuthorization,
          verifyCharterAuthorizations, inspectCharterIssue, canonicalJson
@@ -25,14 +26,16 @@ assert.equal(charterProposalId(hash),fixture.proposalId);
 const title=charterIssueTitle(charter);
 assert(title.startsWith("qos/success-charter/1:"));
 assert.deepEqual(parseCharterIssueTitle(title),charter);
-const stored={gid:input.group.id,title,mode:"approval",options:["approve","reject"],status:"open",ballots:{},results:{}};
+const plan = opening(charter, [members[0].revAddr]);
+const stored={gid:input.group.id,title:plan.title,mode:"approval",options:plan.options,
+  voters:{[members[0].revAddr]:true}, guests:{}, status:"open",ballots:{},results:{}};
 const good=await inspectCharterIssue(stored,charter);
 assert.equal(good.status,"pending");
 assert.equal(good.proposalId,fixture.proposalId);
 assert.equal(good.storedHash,hash);
-assert.equal((await inspectCharterIssue({...stored,status:"closed"},charter)).status,"unknown",
+assert.equal((await inspectCharterIssue({...stored,status:"closed"},charter)).status,"pending",
              "closed+opener claimed results are not independently verified tally");
-for (const wrong of [{...stored,title:title.replace("g-291-fixture","wrong")},
+for (const wrong of [{...stored,title:plan.title+"x"},
                       {...stored,options:["approve"]}, {...stored,gid:"wrong"}]) {
   await assert.rejects(inspectCharterIssue(wrong,charter));
 }
@@ -140,3 +143,23 @@ try {
   assert.equal(observation.status,"pending");assert.equal(observation.observedBlockHash,blockA);assert.equal(reads,1);
 } finally {globalThis.fetch=originalFetch;}
 console.log("PASS: shared private-field vectors, member signature and stale hash refused before network; single-observation status");
+
+// An unchanged admin cannot sign on behalf of a changed electorate.
+const rollPreview = { groupUri: fakeUri, wallet: members[0].revAddr, voters: plan.voters };
+let attempts = 0;
+try {
+  globalThis.fetch = async (url, opts) => {
+    if (url.endsWith("/api/blocks/1")) return Response.json([{blockHash:blockA,blockNumber:10}]);
+    const {term} = JSON.parse(opts.body);
+    if (term.includes('"groupOf"')) return Response.json({expr:[{
+      members:{...stored.voters, newMember:true},admins:stored.voters
+    }]});
+    return Response.json({expr:term.includes('"issues"') ? [[]] : []});
+  };
+  await assert.rejects(submitCharter(fakeNode,fakeUri,charter,async()=>{ attempts++; },rollPreview),
+    /electorate or admin changed/);
+  assert.equal(attempts,0);
+} finally {globalThis.fetch=originalFetch;}
+import * as policyModule from "../src/charter-policy.js";
+import {checkPolicy} from "../../../contract/check-charter-policy.mjs";
+checkPolicy(policyModule, charter);

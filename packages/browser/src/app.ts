@@ -45,6 +45,7 @@ import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { buildSuccessCharter, validateSuccessCharter, type SuccessCharter } from "./success-charter.js";
 import { signCharterAuthorization, verifyCharterAuthorizations, charterProposalId,
          charterPreviewTarget, assertCharterPreviewTarget } from "./charter-chain.js";
+import { opening, archiveCharter } from "./charter-policy.js";
 import { readCharterStatusByHash, readRhoGovGroup, submitCharter } from "./charter-rhogov.js";
 
 import { resolveExperience, saveExperience, applyExperienceToDocument,
@@ -713,7 +714,7 @@ let estimateRound: EstimateRound | null = null;
 let estimateCards: Map<string, HTMLElement> = new Map();
 let groupStore: Map<string, Group> = new Map();
 // #291: transient, room-scoped explicit previews. Never persisted or auto-submitted.
-const charterDrafts = new Map<string, { charter: SuccessCharter; target: ReturnType<typeof charterPreviewTarget> }>();
+const charterDrafts = new Map<string, { charter: SuccessCharter; voters: string[]; target: ReturnType<typeof charterPreviewTarget> }>();
 // Macros are a per-BROWSER store, not per-room: a `+command` or `$name` you
 // define (or pick up from a peer) follows you into every room. Loaded once at
 // startup, contributed to each room via the join `sync-macros`.
@@ -4873,7 +4874,8 @@ function handleCommand(raw: string): string[] {
                 if (!rg.group.members?.[addr] || !rg.group.admins?.[addr])
                   throw new Error("the current wallet is not an admin in the on-chain RhoGov Group/4");
                 assertCharterPreviewTarget(target, currentTarget());
-                charterDrafts.set(key, {charter, target});
+                const plan = opening(charter, Object.keys(rg.group.members));
+                charterDrafts.set(key, {charter, target, voters: plan.voters});
                 addMessage("", "PREVIEW ONLY — nothing submitted.\n"
                   + "Group: " + g.name + "\nProposal ID: " + charterProposalId(charter.charterHash)
                   + "\nSHA-256: " + charter.charterHash
@@ -4883,6 +4885,7 @@ function handleCommand(raw: string): string[] {
                   + "\nPhlo limit/price: " + target.phloLimit + "/" + target.phloPrice
                   + "\nPoll evidence: " + iss.id + " / " + poll.id + " (yes=" + y + ", no=" + n + ")"
                   + "\nDyncap sequence is the submitter's observed sequence, not an independent ratification receipt."
+                  + "\nFrozen roll: " + plan.voters.join(", ") + "\nPublic reference: " + plan.title
                   + "\nExact signed artifact:\n" + JSON.stringify(charter, null, 2)
                   + "\nTo explicitly confirm: /gov chain charter handoff", "system");
               } catch (e) {
@@ -4894,7 +4897,7 @@ function handleCommand(raw: string): string[] {
           if (op === "handoff") {
             const prepared = charterDrafts.get(key);
             if (!prepared) { sys("prepare and inspect first: /gov chain charter prepare <closed-issue-id>"); break; }
-            const { charter, target } = prepared;
+            const { charter, target, voters } = prepared;
             if (!isAdmin(g, meId, meAnchor) || !cfg.key || !refs.issue || !refs.group
                 || charter.proposer !== meAnchor || charter.group.id !== g.id) {
               sys("admin, signer, group or RhoGov contract changed; prepare again"); break;
@@ -4924,13 +4927,14 @@ function handleCommand(raw: string): string[] {
                 || current.totalBallots <= 0 || yesNow <= noNow || yesNow * 2 <= current.totalBallots) {
               sys("ratification changed since preview; prepare again"); break;
             }
-            const prompt = "Submit this EXACT signed success-charter/1 artifact to RhoGov Issue/4?\n"
+            const prompt = "Publish this charter reference to RhoGov Issue/4?\n"
               + "Group: " + g.name + "\nSHA-256: " + charter.charterHash
               + "\nProposal ID: " + charterProposalId(charter.charterHash)
               + "\nNode: " + target.nodeUrl + "\nIssue contract: " + target.issueUri
               + "\nGroup contract: " + target.groupUri + "\nWallet: " + target.wallet
               + "\nConfigured shard: " + (target.configuredShard || "auto") + " (node reports actual shard)"
               + "\nPhlo limit/price: " + target.phloLimit + "/" + target.phloPrice
+              + "\nFrozen voters: " + voters.join(", ") + "\nSigned copy retained in this browser."
               + "\nThis creates a signed charged deploy. NO automatic retry.";
             if (!window.confirm(prompt)) { sys("charter handoff cancelled; no deploy"); break; }
             charterDrafts.delete(key);
@@ -4949,8 +4953,9 @@ function handleCommand(raw: string): string[] {
                   (term: string) => {
                     // submitCharter has awaited its read-before-write check.
                     assertCharterPreviewTarget(target, currentTarget());
+                    archiveCharter(charter, opening(charter, voters).locator);
                     return deployTerm(cfg, term);
-                  });
+                  }, {groupUri: target.groupUri, wallet: addr, voters});
                 addMessage("", "RhoGov handoff result: " + JSON.stringify(result), "system");
                 if ("storedHash" in result && result.storedHash === charter.charterHash) {
                   const gg=activeRoom.roomId === roomId ? groupStore.get(g.id) : undefined;

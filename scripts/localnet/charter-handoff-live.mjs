@@ -4,6 +4,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
+import { opening } from "../../packages/browser/src/charter-policy.js";
 import * as rgov from "../../packages/browser/src/rgov-core.js";
 import {
   signCharterAuthorization, verifyCharterAuthorizations, charterIssueTitle,
@@ -128,7 +129,8 @@ async function main() {
   verifyCharterAuthorizations(charter,[{anchor:charterContent.proposer,
     revAddr:walletAddress,role:"admin"}]);
   stage("wallet-signature-and-identity","PASS",{authorizationType:"secp256k1 wallet + self-asserted TOFU dyncap anchor"});
-  const title=charterIssueTitle(charter);
+  charterIssueTitle(charter);
+  const { title, voters } = opening(charter,Object.keys(group.group.members));
   report.immutableTitleSha256=sha(title);
   // A read of a missing issue must explicitly report absent, not a fake success.
   const absent=await readCharterStatusByHash(nodeUrl,issueUri,charterHash,groupId);
@@ -141,7 +143,7 @@ async function main() {
     await pollDeploy(outcome.sig,"handoff-signed-open");
     stage("handoff-signed-open","PROCESSED_WITH_SUCCESS");
     return outcome;
-  });
+  }, {groupUri, wallet:walletAddress, voters});
   if(result.storedHash!==charterHash || result.status!=="pending" || !result.submitted) {
     fail("signed handoff submitted but exact immutable on-chain read-back missing");
   }
