@@ -152,3 +152,17 @@ export function summarizeWinners(poll: Poll, result: PollResult): string {
   if (result.winners.length === 1) return `winner: ${text(result.winners)}`;
   return `tie: ${text(result.winners)}`;
 }
+
+/**
+ * The decision a closed poll records — a deterministic handle and sentence, so
+ * every peer that clicks "Record this decision" derives the same lemma and a
+ * reload can ask whether it is already recorded. Pure, like the tallies.
+ */
+export function decisionFor(poll: Poll): { name: string; text: string } {
+  const result = poll.result ?? tally(poll);
+  const outcome = summarizeWinners(poll, result);
+  return {
+    name: `decision-${poll.id}`,
+    text: `Decision: ${poll.question} — ${outcome}`,
+  };
+}

@@ -19,7 +19,7 @@ import { findDiscrepancies, losingPeersIn, normalizeValue,
          SAMPLE_SIZE, PROBE_WINDOW_MS,
          type Observation } from "./probe.js";
 import { transpile as rhoquTranspile, RhoQuError, type RhoQuContext, type OnHandler as RhoQuOnHandler } from "./rhoqu.js";
-import { tally, liveCounts, summarizeWinners, optionId, sortedOptions,
+import { tally, liveCounts, summarizeWinners, decisionFor, optionId, sortedOptions,
          tallyApproval, type Poll, type PollMethod, type PollOption } from "./polls.js";
 import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from "./lemma-parse.js";
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
@@ -47,7 +47,14 @@ import { signCharterAuthorization, verifyCharterAuthorizations, charterProposalI
          charterPreviewTarget, assertCharterPreviewTarget } from "./charter-chain.js";
 import { readCharterStatusByHash, readRhoGovGroup, submitCharter } from "./charter-rhogov.js";
 
+import { resolveExperience, saveExperience, applyExperienceToDocument,
+         parseTier, tierLabel, commandVisible, featureVisible,
+         type ExperienceState, type Tier } from "./tiers.js";
+import { resolveAppearance, saveAppearance, applyAppearanceToDocument,
+         type AppearanceState } from "./appearance.js";
+import { mountSettings, type SettingsHandle } from "./settings.js";
 import { IdeationCommand } from "./ideation-command.js";
+import { missingCards, submitDraft } from "./decide-cards.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
@@ -55,14 +62,13 @@ import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot
          MEMBERSHIP_RECEIPT, membershipScope, membershipSigner, mergeMembership, mergeMembershipSnapshot,
          nextMembershipAction, pruneDelegations, signedGroupId, type MembershipEvent } from "./group-membership.js";
 import type { IdeationEvent } from "./sealed-ideation.js";
-import { mountGeekToggle, readGeekLevel, type GeekLevel } from "./geek.js";
 import { createRecorder, type Recorder } from "./record.js";
 import { hashBlob, entryFromWire, sortEntries, findEntry, describeEntry, shortHash,
          putBytes, getBytes, dropBytes, heldHashes, availabilityOf, AVAILABILITY_MARK, atRisk,
          fmtSize as fmtFileSize,
          type LibraryEntry, type Availability } from "./library.js";
 import { createLibraryFetch, FETCH_MAX, type LibraryFetch } from "./library-fetch.js";
-import { createPalette, CMD_HELP, type Palette } from "./palette.js";
+import { createPalette, CMD_HELP, helpLines, type Palette } from "./palette.js";
 import { createAttachments, renderMedia, type Attachments,
          type MediaAttachment, type MediaKind } from "./attachments.js";
 import { openRholangEditor } from "./rholang-editor.js";
@@ -80,7 +86,7 @@ import { qucalcSearch, qucalcSolve,
          type SearchDone as QucalcSearchDone } from "./qucalc-search.js";
 import * as wiki from "./wiki";
 import { checkRoomName, slugify, findRoomBySlug, parseRoomHash, buildRoomHash,
-         nameFromInvite, ROOM_NAME_MAX } from "./room-names.js";
+         nameFromInvite, tierFromInvite, presetFromInvite, INVITE_PRESET_PARAM, type RoomPreset, ROOM_NAME_MAX } from "./room-names.js";
 
 // ---------------------------------------------------------------------------
 // Room ID from URL hash: #/slug?room=cap:..., #room=cap:... (legacy), or a
@@ -131,6 +137,111 @@ function setRoomName(roomId: string, name: string | null): void {
   saveRoomNames();
 }
 
+// ---------------------------------------------------------------------------
+// Experience tiers (tiers.ts) — Simple / Advanced / Expert.
+//
+// Resolved once at module load, before any other qos-* key is written, so the
+// legacy-choice detection sees the browser as it was rather than as this visit
+// is about to make it. A tier is presentation only; commands are never gated.
+// ---------------------------------------------------------------------------
+
+let experience: ExperienceState = resolveExperience();
+// Appearance is a separate, orthogonal presentation layer (appearance.ts).
+let appearance: AppearanceState = resolveAppearance();
+let settings: SettingsHandle | null = null;
+
+const ROOM_TIERS_KEY = "qos-room-tiers";
+const roomTierSuggestions: Map<string, Tier> = (() => {
+  try {
+    const obj = JSON.parse(localStorage.getItem(ROOM_TIERS_KEY) || "{}");
+    if (obj && typeof obj === "object") {
+      const out = new Map<string, Tier>();
+      for (const [id, v] of Object.entries(obj)) {
+        const t = parseTier(v);
+        if (t) out.set(id, t);
+      }
+      return out;
+    }
+  } catch { /* corrupt store: start empty */ }
+  return new Map<string, Tier>();
+})();
+
+function saveRoomTierSuggestions(): void {
+  try { localStorage.setItem(ROOM_TIERS_KEY, JSON.stringify(Object.fromEntries(roomTierSuggestions))); }
+  catch { /* storage refused: the suggestion lasts for this session */ }
+}
+
+// Rooms an invite (or a started round) marked as "Decide together". Their
+// invite links carry preset=decide, and a joiner is shown how the flow works.
+const ROOM_PRESETS_KEY = "qos-room-presets";
+const roomPresets: Map<string, RoomPreset> = (() => {
+  try {
+    const obj = JSON.parse(localStorage.getItem(ROOM_PRESETS_KEY) || "{}");
+    if (obj && typeof obj === "object") {
+      return new Map(Object.entries(obj).filter(([, v]) => v === "decide") as [string, RoomPreset][]);
+    }
+  } catch { /* corrupt store: start empty */ }
+  return new Map<string, RoomPreset>();
+})();
+
+const DECIDE_WELCOME = "🤝 This room is set up to decide together. Click 🤝 Decide together below to pose a question: "
+  + "everyone writes an idea privately, then all the ideas are revealed at once. Pick one and click propose (or ✋ Propose) "
+  + "to test it: it is adopted as safe enough to try unless someone objects with a reason, and every reason stays on the record.";
+
+/** Mark a room as Decide together; true the first time. */
+function setRoomPreset(roomId: string, preset: RoomPreset): boolean {
+  if (roomPresets.get(roomId) === preset) return false;
+  roomPresets.set(roomId, preset);
+  try { localStorage.setItem(ROOM_PRESETS_KEY, JSON.stringify(Object.fromEntries(roomPresets))); }
+  catch { /* storage refused: the preset lasts for this session */ }
+  return true;
+}
+
+/** Adopt an invite's preset: remember it, suggest Simple, and return the welcome line once. */
+function adoptInvitePreset(roomId: string, href: string): string | null {
+  const preset = presetFromInvite(href);
+  if (!preset) return null;
+  if (!roomTierSuggestions.has(roomId)) {
+    roomTierSuggestions.set(roomId, "simple");
+    saveRoomTierSuggestions();
+  }
+  return setRoomPreset(roomId, preset) ? DECIDE_WELCOME : null;
+}
+
+function suggestedTierFor(roomId: string): Tier | null {
+  return roomTierSuggestions.get(roomId) ?? null;
+}
+
+/**
+ * Apply an experience everywhere: persist it, paint the DOM, tell the palette,
+ * refresh the empty-room welcome, and set the call layout. The current state is
+ * the module-level `experience`; `persist` is false during the one-time legacy
+ * chooser, whose dismissal/choice writes the choice.
+ */
+function applyExperience(exp: ExperienceState, persist = true): void {
+  experience = exp;
+  if (persist) saveExperience(exp);
+  applyExperienceToDocument(exp);
+  // A tier change updates the effective style only while Follow is on; the
+  // user's explicit style/scheme are never mutated here.
+  applyAppearanceToDocument(appearance, exp.tier);
+  const label = document.getElementById("settings-tier");
+  if (label) label.textContent = tierLabel(exp.tier);
+  calls?.setView(exp.tier === "simple" ? "speaker" : "grid");
+  paintPending();
+  palette?.refresh();
+  settings?.refresh();
+  refreshWelcome();
+}
+
+/** Apply and persist an appearance choice; the tier is only the follow source. */
+function applyAppearance(a: AppearanceState, persist = true): void {
+  appearance = a;
+  if (persist) saveAppearance(a);
+  applyAppearanceToDocument(a, experience.tier);
+  settings?.refresh();
+}
+
 /** What a tab, a list line or a message calls a room. */
 function roomDisplayName(roomId: string): string {
   return roomNames.get(roomId) ?? shortId(roomId);
@@ -154,8 +265,10 @@ function adoptInviteName(roomId: string, invited: string | null): string | null 
 
 /** Said once the chat is up: the address bar named a room this browser doesn't know. */
 let pendingRoomNotice: string | null = null;
+/** The Decide-together welcome an invite link asked for, shown once the transcript exists. */
+let presetNote: string | null = null;
 
-function getRoomId(): string {
+function resolveRoomId(): string {
   const { slug, params } = parseRoomHash(window.location.hash);
   const existing = params.get("room");
   if (existing) return existing;
@@ -176,13 +289,28 @@ function getRoomId(): string {
   return generateCapability("room");
 }
 
+/** Resolve the room, then adopt an invite link's suggested Experience. */
+function getRoomId(): string {
+  const id = resolveRoomId();
+  const tier = tierFromInvite(window.location.hash);
+  if (tier) {
+    roomTierSuggestions.set(id, tier);
+    saveRoomTierSuggestions();
+  }
+  presetNote = adoptInvitePreset(id, window.location.hash);
+  return id;
+}
+
 /** The hash for a room: `#/slug` always (when named), plus name + cap unless hidden. */
-function roomHash(roomId: string, withCap: boolean): string {
+function roomHash(roomId: string, withCap: boolean, suggestTier: Tier | null = null): string {
   const name = roomNames.get(roomId) ?? null;
   const params = new URLSearchParams();
   if (withCap) {
     if (name) params.set("name", name);
     params.set("room", roomId);
+    if (suggestTier) params.set("tier", suggestTier);
+    const preset = suggestTier ? roomPresets.get(roomId) : undefined;
+    if (preset) params.set(INVITE_PRESET_PARAM, preset);
   }
   return buildRoomHash(name ? slugify(name) : null, params);
 }
@@ -271,7 +399,12 @@ interface LemmaEntry { twists: string; who: string; cap?: string; dyncap?: Dynca
   /** True when this lemma is a closure discovered by `/search`, not a named claim
    *  someone wrote. Integer-named, so a re-run of the same search finds it already
    *  known rather than anonymous. Cosmetic only — otherwise a lemma like any other. */
-  event?: boolean }
+  event?: boolean;
+  /** A decision recorded with /decide or a closed poll's "Record this decision".
+   *  Cosmetic like `event` — first-write-wins by name, never part of the
+   *  immutability check (only `twists` is). Simple's Decisions list filters to
+   *  these. */
+  decision?: boolean }
 interface NoteEntry { token: string; currency: string; denomination: number; receivedFrom?: string }
 interface ReceiptEntry { token: string; currency: string; denomination: number; issuer: string }
 interface RedemptionRecord { token: string; currency: string; denomination: number; redeemer: string; at: number }
@@ -300,9 +433,11 @@ interface ProbeWindow {
 // Per-room chat history so tab switching can replay the messages area.
 type ChatKind = "peer" | "self" | "system";
 interface ChatLine {
-  from: string; text: string; kind: ChatKind; label?: string; media?: MediaAttachment; pollId?: string; groupId?: string; issueId?: string;
+  from: string; text: string; kind: ChatKind; label?: string; media?: MediaAttachment; pollId?: string; groupId?: string; issueId?: string; estimateId?: string;
   /** A Federated Wiki page card: the key of the voice it opened on (wiki.ts). */
   wikiKey?: string;
+  /** A decide-together card: `ideation:<round>` or `consent:<round>`. */
+  decideKey?: string;
   /** When this browser saw it (epoch ms). Older saved lines have none and get no time mark. */
   at?: number;
   /** A conversation line (typed chat, ours or a peer's) — what `sync-chat` hands a joiner. */
@@ -417,6 +552,10 @@ interface RoomContext {
   // Polls: pollId -> Poll (persisted); live card DOM nodes (in-memory only).
   pollStore: Map<string, Poll>;
   pollCards: Map<string, HTMLElement>;
+  // The current group estimate (persisted per room under qos-estimate-<room>)
+  // and its live card DOM node. One round at a time, like the probe window.
+  estimateRound: EstimateRound | null;
+  estimateCards: Map<string, HTMLElement>;
   ideation: IdeationCommand;
   consent: RoomConsent;
   evidence: DeliberationEvidence;
@@ -480,6 +619,8 @@ function createRoom(roomId: string): RoomContext {
     rhoquHandlers: [],
     pollStore: new Map(),
     pollCards: new Map(),
+    estimateRound: loadEstimateRound(roomId),
+    estimateCards: new Map(),
     ideation: new IdeationCommand(roomId, localStorage),
     consent: new RoomConsent(roomId, localStorage),
     evidence: new DeliberationEvidence(roomId, localStorage),
@@ -568,6 +709,8 @@ let pendingPersistRequests: Map<string, PersistRequest> = new Map();
 let rhoquHandlers: RhoQuOnHandler[] = [];
 let pollStore: Map<string, Poll> = new Map();
 let pollCards: Map<string, HTMLElement> = new Map();
+let estimateRound: EstimateRound | null = null;
+let estimateCards: Map<string, HTMLElement> = new Map();
 let groupStore: Map<string, Group> = new Map();
 // #291: transient, room-scoped explicit previews. Never persisted or auto-submitted.
 const charterDrafts = new Map<string, { charter: SuccessCharter; target: ReturnType<typeof charterPreviewTarget> }>();
@@ -639,6 +782,8 @@ function setActiveRoom(ctx: RoomContext): void {
   rhoquHandlers = ctx.rhoquHandlers;
   pollStore          = ctx.pollStore;
   pollCards          = ctx.pollCards;
+  estimateRound      = ctx.estimateRound;
+  estimateCards      = ctx.estimateCards;
   groupStore         = ctx.groupStore;
   // macroStore is per-browser, not aliased per room
   retracted          = ctx.retracted;
@@ -657,8 +802,10 @@ function setPosixNet(p: PosixNet | null): void {
 }
 
 function lemmaToCapToken(name: string, tw: Uint8Array): string {
-  // The cap label sits between colons, so slugify spaces out of the name.
-  const label = name.trim().replace(/\s+/g, "-");
+  // The cap label sits between colons, so every character that could be a
+  // separator — whitespace, punctuation, a colon from a decision sentence — is
+  // folded to a dash. The name remains the identity; the label is cosmetic.
+  const label = name.trim().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "lemma";
   return `cap:${label}:${Array.from(tw).map(b => b.toString(16)).join("")}`;
 }
 
@@ -673,6 +820,42 @@ function nextEventNumber(): number {
     if (/^\d+$/.test(k)) { const n = parseInt(k, 10); if (n > max) max = n; }
   }
   return max + 1;
+}
+
+/**
+ * Record a decision as a room lemma. `/decide`, the Decision toolbar button and
+ * a closed poll's "Record this decision" all come here.
+ *
+ * No twist grammar is exposed at Simple: the deterministic auto-allocation is
+ * the same one `/lemma` uses, so every peer derives the same lemma from the same
+ * sentence. First-write-wins by name; an existing non-decision lemma is refused.
+ */
+function recordDecision(
+  text: string,
+  explicitName?: string,
+  sys: (t: string) => void = (t) => addMessage("", t, "system"),
+): void {
+  const statement = canonLemma(text);
+  if (!statement) { sys("Give the decision a sentence."); return; }
+  const name = explicitName ?? statement;
+  const existing = lemmaStore.get(name);
+  if (existing) {
+    if (existing.decision) { sys(`already recorded: “${existing.text ?? name}”`); return; }
+    sys(`a lemma named @[${name}] already exists — record this decision with different wording`);
+    return;
+  }
+  const bytes = allocateTwists(name);
+  const twistsStr = twistsToSymbolic(bytes);
+  const check = resolveLemmaToBytes(twistsStr);
+  if (!check) { sys("could not allocate a capability for that decision"); return; }
+  const { balanced } = twistStats(check);
+  const who = myName || (qpeer ? shortId(qpeer.peerId) : "local");
+  const cap = balanced ? lemmaToCapToken(name, check) : undefined;
+  lemmaStore.set(name, { twists: twistsStr, who, cap, text: statement, decision: true });
+  sys(`decision recorded: “${statement}”`);
+  signedBroadcast({ kind: "lemma", name, twists: twistsStr, cap, who, text: statement, decision: true });
+  saveLemmas();
+  renderLemmas();
 }
 
 function allocateTwists(name: string): Uint8Array {
@@ -1281,9 +1464,8 @@ function setStatus(state: "disconnected" | "connecting" | "connected", label: st
   if (!isUiActive()) return;
   statusDot.className = `status-dot ${state === "disconnected" ? "" : state}`;
   statusText.textContent = label;
-  statusText.style.color = state === "connected" ? "#4caf50"
-                         : state === "connecting" ? "#ff9800"
-                         : "#555";
+  // The colour comes from the scheme tokens; the state is the only thing set here.
+  statusText.dataset.state = state;
 }
 
 // "connected · N peers" — the live count lets you watch peers drop and reconnect
@@ -1587,6 +1769,18 @@ function renderChatLine(line: ChatLine): void {
   if (line.pollId) {
     div.className = "msg poll-msg";
     renderPollCardInto(div, line.pollId);
+    messagesEl.appendChild(div);
+    return;
+  }
+  if (line.estimateId) {
+    div.className = "msg estimate-msg";
+    renderEstimateCardInto(div, line.estimateId);
+    messagesEl.appendChild(div);
+    return;
+  }
+  if (line.decideKey) {
+    div.className = "msg estimate-msg";
+    renderDecideCardInto(div, line.decideKey);
     messagesEl.appendChild(div);
     return;
   }
@@ -2040,7 +2234,14 @@ function onRoomHashChange(): void {
     const note = adoptInviteName(cap, nameFromInvite(window.location.href));
     if (!validateCapability(cap)) addMessage("", `⚠ room cap is not ZFA-closed (a legacy token?) — joining anyway: ${cap}`, "system");
     openRoomTab(cap);
+    const suggested = tierFromInvite(window.location.href);
+    if (suggested) {
+      roomTierSuggestions.set(cap, suggested);
+      saveRoomTierSuggestions();
+    }
     if (note) addMessage("", note, "system");
+    const welcome = adoptInvitePreset(cap, window.location.href);
+    if (welcome) addMessage("", welcome, "system");
   } else if (slug) {
     const target = findRoomBySlug(slug, roomNames);
     if (target && rooms.has(target)) switchToRoom(target);
@@ -2155,6 +2356,12 @@ function renderPeers(): void {
     li.addEventListener("click", () => insertRef(id));
     peerList.appendChild(li);
   }
+  // Ask exists at every tier, but only while an agent is actually here. CSS
+  // keys off this attribute; a sticky peerAgents entry for a departed agent is
+  // filtered out by the live `peers` roster.
+  const agentLive = [...peerAgents.keys()].some((id) => peers.has(id));
+  document.documentElement.dataset.agentLive = agentLive ? "yes" : "no";
+  palette?.refresh();
   renderRoomProcess();
 }
 
@@ -2246,26 +2453,46 @@ const mediaKindFor = (mime: string): MediaKind =>
   mime.startsWith("image/") ? "image" : mime.startsWith("audio/") ? "audio"
   : mime.startsWith("video/") ? "video" : "file";
 
+/** Re-evaluate pack/content visibility after a render changed what exists. */
+function syncFeatureVisibility(): void {
+  applyExperienceToDocument(experience);
+}
+
 function renderLemmas(): void {
   if (!isUiActive()) return;
-  lemmaCountEl.textContent = String(lemmaStore.size);
+  // Simple calls this list "Decisions" and shows only what was recorded as a
+  // decision — no @handles, twists, caps or hex. Advanced/Expert see every
+  // lemma, with the technical detail in the tooltip.
+  const simple = experience.tier === "simple";
+  const ordered = [...lemmaStore.entries()]
+    .filter(([, entry]) => !simple || entry.decision)
+    .sort((a, b) => Number(!!a[1].event) - Number(!!b[1].event));
+  lemmaCountEl.textContent = String(ordered.length);
   lemmaListEl.innerHTML = "";
-  // Named claims first, then discovered closures (/search events) — both are
-  // lemmas, but a room's vocabulary reads better with the authored ones on top.
-  const ordered = [...lemmaStore.entries()].sort((a, b) => Number(!!a[1].event) - Number(!!b[1].event));
   for (const [name, entry] of ordered) {
     const li = document.createElement("li");
     li.className = "row-item";
     const label = document.createElement("span");
-    const shortText = entry.text && entry.text.length > 40 ? entry.text.slice(0, 39) + "…" : entry.text;
-    label.textContent = (entry.event ? "⌁ " : "") + lemmaRefStr(name) + (shortText ? ` — “${shortText}”` : "");
-    label.className = "row-label";
-    label.addEventListener("click", () => insertRef(lemmaRefStr(name)));
-    li.title = `${lemmaRefStr(name)}${entry.text ? `  “${entry.text}”` : ""}${entry.event ? "  (closure discovered by /search)" : ""}\n${entry.twists}${entry.cap ? `  cap: ${entry.cap}` : ""}  (by ${entry.who})`;
+    if (simple) {
+      const text = entry.text ?? name;
+      label.textContent = text;
+      label.className = "row-label";
+      label.addEventListener("click", () => { msgInput.value = text; msgInput.focus(); });
+      li.title = text;
+    } else {
+      const shortText = entry.text && entry.text.length > 40 ? entry.text.slice(0, 39) + "…" : entry.text;
+      label.textContent = (entry.event ? "⌁ " : "") + lemmaRefStr(name) + (shortText ? ` — “${shortText}”` : "");
+      label.className = "row-label";
+      label.addEventListener("click", () => insertRef(lemmaRefStr(name)));
+      li.title = `${lemmaRefStr(name)}${entry.text ? `  “${entry.text}”` : ""}${entry.event ? "  (closure discovered by /search)" : ""}\n${entry.twists}${entry.cap ? `  cap: ${entry.cap}` : ""}  (by ${entry.who})`;
+    }
     li.appendChild(label);
-    appendRemoveBtn(li, "forget this lemma", () => forgetLemma(name));
+    appendRemoveBtn(li, simple ? "forget this decision" : "forget this lemma", () => forgetLemma(name));
     lemmaListEl.appendChild(li);
   }
+  const block = lemmaListEl.closest("[data-feature]");
+  block?.setAttribute("data-has-content", ordered.length ? "true" : "false");
+  syncFeatureVisibility();
 }
 
 function renderNotes(): void {
@@ -2320,6 +2547,10 @@ function renderNotes(): void {
     appendRemoveBtn(li, "delete this note (destroys its value)", () => forgetNote(n.token));
     noteListEl.appendChild(li);
   }
+  // Inbound value is never hidden by an off pack: content reveals the block.
+  currencyListEl.closest("[data-feature]")?.setAttribute("data-has-content", knownCurrencies.size ? "true" : "false");
+  noteListEl.closest("[data-feature]")?.setAttribute("data-has-content", noteStore.size ? "true" : "false");
+  syncFeatureVisibility();
 }
 
 // ---------------------------------------------------------------------------
@@ -2673,23 +2904,23 @@ interface SecureField { label: string; type: "password" | "text" | "textarea"; p
 function confirmDialog(title: string, body: string, okLabel = "OK"): Promise<boolean> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
-    overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px";
+    overlay.className = "qos-dialog-overlay";
     const card = document.createElement("div");
-    card.style.cssText = "background:#1b1d23;color:#e8e8ea;border:1px solid #3a3d46;border-radius:10px;max-width:440px;width:100%;padding:18px 18px 14px;box-shadow:0 8px 40px rgba(0,0,0,.5);font:14px/1.5 system-ui,sans-serif";
+    card.className = "qos-dialog";
     const h = document.createElement("div");
     h.textContent = title;
-    h.style.cssText = "font-weight:600;font-size:15px;margin-bottom:8px";
+    h.className = "qos-dialog-title";
     const p = document.createElement("div");
     p.textContent = body;
-    p.style.cssText = "font-size:13px;opacity:.85;white-space:pre-wrap;margin-bottom:14px";
+    p.className = "qos-dialog-body";
     const row = document.createElement("div");
-    row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
+    row.className = "qos-dialog-row";
     const cancel = document.createElement("button");
     cancel.textContent = "Cancel";
-    cancel.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 14px;cursor:pointer";
+    cancel.className = "qos-dialog-secondary";
     const ok = document.createElement("button");
     ok.textContent = okLabel;
-    ok.style.cssText = "background:#3b6ef5;color:#fff;border:none;border-radius:6px;padding:7px 14px;cursor:pointer;font-weight:600";
+    ok.className = "qos-dialog-primary";
     row.append(cancel, ok);
     card.append(h, p, row);
     overlay.appendChild(card);
@@ -2718,37 +2949,37 @@ function confirmDialog(title: string, body: string, okLabel = "OK"): Promise<boo
 function secureDialog(title: string, fields: SecureField[], submitLabel = "OK"): Promise<string[] | null> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
-    overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px";
+    overlay.className = "qos-dialog-overlay";
     const card = document.createElement("div");
-    card.style.cssText = "background:#1b1d23;color:#e8e8ea;border:1px solid #3a3d46;border-radius:10px;max-width:440px;width:100%;padding:18px 18px 14px;box-shadow:0 8px 40px rgba(0,0,0,.5);font:14px/1.5 system-ui,sans-serif";
+    card.className = "qos-dialog";
     const h = document.createElement("div");
     h.textContent = title;
-    h.style.cssText = "font-weight:600;font-size:15px;margin-bottom:12px";
+    h.className = "qos-dialog-title";
     card.appendChild(h);
 
     const inputs: (HTMLInputElement | HTMLTextAreaElement)[] = [];
     for (const f of fields) {
       const lab = document.createElement("label");
       lab.textContent = f.label;
-      lab.style.cssText = "display:block;font-size:12px;opacity:.8;margin:8px 0 4px";
+      lab.className = "qos-dialog-label";
       card.appendChild(lab);
       const el = document.createElement(f.type === "textarea" ? "textarea" : "input") as HTMLInputElement | HTMLTextAreaElement;
       if (f.type !== "textarea") (el as HTMLInputElement).type = f.type;
       if (f.placeholder) el.placeholder = f.placeholder;
       if (f.value) el.value = f.value;
-      el.style.cssText = "width:100%;box-sizing:border-box;background:#0f1013;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:8px 10px;font:13px/1.4 ui-monospace,monospace" + (f.type === "textarea" ? ";min-height:70px;resize:vertical" : "");
+      el.className = f.type === "textarea" ? "qos-dialog-textarea" : "qos-dialog-input";
       card.appendChild(el);
       inputs.push(el);
     }
 
     const btnRow = document.createElement("div");
-    btnRow.style.cssText = "display:flex;gap:8px;justify-content:flex-end;margin-top:14px";
+    btnRow.className = "qos-dialog-row";
     const cancelBtn = document.createElement("button");
     cancelBtn.textContent = "Cancel";
-    cancelBtn.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 14px;cursor:pointer";
+    cancelBtn.className = "qos-dialog-secondary";
     const okBtn = document.createElement("button");
     okBtn.textContent = submitLabel;
-    okBtn.style.cssText = "background:#3b6ef5;color:#fff;border:none;border-radius:6px;padding:7px 14px;cursor:pointer;font-weight:600";
+    okBtn.className = "qos-dialog-primary";
     btnRow.appendChild(cancelBtn);
     btnRow.appendChild(okBtn);
     card.appendChild(btnRow);
@@ -4037,70 +4268,38 @@ function handleCommand(raw: string): string[] {
   const sys = (text: string) => { addMessage("", text, "system"); lines.push(text); };
 
   switch (cmd) {
-    case "help": {
-      const topic = arg.trim().replace(/^\//, "").toLowerCase();
-      if (topic) {
-        const detail = CMD_HELP[topic];
-        if (detail) { sys(`/${topic}:`); for (const l of detail) sys("  " + l); }
-        else sys(`no help for '/${topic}' — type /help for the full list`);
+    case "bridge": {
+      const action = arg.trim().toLowerCase() || "status";
+      if (action !== "on" && action !== "off" && action !== "status") {
+        sys("usage: /bridge on | off | status");
         break;
       }
-      sys("QLF slash commands:  (click a command, or type /help <command>, for details)");
-      for (const l of [
-        "  /help            — show this help",
-        "  /id              — your peer ID and ZFA proof",
-        "  /name [your name] — set the display name peers see (blank shows it)",
-        "  /password [show] — password-protect your identity (+ publish to your groups)",
-        "  /login [handle]  — restore a former identity (from a group, or a recovery string)",
-        "  /cap [label]     — generate a new ZFA capability",
-        "  /grant [label]   — generate and share a ZFA capability token",
-        "  /zfa [token]     — validate a capability token",
-        "  /braket <state>  — evaluate bra-ket (states: 0 1 + - i -i)",
-        "  /qucalc [twists] — evaluate RhoQuCalc twist sequence",
-        "  /conj <twists>   — Hermitian adjoint (reverse + parity-flip); flags self-adjoint",
-        "  /freq [n|twists] — ZFA frequency spectrum; C(2n,n) arrangements at level n",
-        "  /qlf-action <tw> — propose a history string for the room to verify",
-        "  /zfa-check <tw>  — verify ZFA closure locally (count-balanced ∧ pauli-closed)",
-        "  /coupling [tw …] — was the room's closure shared, or several side by side?",
-        "  /search [pos]    — the admissible next closures from a QuCalc position (computed locally)",
-        "  /solve [pos]     — pick the one closure the substrate takes (least free action); residual if none",
-        "  /estimate [sub]  — group numeric estimate: new <q> · <number> · status · close (median)",
-        "  /dump            — summary of all logic shared this session",
-        "  /lemma           — list named lemmas",
-        "  /lemma <claim>   — register a claim; mark the handle: /lemma All men are @mortal  →  @mortal",
-        "  /lemma <c> | <tw> — with explicit twists (else auto-allocated from the handle)",
-        "  /request <n>     — request @n from whoever holds it",
-        "  /pass <n> <peer> — transfer @n directly to a named peer",
-        "  /note [sub]      — promissory notes (declare|grant [| terms]|pass|redeem|terms|accept|split|merge|balance)",
-        "  /rdv [sub]       — n-party atomic rendezvous (swap|accept|reject|abort|list)",
-        "  /poll [sub]      — group vote: new <q> [| seeds] [ranked] · add <opt> · vote · status · lock · close · remove · list",
-        "  /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · import-site · export",
-        "  /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list",
-        "  /gov <sub>       — liquid-democracy groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · uri · say · status",
-        "  /dyncap [sub]    — hash-only dynamic capabilities (status|peers)",
-        "  /qos [sub]       — named QOS processes: start · status · suspend · resume · terminate",
-        "  /ps              — QOS process table (pid · name · state · owner)",
-        "  /kill <name|id>  — terminate a process you own (owner-only alias)",
-        "  /goal [sub]      — private personal goals: add · list · done · review · share",
-        "  /ask <question>  — ask the room's AI agent (facilitator first; reports if none is present)",
-        "  /agent [sub]     — AI agents: add [role] [name] [--ai p] [--skill s] · grant · fork <grant> · revoke · roles",
-        "  /<role|name> [cmd] — address any live agent by role or display name (e.g. /heckler help)",
-        "  /probe [sub]     — discrepancy probe window state (status|clear)",
-        "  /room [sub]      — multi-room tabs (new|list|join <cap>|leave|ref)",
-        "  /share <sel> to <room>  — bridge a lemma/chat/note into another tab",
-        "  /channel [sub]   — tagged messages (listen|unlisten|send <name> <text>|list)",
-        "  /render          — animate this room (perspectives, closures, groups)",
-        "  /script <c1>;…   — sequential command chain (// to skip a segment)",
-        "  /persist [sub]   — agreed-replication of public state (@lemma|currency …)",
-        "  /rholang locker  — your names and identity on chain: locker · register · bind · resolve · record · grant",
-        "  /macro [sub]     — write a +command: define · list · show · find · echo (a body of / commands, or of rholang)",
-        "  +name <args>     — run a command somebody here defined (++text to send a literal + line)",
-        "  /rhoqu <src>     — RhoQu macro: process/new/parallel/call → /commands",
-        "  /rholang <sub>   — run rholang on rnode: eval · deploy · echo · read · status · config (multi-line, end with a blank line)",
-        "  @name in args    — expand named lemma (e.g. /qucalc @major @minor)",
-        "  [multi word]      — a spaced name: /lemma [all men are mortal]  ·  cite as @[all men are mortal]",
-        "  //message        — send a message starting with /",
-      ]) sys(linkifyHelp(l));
+      if (!qpeer) { sys("not connected — connect first"); break; }
+      // The bridge peer is a room member: it watches for this exact line and
+      // does not relay it as chat. Everyone else just sees the control line.
+      qpeer.broadcast({ kind: "chat", text: `/bridge ${action}` });
+      sys(action === "status"
+        ? "→ asked the room's bridge for its status"
+        : `→ asked the room's bridge to turn ${action}`);
+      break;
+    }
+    case "help": {
+      const rawTopic = arg.trim().replace(/^\//, "");
+      const all = /^(--all|all)$/i.test(rawTopic);
+      const topic = all ? "" : rawTopic.toLowerCase();
+      if (topic) {
+        const detail = CMD_HELP[topic];
+        if (detail) {
+          sys(`/${topic}:`);
+          for (const l of detail) sys("  " + l);
+          if (!commandVisible(topic, experience)) {
+            sys(`  (not listed in ${tierLabel(experience.tier)} — available at a higher Experience; this is the escape hatch)`);
+          }
+        } else sys(`no help for '/${topic}' — type /help for the full list`);
+        break;
+      }
+      sys(all ? "Every command:" : `Commands in ${tierLabel(experience.tier)}:  (click one, or type /help <command>, for details)`);
+      for (const l of helpLines(experience, all)) sys(linkifyHelp(l));
       break;
     }
 
@@ -4186,18 +4385,28 @@ function handleCommand(raw: string): string[] {
     case "consent": {
       if (!dyncapState) { sys("Room identity is still loading."); break; }
       const ctx = activeRoom;
+      const out = decideSay(sys);
       ctx.consent.handle(arg, dyncapState.seed,
-        record => ctx.qpeer?.broadcast({ kind: "consent-record", record }), sys);
+        record => { out.published = true; ctx.qpeer?.broadcast({ kind: "consent-record", record }); }, out.say);
+      out.flush();
+      syncDecideCards();
+      refreshDecideCards();
       break;
     }
 
     case "ideate": {
       if (!dyncapState) { sys("Room identity is still loading."); break; }
       const ctx = activeRoom;
+      const out = decideSay(sys);
       ctx.ideation.handle(arg, dyncapState.seed,
-        record => ctx.qpeer?.broadcast({ kind: "ideation-record", record }),
-        (question, ideas) => { createPoll(question, ideas, "approval"); }, sys);
+        record => { out.published = true; ctx.qpeer?.broadcast({ kind: "ideation-record", record }); },
+        (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say);
+      out.flush();
       scheduleIdeation(ctx);
+      // Starting a round makes this a Decide-together room: its invite links say so.
+      if (/^open\b/.test(arg.trim()) && setRoomPreset(ctx.roomId, "decide")) updateShareLink();
+      syncDecideCards();
+      refreshDecideCards();
       break;
     }
 
@@ -5250,6 +5459,13 @@ function handleCommand(raw: string): string[] {
       signedBroadcast({ kind: "lemma", name: lemmaName, twists: resolvedTwistsStr, cap: lemCap, who: lemWho, text: lemText });
       saveLemmas();
       renderLemmas();
+      break;
+    }
+
+    case "decide":
+    case "decision": {
+      if (!arg) { sys("usage: /decide <what the room decided>"); break; }
+      recordDecision(arg, undefined, sys);
       break;
     }
 
@@ -8542,6 +8758,7 @@ async function connect(): Promise<void> {
           const twists = String(d.twists ?? "").trim();
           const cap = d.cap ? String(d.cap) : undefined;
           const text = d.text ? canonLemma(String(d.text)) : undefined;
+          const decision = d.decision === true;
           const who = peerLabel(from);
           const dyncap = (d.dyncap as DyncapField | undefined);
           // Lemmas are content-addressed by name. First-write-wins: if we
@@ -8555,12 +8772,27 @@ async function connect(): Promise<void> {
             return;
           }
           if (existing && existing.twists === twists) {
-            return;   // idempotent re-broadcast, silent
+            // Idempotent re-broadcast, silent — but a later decision flag on an
+            // existing name is worth keeping (cosmetic, first-write-wins by name).
+            if (decision && !existing.decision) {
+              existing.decision = true;
+              saveLemmas();
+              renderLemmas();
+            }
+            return;
           }
           if (name && twists) {
-            lemmaStore.set(name, { twists, who, cap, dyncap, text: text && text !== name ? text : undefined });
-            addMessage(from, `/lemma ${text ?? lemmaArgStr(name)}${text ? "" : ` ${twists}`}`, "peer", who);
-            addMessage("", `  ${lemmaRefStr(name)} registered from ${who}${text ? `  “${text}”` : ""}${cap ? `  [cap: ${cap}]` : ""}${dyncap ? `  [signed seq=${dyncap.seq}]` : ""}`, "system");
+            lemmaStore.set(name, { twists, who, cap, dyncap, decision: decision || undefined,
+              text: text && text !== name ? text : undefined });
+            if (decision) {
+              // A decision is a plain act in the transcript; the lemma and its
+              // capability are the Expert view of the same thing.
+              addMessage(from, `recorded a decision: “${text ?? name}”`, "peer", who);
+              addMessage("", `  ✓ decision saved for the room${dyncap ? `  [signed seq=${dyncap.seq}]` : ""}`, "system");
+            } else {
+              addMessage(from, `/lemma ${text ?? lemmaArgStr(name)}${text ? "" : ` ${twists}`}`, "peer", who);
+              addMessage("", `  ${lemmaRefStr(name)} registered from ${who}${text ? `  “${text}”` : ""}${cap ? `  [cap: ${cap}]` : ""}${dyncap ? `  [signed seq=${dyncap.seq}]` : ""}`, "system");
+            }
             saveLemmas();
             renderLemmas();
           }
@@ -8765,7 +8997,7 @@ async function connect(): Promise<void> {
             addMessage("", `  · dropped sync-lemmas from ${peerLabel(from)} (ignored: losing observer)`, "system");
             return;
           }
-          const entries = raw as Array<{ name?: string; twists?: string; who?: string; cap?: string; dyncap?: DyncapField; event?: boolean; text?: string }>;
+          const entries = raw as Array<{ name?: string; twists?: string; who?: string; cap?: string; dyncap?: DyncapField; event?: boolean; decision?: boolean; text?: string }>;
           const who = peerLabel(from);
           // Record observations for the probe window even when we also apply.
           // Pair with sync-currencies if it arrives in the same handshake.
@@ -8780,7 +9012,9 @@ async function connect(): Promise<void> {
             const tw = resolveLemmaToBytes(twists);
             if (!tw || !achievesZfa(tw)) continue;
             const text = e.text ? canonLemma(String(e.text)) : undefined;
-            lemmaStore.set(name, { twists, who: e.who || who, cap: e.cap, dyncap: e.dyncap, event: e.event, text: text && text !== name ? text : undefined });
+            lemmaStore.set(name, { twists, who: e.who || who, cap: e.cap, dyncap: e.dyncap,
+              event: e.event, decision: e.decision || undefined,
+              text: text && text !== name ? text : undefined });
             added++;
             if (e.event) addedEvents++;
           }
@@ -9106,12 +9340,17 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "consent-record") {
-          if (ctx.consent.receive(d.record, d.sync === true) && !d.sync) {
+          const accepted = ctx.consent.receive(d.record, d.sync === true);
+          if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<ConsentEvent>;
-            if (data.kind === "open" || data.kind === "close") {
+            if (experience.tier === "expert" && (data.kind === "open" || data.kind === "close")) {
               addMessage("", `Consent round ${data.kind === "open" ? "opened" : "closed"}. Use /consent status ${data.id}.`, "system");
             }
           }
+          // Live or synced: a joiner is handed open rounds with sync:true, and
+          // must get the same card a peer who was here saw open.
+          if (accepted) syncDecideCards();
+          refreshDecideCards();
           return;
         }
         if (d.kind === "ideation-record") {
@@ -9122,12 +9361,19 @@ async function connect(): Promise<void> {
           if (d.sync && ignoredForSync.has(from)) return;
           const accepted = ctx.ideation.receive(d.record);
           if (accepted) scheduleIdeation(ctx);
+          // Live or synced, like consent above: a late joiner gets the card too.
+          if (accepted) syncDecideCards();
           if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<IdeationEvent>;
-            if (data.kind === "open") addMessage("", `Sealed ideation opened. View it with /ideate status ${data.id}.`, "system");
-            if (data.kind === "lock") addMessage("", `Reveal phase opened. Use /ideate reveal ${data.id} to share your idea.`, "system");
-            if (data.kind === "close") addMessage("", `Sealed ideation ${data.id} closed.`, "system");
+            // The card carries the round and re-reads its phase on every record;
+            // Expert also keeps the terse transcript lines.
+            if (experience.tier === "expert") {
+              if (data.kind === "open") addMessage("", `Sealed ideation opened. View it with /ideate status ${data.id}.`, "system");
+              if (data.kind === "lock") addMessage("", `Reveal phase opened. Use /ideate reveal ${data.id} to share your idea.`, "system");
+              if (data.kind === "close") addMessage("", `Sealed ideation ${data.id} closed.`, "system");
+            }
           }
+          refreshDecideCards();
           return;
         }
         if (d.kind === "poll-open") {
@@ -9231,31 +9477,59 @@ async function connect(): Promise<void> {
           const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const id = String(d.id ?? "");
-          if (!id || estimateRound?.id === id) return;                 // idempotent
-          estimateRound = {
+          if (!id || ctx.estimateRound?.id === id) return;             // idempotent
+          const round: EstimateRound = {
             id, question: String(d.question ?? ""), creator: from,
             values: new Map(), open: true,
             tally: d.tally === "mean" ? "mean" : "median",
           };
-          addMessage("", `📊 estimate round opened by ${peerLabel(from)} — “${estimateRound.question}” (submit with /estimate <number>)`, "system");
+          // Values / a close that arrived before the open are applied here.
+          const buffered = estimateValueBuffer.get(id);
+          if (buffered) {
+            for (const [p, v] of buffered) round.values.set(p, v);
+            estimateValueBuffer.delete(id);
+          }
+          const closeFrom = estimateCloseBuffer.get(id);
+          if (closeFrom && closeFrom === round.creator) {
+            round.open = false;
+            estimateCloseBuffer.delete(id);
+          }
+          ctx.estimateRound = round;
+          estimateRound = round;
+          saveEstimateRound(ctx);
+          addEstimateCard(round);
+          addMessage("", `📊 estimate round opened by ${peerLabel(from)} — “${round.question}” (submit with /estimate <number>)`, "system");
           return;
         }
         if (d.kind === "estimate-value") {
           const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
-          if (!estimateRound || estimateRound.id !== String(d.id ?? "") || !estimateRound.open) return;
+          const id = String(d.id ?? "");
           const v = Number(d.value);
           if (isNaN(v)) return;
-          estimateRound.values.set(from, v);                           // latest wins
+          const round = ctx.estimateRound;
+          if (!round || round.id !== id || !round.open) {              // arrived before its open
+            const m = estimateValueBuffer.get(id) ?? new Map<string, number>();
+            m.set(from, v);
+            estimateValueBuffer.set(id, m);
+            return;
+          }
+          round.values.set(from, v);                                   // latest wins
+          saveEstimateRound(ctx);
+          refreshEstimateCard(round);
           return;
         }
         if (d.kind === "estimate-close") {
           const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
-          if (!estimateRound || estimateRound.id !== String(d.id ?? "")) return;
-          if (from !== estimateRound.creator) return;                  // only opener closes
-          estimateRound.open = false;
-          addMessage("", `📊 estimate round closed by ${peerLabel(from)} — “${estimateRound.question}” (type /estimate status)`, "system");
+          const id = String(d.id ?? "");
+          const round = ctx.estimateRound;
+          if (!round || round.id !== id) { estimateCloseBuffer.set(id, from); return; }
+          if (from !== round.creator) return;                          // only opener closes
+          round.open = false;
+          saveEstimateRound(ctx);
+          refreshEstimateCard(round);
+          addMessage("", `📊 estimate round closed by ${peerLabel(from)} — “${round.question}” (type /estimate status)`, "system");
           return;
         }
         if (d.kind === "sync-chat") {
@@ -9734,7 +10008,8 @@ async function connect(): Promise<void> {
         if (said.length > 0) signedSend(peerId, { kind: "sync-chat", lines: said });
         if (lemmaStore.size > 0) {
           const entries = Array.from(lemmaStore.entries()).map(([name, e]) => ({
-            name, twists: e.twists, who: e.who, cap: e.cap, dyncap: e.dyncap, event: e.event, text: e.text,
+            name, twists: e.twists, who: e.who, cap: e.cap, dyncap: e.dyncap,
+            event: e.event, decision: e.decision, text: e.text,
           }));
           signedSend(peerId, { kind: "sync-lemmas", entries });
         }
@@ -9899,9 +10174,9 @@ async function connect(): Promise<void> {
  */
 let pendingLines: string[] = [];
 const MSG_PLACEHOLDER_FULL = msgInput.placeholder;
-/** What the empty composer says — plainer at geek level "low". */
+/** What the empty composer says — plainer in the Simple experience. */
 const msgPlaceholder = (): string =>
-  readGeekLevel() === "low" ? "Message the room…" : MSG_PLACEHOLDER_FULL;
+  experience.tier === "simple" ? "Message the room…" : MSG_PLACEHOLDER_FULL;
 
 /** Show how many lines are held, so a half-entered message is never invisible. */
 function paintPending(): void {
@@ -9994,7 +10269,7 @@ function send(): void {
     if (cmd !== "help" && cmd !== "dump") {
       sessionLog.push({ who: myName || "you", cmd, arg, summary: lines[0] ?? "" });
     }
-    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset" && cmd !== "wiki") {
+    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
       qpeer.broadcast({ kind: "qlf", cmd, arg, lines });
     }
     return;
@@ -10012,7 +10287,10 @@ function send(): void {
  * read off the address bar, which may deliberately no longer carry it.
  */
 function roomUrl(roomId: string = activeRoom.roomId): string {
-  return `${window.location.origin}${window.location.pathname}${roomHash(roomId, true)}`;
+  // An invite carries the room's suggested Experience (an advisory hint the
+  // joiner's Settings offers, never applies). The address bar does not.
+  const suggested = suggestedTierFor(roomId) ?? experience.tier;
+  return `${window.location.origin}${window.location.pathname}${roomHash(roomId, true, suggested)}`;
 }
 
 function updateShareLink(): void {
@@ -10039,8 +10317,8 @@ function updateShareLink(): void {
     : "Hide the room capability — keep it off screen shares and recordings";
 }
 
-// Geek level "low" shows one button in place of the share row's link, copy and
-// reveal controls. It copies the same URL the copy button does.
+// Simple and Advanced show one invite button in place of the share row's raw
+// link, copy and reveal controls. It copies the same URL the copy button does.
 const inviteBtn = document.getElementById("invite-btn") as HTMLButtonElement | null;
 inviteBtn?.addEventListener("click", () => {
   const label = inviteBtn.textContent;
@@ -10239,35 +10517,55 @@ function navHistory(delta: number): boolean {
 function showWelcome(): void {
   const div = document.createElement("div");
   div.className = "welcome";
-  div.innerHTML =
-    // Relative, so it resolves under the /quantum-os/ base in production and
-    // at the root in dev (the page is always the app root; rooms are the hash).
-    "<h3><img class=\"welcome-icon\" src=\"qos-icon.svg\" alt=\"\">Welcome to QuantumOS</h3>" +
-    "<p>A peer-to-peer room — no server holds your data.</p>" +
-    "<p>Please first choose your geek level on the top right. Then:</p>" +
-    "<ol>" +
-    "<li>Set a <strong>display name</strong> in the left sidebar.</li>" +
-    "<li>Click <strong>Connect</strong>, then <strong>copy</strong> the share link and send it to a peer.</li>" +
-    "<li>Type a message — <strong>Markdown</strong> works: <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, links.</li>" +
-    "<li>Use the <strong>action buttons</strong> above, or type <code>/</code> to browse every command.</li>" +
-    "</ol>" +
-    "<div class=\"tip\">Capabilities, lemmas, promissory notes and atomic swaps are all one click — or one slash — away.</div>";
-  div.classList.add("geek-med");
+  div.id = "welcome";
+  // Relative, so it resolves under the /quantum-os/ base in production and
+  // at the root in dev (the page is always the app root; rooms are the hash).
+  const icon = "<h3><img class=\"welcome-icon\" src=\"qos-icon.svg\" alt=\"\">";
+  if (experience.tier === "simple") {
+    div.innerHTML =
+      icon + "Welcome</h3>" +
+      "<p>This is a private room. Nothing is stored on a server — it lives with the people in it.</p>" +
+      "<ol>" +
+      "<li>Type <strong>your name</strong> on the left.</li>" +
+      "<li>Press <strong>Connect</strong>.</li>" +
+      "<li>Press <strong>Copy invite link</strong> above and send it to whoever you want here.</li>" +
+      "<li>Chat below, or press <strong>Call</strong> to talk face to face.</li>" +
+      "<li>To decide something together, use <strong>Poll</strong>, <strong>Estimate</strong> or <strong>Decision</strong> above.</li>" +
+      "</ol>" +
+      "<div class=\"tip\">More of the room is in Settings: Advanced adds notes, groups and automation; Expert shows everything. Typed commands always work.</div>";
+  } else if (experience.tier === "advanced") {
+    div.innerHTML =
+      icon + "Welcome to QuantumOS</h3>" +
+      "<p>A peer-to-peer room — no server holds your data.</p>" +
+      "<ol>" +
+      "<li>Set a <strong>display name</strong> in the left sidebar.</li>" +
+      "<li>Click <strong>Connect</strong>, then copy the <strong>invite link</strong> and send it to a peer.</li>" +
+      "<li>Use <strong>Poll</strong>, <strong>Estimate</strong> or <strong>Decision</strong> to decide together; <strong>Files</strong> shares documents.</li>" +
+      "<li>Settings turns on notes, governance, custom commands and AI agents.</li>" +
+      "</ol>" +
+      "<div class=\"tip\"><strong>Markdown</strong> works: <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, links. Type <code>/</code> for the commands this Experience offers.</div>";
+  } else {
+    div.innerHTML =
+      icon + "Welcome to QuantumOS</h3>" +
+      "<p>A peer-to-peer room — no server holds your data.</p>" +
+      "<ol>" +
+      "<li>Set a <strong>display name</strong> in the left sidebar.</li>" +
+      "<li>Click <strong>Connect</strong>, then copy the <strong>share link</strong> and send it to a peer.</li>" +
+      "<li>Type a message — <strong>Markdown</strong> works: <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, links.</li>" +
+      "<li>Use the <strong>action buttons</strong> above, or type <code>/</code> to browse every command.</li>" +
+      "</ol>" +
+      "<div class=\"tip\">Capabilities, lemmas, promissory notes and atomic swaps are all one click — or one slash — away.</div>";
+  }
+  // A tier change may already have painted one; never show two.
+  document.getElementById("welcome")?.remove();
   messagesEl.appendChild(div);
-  // The same welcome for geek level "low": both are in the page and CSS shows
-  // the one that matches, so switching level needs no re-render.
-  const plain = document.createElement("div");
-  plain.className = "welcome geek-low";
-  plain.innerHTML =
-    "<h3><img class=\"welcome-icon\" src=\"qos-icon.svg\" alt=\"\">Welcome</h3>" +
-    "This is a private room. Nothing is stored on a server — it lives with the people in it." +
-    "<ol>" +
-    "<li>Type <strong>your name</strong> on the left.</li>" +
-    "<li>Press <strong>Connect</strong>.</li>" +
-    "<li>Press <strong>Copy invite link</strong> above and send it to whoever you want here.</li>" +
-    "<li>Chat below, or press <strong>Call</strong> to talk face to face.</li>" +
-    "</ol>";
-  messagesEl.appendChild(plain);
+}
+
+/** Replace the empty-room welcome when the Experience changes. */
+function refreshWelcome(): void {
+  if (!activeRoom || activeRoom.chatLog.length > 0) return;
+  document.getElementById("welcome")?.remove();
+  showWelcome();
 }
 
 function initUx(): void {
@@ -10283,6 +10581,7 @@ function initUx(): void {
       run: (text) => { msgInput.value = text; send(); },
     },
     document.getElementById("cmd-menu"),
+    { experience: () => experience },
   );
   palette.mountActions(document.getElementById("actions-row"));
 
@@ -10445,14 +10744,22 @@ function initUx(): void {
   document.getElementById("call-view")?.addEventListener("click", () => calls.toggleView());
   document.getElementById("call-full")?.addEventListener("click", () => calls.toggleFull());
 
-  // Geek level: CSS does most of it (index.html, keyed on <html data-geek>);
-  // this is the part CSS cannot reach. "low" opens calls in speaker view —
-  // the view button still switches, the level only sets where it starts.
-  const applyGeek = (level: GeekLevel) => {
-    calls.setView(level === "low" ? "speaker" : "grid");
-    paintPending();
-  };
-  applyGeek(mountGeekToggle(document.getElementById("geek-toggle"), applyGeek).level());
+  // Experience: Settings owns the selector; applyExperience paints the DOM and
+  // tells the palette, calls and welcome. A browser with pre-tier state gets the
+  // one-time chooser, pre-selected per resolveExperience.
+  settings = mountSettings({
+    button: document.getElementById("settings-btn"),
+    experience: () => experience,
+    onChange: (exp) => applyExperience(exp),
+    appearance: () => appearance,
+    onAppearanceChange: (a) => applyAppearance(a),
+    run: (text) => { msgInput.value = text; send(); },
+    roomSuggestion: () => suggestedTierFor(activeRoom.roomId),
+    roomName: () => roomDisplayName(activeRoom.roomId),
+    version: () => appVersionEl?.textContent ?? "",
+  });
+  applyExperience(experience, !experience.legacyChoicePending);
+  if (experience.legacyChoicePending) settings.open({ chooser: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -10842,7 +11149,459 @@ interface EstimateRound {
   open: boolean;
   tally: "median" | "mean";
 }
-let estimateRound: EstimateRound | null = null;
+
+const estimateKey = (roomId: string): string => `qos-estimate-${roomId}`;
+
+/** The per-room estimate round survived a reload? (Values are a Map on the wire.) */
+function loadEstimateRound(roomId: string): EstimateRound | null {
+  try {
+    const raw = localStorage.getItem(estimateKey(roomId));
+    if (!raw) return null;
+    const o = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof o.id !== "string" || typeof o.question !== "string" || typeof o.creator !== "string") return null;
+    const values = new Map<string, number>();
+    if (Array.isArray(o.values)) {
+      for (const pair of o.values) {
+        if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "number") {
+          values.set(pair[0], pair[1]);
+        }
+      }
+    }
+    return {
+      id: o.id,
+      question: o.question,
+      creator: o.creator,
+      values,
+      open: o.open !== false,
+      tally: o.tally === "mean" ? "mean" : "median",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveEstimateRound(room: RoomContext): void {
+  try {
+    const r = room.estimateRound;
+    if (!r) { localStorage.removeItem(estimateKey(room.roomId)); return; }
+    localStorage.setItem(estimateKey(room.roomId), JSON.stringify({
+      id: r.id, question: r.question, creator: r.creator, open: r.open, tally: r.tally,
+      values: [...r.values.entries()],
+    }));
+  } catch { /* storage refused: the round lasts for this session */ }
+}
+
+// Out-of-order estimates: values and a close that arrive before their open.
+const estimateValueBuffer = new Map<string, Map<string, number>>();
+const estimateCloseBuffer = new Map<string, string>();
+
+function estimateStats(round: EstimateRound): { n: number; median: number; mean: number; lo: number; hi: number; q1: number; q3: number } | null {
+  const xs = [...round.values.values()].sort((a, b) => a - b);
+  const n = xs.length;
+  if (!n) return null;
+  return {
+    n,
+    median: quantileOf(xs, 0.5),
+    mean: xs.reduce((a, b) => a + b, 0) / n,
+    lo: xs[0],
+    hi: xs[n - 1],
+    q1: quantileOf(xs, 0.25),
+    q3: quantileOf(xs, 0.75),
+  };
+}
+
+/** The click-through group estimate: question, median/IQR, a number box, close. */
+function buildEstimateCard(round: EstimateRound): HTMLElement {
+  const card = document.createElement("div");
+  card.className = "estimate-card";
+  const q = document.createElement("div");
+  q.className = "estimate-q";
+  q.textContent = `📊 ${round.question}`;
+  card.appendChild(q);
+
+  const stats = estimateStats(round);
+  const stat = document.createElement("div");
+  stat.className = "estimate-stat";
+  const f = (x: number) => x.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  if (!stats) {
+    stat.textContent = "no estimates yet — add yours below";
+  } else {
+    const headline = round.tally === "mean" ? stats.mean : stats.median;
+    stat.innerHTML = `${stats.n} estimate${stats.n === 1 ? "" : "s"} · <b>${round.tally}: ${f(headline)}</b>`
+      + ` · median ${f(stats.median)} · range [${f(stats.lo)}, ${f(stats.hi)}]`
+      + ` · IQR [${f(stats.q1)}, ${f(stats.q3)}]`;
+  }
+  card.appendChild(stat);
+
+  if (round.open) {
+    const row = document.createElement("div");
+    row.className = "estimate-row";
+    const input = document.createElement("input");
+    input.type = "number";
+    input.className = "estimate-input";
+    input.placeholder = "your estimate…";
+    input.setAttribute("aria-label", "Your estimate");
+    const submit = document.createElement("button");
+    submit.className = "poll-ctlbtn";
+    submit.textContent = "submit";
+    const doSubmit = () => {
+      if (input.value.trim() === "") return;
+      const v = Number(input.value);
+      if (!Number.isFinite(v)) return;
+      handleEstimate(String(v), (t) => addMessage("", t, "system"));
+      input.value = "";
+    };
+    submit.addEventListener("click", doSubmit);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); doSubmit(); }
+    });
+    row.appendChild(input);
+    row.appendChild(submit);
+    card.appendChild(row);
+  }
+
+  const ctrls = document.createElement("div");
+  ctrls.style.marginTop = "0.4rem";
+  if (round.open && round.creator === myPeerId()) {
+    const close = document.createElement("button");
+    close.className = "poll-ctlbtn poll-close";
+    close.textContent = "close estimate";
+    close.addEventListener("click", () => handleEstimate("close", (t) => addMessage("", t, "system")));
+    ctrls.appendChild(close);
+  }
+  if (ctrls.childElementCount) card.appendChild(ctrls);
+  return card;
+}
+
+function renderEstimateCardInto(host: HTMLElement, id: string): void {
+  const round = activeRoom.estimateRound;
+  if (!round || round.id !== id) {
+    const ph = document.createElement("span");
+    ph.className = "poll-you";
+    ph.textContent = "📊 estimate unavailable";
+    host.appendChild(ph);
+    return;
+  }
+  const card = buildEstimateCard(round);
+  estimateCards.set(id, card);
+  host.appendChild(card);
+}
+
+function refreshEstimateCard(round: EstimateRound | null): void {
+  if (!round || !isUiActive()) return;
+  const node = estimateCards.get(round.id);
+  if (!node || !node.isConnected) return;
+  // Preserve a half-typed number across an inbound refresh, as the poll card
+  // does for its option box.
+  const active = document.activeElement;
+  const editing = active instanceof HTMLInputElement && node.contains(active) && active.classList.contains("estimate-input");
+  const draft = editing ? active.value : null;
+  const fresh = buildEstimateCard(round);
+  node.replaceWith(fresh);
+  estimateCards.set(round.id, fresh);
+  if (draft !== null) {
+    const inp = fresh.querySelector(".estimate-input") as HTMLInputElement | null;
+    if (inp) { inp.value = draft; inp.focus(); }
+  }
+}
+
+function addEstimateCard(round: EstimateRound): void {
+  if (activeRoom.chatLog.some((l) => l.estimateId === round.id)) { refreshEstimateCard(round); return; }
+  const line: ChatLine = { from: round.creator, text: round.question, kind: "peer", estimateId: round.id };
+  activeRoom.chatLog.push(line);
+  trimChatLog(activeRoom);
+  saveChat(activeRoom);
+  if (isUiActive()) {
+    renderChatLine(line);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  } else {
+    markUnread(activeRoom);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Decide together — click-through cards for sealed ideas and objections
+// ---------------------------------------------------------------------------
+//
+// The Simple tier's trial flow (quantum-os#420 A2): pose a question, everyone
+// seals an idea before seeing anyone else's, reveal and discuss, then test a
+// proposal for reasoned objections. The engines are ideation-command.ts and
+// room-consent.ts; these cards only read their views and run the same /ideate
+// and /consent lines a person could type, so the signed records are identical.
+
+const decideCards = new Map<string, HTMLElement>();   // "ideation:<id>" | "consent:<id>" -> card
+/**
+ * Half-typed ideas and objections, by room and round. A card is rebuilt every
+ * few seconds and on every record, so its box cannot be the only copy of what
+ * someone is writing — focused or not.
+ */
+const decideDrafts = new Map<string, string>();
+const draftKey = (key: string) => `${activeRoom.roomId}|${key}`;
+
+function decideCountdown(deadline: number): string {
+  const s = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
+function decideButton(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = `poll-ctlbtn${cls ? " " + cls : ""}`;
+  b.textContent = label;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+/**
+ * A text box with one button; Enter submits. Returns the row. Its text survives
+ * a rebuild, and a refused submission: `onSubmit` says whether the action was
+ * taken, and only then is the draft dropped.
+ */
+function decideInputRow(cardKey: string, placeholder: string, label: string, onSubmit: (text: string) => boolean): HTMLElement {
+  const dk = draftKey(cardKey);
+  const row = document.createElement("div");
+  row.className = "estimate-row";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "estimate-input decide-input";
+  input.placeholder = placeholder;
+  input.setAttribute("aria-label", placeholder);
+  input.maxLength = 500;
+  input.value = decideDrafts.get(dk) ?? "";
+  input.addEventListener("input", () => {
+    if (input.value) decideDrafts.set(dk, input.value); else decideDrafts.delete(dk);
+  });
+  const go = () => { if (submitDraft(decideDrafts, dk, input.value, onSubmit)) refreshDecideCards(); };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+  row.appendChild(input);
+  row.appendChild(decideButton(label, go));
+  return row;
+}
+
+/**
+ * Open an objection round on a revealed idea, signing exactly its text. Not
+ * routed through `/consent open`, whose `|` would split the idea from a window.
+ */
+function proposeIdea(idea: string): void {
+  if (!dyncapState) { addMessage("", "Room identity is still loading.", "system"); return; }
+  const ctx = activeRoom;
+  const { id, message } = ctx.consent.open(idea, 300, dyncapState.seed,
+    record => ctx.qpeer?.broadcast({ kind: "consent-record", record }));
+  if (!id || experience.tier === "expert") addMessage("", message, "system");
+  syncDecideCards();
+  refreshDecideCards();
+}
+
+function runDecide(line: string): void {
+  handleCommand(line);   // prints its own lines
+  refreshDecideCards();
+}
+
+/**
+ * Below Expert, a successful /ideate or /consent action is shown by its card,
+ * so its terse confirmation (round ids, slash hints) is dropped. A refusal,
+ * status or help still prints. Expert sees every line, as before.
+ */
+function decideSay(sys: (t: string) => void): { say: (t: string) => void; published: boolean; flush: () => void } {
+  const held: string[] = [];
+  const out = {
+    published: false,
+    say: (t: string) => { held.push(t); },
+    flush: () => {
+      if (out.published && experience.tier !== "expert") return;
+      for (const t of held) sys(t);
+    },
+  };
+  return out;
+}
+
+const IDEATION_PHASE_TEXT: Record<string, string> = {
+  commit: "Everyone writes an idea privately. Nobody sees anyone else's until the reveal.",
+  waiting: "Writing time is over. Waiting for the reveal to start.",
+  reveal: "Reveal time: share the idea you sealed.",
+  closed: "Ideas are revealed. Discuss, then propose one or vote.",
+  expired: "This round ran out of time before it was closed.",
+  contested: "Peers hold conflicting records for this round.",
+};
+
+function buildIdeationCard(id: string): HTMLElement | null {
+  const v = dyncapState ? activeRoom.ideation.view(id, dyncapState.seed) : null;
+  if (!v) return null;
+  const card = document.createElement("div");
+  card.className = "estimate-card decide-card";
+  const q = document.createElement("div");
+  q.className = "estimate-q";
+  q.textContent = `🤝 ${v.question}`;
+  card.appendChild(q);
+
+  const stat = document.createElement("div");
+  stat.className = "estimate-stat";
+  const live = v.phase === "commit" || v.phase === "reveal";
+  stat.textContent = `${IDEATION_PHASE_TEXT[v.phase] ?? v.phase} · ${v.commits} sealed`
+    + (v.ideas.length ? ` · ${v.ideas.length} revealed` : "")
+    + (live ? ` · ${decideCountdown(v.deadline)} left` : "");
+  card.appendChild(stat);
+
+  if (v.canCommit) {
+    card.appendChild(decideInputRow(`ideation:${id}`, "your idea, kept private until the reveal…", "seal",
+      (text) => {
+        runDecide(`/ideate commit ${id} ${text}`);
+        return !!(dyncapState && activeRoom.ideation.view(id, dyncapState.seed)?.sealed);
+      }));
+  } else if (v.sealed && !v.revealed && v.phase === "commit") {
+    const you = document.createElement("div");
+    you.className = "estimate-stat";
+    you.textContent = "✓ Your idea is sealed in this browser.";
+    card.appendChild(you);
+  }
+
+  if (v.ideas.length) {
+    const list = document.createElement("ul");
+    list.className = "decide-ideas";
+    for (const idea of v.ideas) {
+      const li = document.createElement("li");
+      const span = document.createElement("span");
+      span.textContent = idea;
+      li.appendChild(span);
+      if (v.phase === "closed") {
+        li.appendChild(decideButton("propose", () => proposeIdea(idea)));
+      }
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  const ctrls = document.createElement("div");
+  ctrls.className = "decide-ctrls";
+  if (v.canReveal) ctrls.appendChild(decideButton("reveal my idea", () => runDecide(`/ideate reveal ${id}`)));
+  if (v.canWithdraw && !v.revealed) ctrls.appendChild(decideButton("withdraw my idea", () => runDecide(`/ideate withdraw ${id}`)));
+  if (v.opener && (v.phase === "commit" || v.phase === "waiting")) {
+    ctrls.appendChild(decideButton("start the reveal", () => runDecide(`/ideate lock ${id}`)));
+  }
+  if (v.opener && v.phase === "reveal") ctrls.appendChild(decideButton("finish the reveal", () => runDecide(`/ideate close ${id}`), "poll-close"));
+  if (v.opener && v.phase === "closed" && v.ideas.length > 1) {
+    ctrls.appendChild(decideButton("vote on these ideas", () => runDecide(`/ideate poll ${id}`)));
+  }
+  if (ctrls.childElementCount) card.appendChild(ctrls);
+  return card;
+}
+
+const CONSENT_STATUS_TEXT: Record<string, string> = {
+  "open": "Anyone may object, with a reason, before the window closes.",
+  "awaiting close": "The objection window has ended. Waiting for the proposer to close it.",
+  "safe enough to try": "✓ Safe enough to try: no objection is standing.",
+  "objection outstanding": "Not adopted: an objection is standing.",
+  "contested": "Peers hold conflicting records for this proposal.",
+};
+
+function buildConsentCard(id: string): HTMLElement | null {
+  const v = dyncapState ? activeRoom.consent.view(id, dyncapState.seed) : null;
+  if (!v) return null;
+  const card = document.createElement("div");
+  card.className = "estimate-card decide-card";
+  const q = document.createElement("div");
+  q.className = "estimate-q";
+  q.textContent = `✋ Proposal: ${v.proposal}`;
+  card.appendChild(q);
+
+  const stat = document.createElement("div");
+  stat.className = "estimate-stat";
+  stat.textContent = `${CONSENT_STATUS_TEXT[v.status] ?? v.status}`
+    + (v.status === "open" ? ` · ${decideCountdown(v.deadline)} left` : "")
+    + (v.abstentions ? ` · ${v.abstentions} stood aside` : "");
+  card.appendChild(stat);
+
+  // Reasons are the point of the record: they stay on the card after the
+  // decision, withdrawn ones included.
+  if (v.objections.length || v.withdrawn.length) {
+    const list = document.createElement("ul");
+    list.className = "decide-ideas";
+    for (const o of v.objections) {
+      const li = document.createElement("li");
+      li.textContent = `Objection: ${o.reason}`;
+      list.appendChild(li);
+    }
+    for (const o of v.withdrawn) {
+      const li = document.createElement("li");
+      li.className = "decide-withdrawn";
+      li.textContent = `Withdrawn objection: ${o.reason}`;
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  if (v.canRespond) {
+    card.appendChild(decideInputRow(`consent:${id}`, "your reason for objecting…", "object",
+      (reason) => {
+        runDecide(`/consent object ${id} ${reason}`);
+        return !!(dyncapState && activeRoom.consent.view(id, dyncapState.seed)?.responded);
+      }));
+  }
+  const ctrls = document.createElement("div");
+  ctrls.className = "decide-ctrls";
+  if (v.canRespond) ctrls.appendChild(decideButton("stand aside", () => runDecide(`/consent abstain ${id}`)));
+  if (v.canWithdraw) ctrls.appendChild(decideButton("withdraw my objection", () => runDecide(`/consent withdraw ${id}`)));
+  if (v.canClose) ctrls.appendChild(decideButton("close and record", () => runDecide(`/consent close ${id}`), "poll-close"));
+  if (v.status === "safe enough to try") {
+    ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+  }
+  if (ctrls.childElementCount) card.appendChild(ctrls);
+  return card;
+}
+
+function buildDecideCard(key: string): HTMLElement | null {
+  const [kind, id] = key.split(":", 2);
+  return kind === "ideation" ? buildIdeationCard(id) : kind === "consent" ? buildConsentCard(id) : null;
+}
+
+function renderDecideCardInto(host: HTMLElement, key: string): void {
+  const card = buildDecideCard(key);
+  if (!card) {
+    const ph = document.createElement("span");
+    ph.className = "poll-you";
+    ph.textContent = "🤝 round unavailable in this browser";
+    host.appendChild(ph);
+    return;
+  }
+  decideCards.set(key, card);
+  host.appendChild(card);
+}
+
+/** Re-render visible decide cards; drafts come back from `decideDrafts`, focus is kept. */
+function refreshDecideCards(): void {
+  if (!isUiActive()) return;
+  for (const [key, node] of decideCards) {
+    if (!node.isConnected) { decideCards.delete(key); continue; }
+    const active = document.activeElement;
+    const focused = active instanceof HTMLInputElement && node.contains(active);
+    const caret = focused ? active.selectionStart : null;
+    const fresh = buildDecideCard(key);
+    if (!fresh) continue;
+    node.replaceWith(fresh);
+    decideCards.set(key, fresh);
+    if (focused) {
+      const inp = fresh.querySelector(".decide-input") as HTMLInputElement | null;
+      if (inp) { inp.focus(); if (caret !== null) inp.setSelectionRange(caret, caret); }
+    }
+  }
+}
+
+/** Put a card for a round in the active room's transcript, once. */
+function addDecideCard(key: string): void {
+  if (activeRoom.chatLog.some((l) => l.decideKey === key)) { refreshDecideCards(); return; }
+  pushChatLine({ from: "", text: key, kind: "peer", decideKey: key, at: Date.now() });
+}
+
+/** Cards for every live round the active room knows that has none yet. */
+function syncDecideCards(): void {
+  if (!dyncapState) return;
+  const existing = activeRoom.chatLog.flatMap(l => l.decideKey ? [l.decideKey] : []);
+  for (const key of missingCards(activeRoom, dyncapState.seed, existing)) addDecideCard(key);
+}
+
+// Phases move on with the clock, so a live card re-reads its view every few seconds.
+setInterval(() => { if (decideCards.size) refreshDecideCards(); }, 3000);
 
 function quantileOf(sorted: number[], q: number): number {
   if (sorted.length === 0) return NaN;
@@ -10883,6 +11642,9 @@ function handleEstimate(arg: string, sys: (t: string) => void): void {
     if (!estimateRound) { sys("no estimate round to close"); return; }
     if (estimateRound.creator !== myPeerId()) { sys("only the round's opener can close it"); return; }
     estimateRound.open = false;
+    activeRoom.estimateRound = estimateRound;
+    saveEstimateRound(activeRoom);
+    refreshEstimateCard(estimateRound);
     estimateSummary(estimateRound, sys);
     signedBroadcast({ kind: "estimate-close", id: estimateRound.id });
     return;
@@ -10893,6 +11655,9 @@ function handleEstimate(arg: string, sys: (t: string) => void): void {
     if (!question) { sys("usage: /estimate new <question>   then /estimate <number>"); return; }
     const id = `est-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
     estimateRound = { id, question, creator: myPeerId(), values: new Map(), open: true, tally };
+    activeRoom.estimateRound = estimateRound;
+    saveEstimateRound(activeRoom);
+    addEstimateCard(estimateRound);
     sys(`estimate round open: "${question}"  [${tally}]  — submit with /estimate <number>`);
     signedBroadcast({ kind: "estimate-open", id, question, tally });
     return;
@@ -10905,6 +11670,9 @@ function handleEstimate(arg: string, sys: (t: string) => void): void {
   }
   if (!estimateRound || !estimateRound.open) { sys("no open estimate round — start one with /estimate new <question>"); return; }
   estimateRound.values.set(myPeerId(), v);
+  activeRoom.estimateRound = estimateRound;
+  saveEstimateRound(activeRoom);
+  refreshEstimateCard(estimateRound);
   sys(`estimate recorded: ${v}  ("${estimateRound.question}")`);
   estimateSummary(estimateRound, sys);
   signedBroadcast({ kind: "estimate-value", id: estimateRound.id, value: v });
@@ -11181,6 +11949,24 @@ function buildPollCard(poll: Poll): HTMLElement {
       cl.className = "poll-ctlbtn poll-close"; cl.textContent = "close poll";
       cl.addEventListener("click", () => closePoll(poll));
       ctrls.appendChild(cl);
+    }
+  }
+  // A closed poll can become the room's decision of record — the click-through
+  // version of /decide, deterministic from the poll so every peer agrees.
+  if (poll.status === "closed") {
+    const d = decisionFor(poll);
+    if (lemmaStore.has(d.name)) {
+      const done = document.createElement("span");
+      done.className = "poll-you";
+      done.textContent = "✓ recorded as a decision";
+      ctrls.appendChild(done);
+    } else {
+      const rec = document.createElement("button");
+      rec.className = "poll-ctlbtn";
+      rec.textContent = "✓ Record this decision";
+      rec.title = "Record the outcome as a room decision — everyone sees it in Decisions";
+      rec.addEventListener("click", () => { recordDecision(d.text, d.name); refreshPollCard(poll); });
+      ctrls.appendChild(rec);
     }
   }
   // Remove is always available: the creator retracts it for everyone, anyone
@@ -12062,8 +12848,7 @@ function renderPolls(): void {
   for (const poll of [...pollStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
     const li = document.createElement("li");
     const nb = Object.keys(poll.ballots).length;
-    li.className = "row-item";
-    li.style.cssText = "font-size:0.7rem;color:#aaa;padding:0.3rem 0;border-bottom:1px solid #1a1a1a;";
+    li.className = "row-item list-row";
     const label = document.createElement("span");
     label.textContent = `${poll.status === "open" ? "●" : "✓"} ${poll.question.slice(0, 24)} (${poll.options.length}◦ ${nb}✓)`;
     label.style.cursor = "pointer";
@@ -12700,6 +13485,28 @@ function renderMacros(): void {
     appendRemoveBtn(li, def.author === myPeerId() ? "retract this command" : "hide from your view", () => forgetMacro(def.name));
     macroListEl.appendChild(li);
   }
+  macroListEl.closest("[data-feature]")?.setAttribute("data-has-content", macroStore.size ? "true" : "false");
+  syncFeatureVisibility();
+}
+
+/**
+ * The focused group's delegated-vote summary. A delegation is a real capability
+ * arrangement, not a UI setting — the pack only makes it visible.
+ */
+function renderDelegationSummary(): void {
+  const el = document.getElementById("delegation-summary");
+  if (!el) return;
+  const g = focusedGroup ? groupStore.get(focusedGroup) : null;
+  if (!g) { el.textContent = ""; return; }
+  const me = myPeerId();
+  const delegatesTo = g.delegations[me]?.delegate;
+  const delegators = Object.entries(g.delegations)
+    .filter(([, d]) => d.delegate === me)
+    .map(([id]) => memberLabel(g, id));
+  const parts: string[] = [];
+  if (delegators.length) parts.push(`Delegated to you: ${delegators.join(", ")}`);
+  if (delegatesTo) parts.push(`You delegate to ${memberLabel(g, delegatesTo)}`);
+  el.textContent = parts.join(" · ");
 }
 
 function renderGroups(): void {
@@ -12708,8 +13515,7 @@ function renderGroups(): void {
   govListEl.innerHTML = "";
   for (const g of [...groupStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
     const li = document.createElement("li");
-    li.className = "row-item";
-    li.style.cssText = "font-size:0.7rem;color:#aaa;padding:0.3rem 0;border-bottom:1px solid #1a1a1a;";
+    li.className = "row-item list-row";
     const label = document.createElement("span");
     label.style.cursor = "pointer"; label.style.flex = "1";
     const open = g.issues.filter((i) => i.status === "open" && i.pollId).length;
@@ -12720,6 +13526,9 @@ function renderGroups(): void {
     appendRemoveBtn(li, g.creator === myPeerId() ? "disband this group" : "hide from your view", () => forgetGroup(g));
     govListEl.appendChild(li);
   }
+  govListEl.closest("[data-feature]")?.setAttribute("data-has-content", groupStore.size ? "true" : "false");
+  renderDelegationSummary();
+  syncFeatureVisibility();
 }
 
 // ---------------------------------------------------------------------------
@@ -12955,6 +13764,9 @@ async function init(): Promise<void> {
   } else {
     showWelcome();
   }
+  // After the restore, so the line is painted once: a Decide-together invite
+  // explains the flow in place of the general welcome.
+  if (presetNote) { addMessage("", presetNote, "system"); presetNote = null; }
 }
 
 /**

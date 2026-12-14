@@ -73,6 +73,8 @@ jobs:
       # The macro language is plain JS so it runs under node with no build,
       # which is the whole reason it is plain JS: its tests are the only ones
       # covering the two lexers and the expander.
+      - name: Localnet launcher regression
+        run: bash scripts/localnet/test-run-node.sh
       - name: Macro language selftest
         run: node packages/browser/src/macro-lang.js --selftest
 
@@ -216,6 +218,11 @@ jobs:
       - name: Sealed room ideation test
         run: node packages/browser/test/ideation.test.mjs
 
+      # Decide together cards: a late joiner gets one card per live round,
+      # and a proposed idea is signed exactly as revealed (#420 A2, #425).
+      - name: Decide together cards test
+        run: node --test packages/browser/test/decide-cards.test.mjs
+
       # `/ask` routes to a facilitator when present, else the lowest peer id;
       # no agent means a clear refusal rather than a fake answer.
       - name: Ask agent routing test
@@ -235,6 +242,24 @@ jobs:
       # the #/slug address, and invite links that carry the name.
       - name: Room names test
         run: node packages/browser/test/room-names.test.mjs
+
+      # Experience tiers (Simple / Advanced / Expert): legacy migration is never
+      # silent, pack defaults, fail-closed command mapping (every SLASH_COMMANDS /
+      # CMD_HELP / handleCommand case has a tier), help filtering, and the rule
+      # that an off pack still shows content that actually arrived.
+      - name: Experience tiers test
+        run: node packages/browser/test/tiers.test.mjs
+
+      # The toolbar and command palette: argument collection, the filtered
+      # experience view, and the tier surface each action belongs to.
+      - name: Command palette test
+        run: node packages/browser/test/palette.test.mjs
+
+      # Appearance presets (style × colour scheme): state and Follow semantics,
+      # pre-paint parity with the modules, no colour literal outside the token
+      # block, WCAG AA for every palette, and the 3×3 token cascade.
+      - name: Appearance presets test
+        run: node packages/browser/test/appearance.test.mjs
 
       # `/wiki`: real fedWiki pages round-trip losslessly and their journals
       # replay; forks, diff, three-way merge and who may write each key.
