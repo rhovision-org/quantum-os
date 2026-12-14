@@ -176,5 +176,6 @@ jobs:
           path: |
             qos291-d1-recovery.json
             qos291-d1-recovery.SHA256SUMS
+            qos291-d1-raw-witness.json
           if-no-files-found: warn
           retention-days: 30

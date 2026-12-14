@@ -8,7 +8,8 @@ import {opening} from "../../packages/browser/src/charter-policy.js";
 import {signCharterAuthorization,charterProposalId,revAddressFromPublicKey} from "../../packages/browser/src/charter-chain.js";
 import {signCharterDeploy,readCharterSigningIdentity,savedCharterReceipt,
   submitDurableCharter} from "../../packages/browser/src/charter-deploy.js";
-import {readCharterOpeningReceipt,readCharterInstallationEvidence,readRhoGovGroup,decodeRhoExpr} from "../../packages/browser/src/charter-rhogov.js";
+import {verifyRawDeploy,verifyInstallationAncestry} from "../../packages/browser/src/charter-block-evidence.js";
+import {readCharterOpeningReceipt,readCharterInstallationEvidence,readCharterInstallationAncestry,readRhoGovGroup,decodeRhoExpr} from "../../packages/browser/src/charter-rhogov.js";
 const url="http://127.0.0.1:40403", pin="2f762a949f612030a23e837ea4627927fe0e5173";
 const state=resolve(process.env.QOS_RNODE_DATA||"/nonexistent");
 assert.equal(process.env.GITHUB_ACTIONS,"true");
@@ -22,9 +23,29 @@ const stage=(name,detail={})=>{report.stages.push({name,...detail});console.log(
 const write=()=>{
   const bytes=JSON.stringify(report,null,2)+"\n";
   writeFileSync("qos291-d1-recovery.json",bytes);
-  writeFileSync("qos291-d1-recovery.SHA256SUMS",createHash("sha256").update(bytes).digest("hex")+"  qos291-d1-recovery.json\n");
+  writeFileSync("qos291-d1-recovery.SHA256SUMS",createHash("sha256").update(bytes).digest("hex")+"  qos291-d1-recovery.json\n"+
+    (report.rawWitnessSha256?report.rawWitnessSha256+"  qos291-d1-raw-witness.json\n":""));
 };
 const actualFetch=globalThis.fetch;
+const rawBlocks=new Map();
+let rawChars=0;
+async function captureFetch(u,o){
+  assert.equal(new URL(u).origin,url);
+  const response=await actualFetch(u,o);
+  const m=new URL(u).pathname.match(/^\/api\/v1\/block\/([a-f0-9]{64})\/raw$/);
+  if(m&&response.ok){
+    const raw=await response.clone().json(), prior=rawBlocks.get(m[1]);
+    assert.equal(raw.blockHash,m[1]);
+    if(prior)assert.deepEqual(raw,prior);
+    else{
+      assert(rawBlocks.size<128);
+      rawChars+=raw.encoded.length;
+      assert(rawChars<=64*1024*1024,"raw witness budget");
+      rawBlocks.set(m[1],raw);
+    }
+  }
+  return response;
+}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function get(path){
   const r=await actualFetch(url+path,{signal:AbortSignal.timeout(7000)});
@@ -48,6 +69,7 @@ async function waitFinal(sig) {
   throw Error("Finalized success not observed: "+last);
 }
 async function main(){
+  globalThis.fetch=captureFetch;
   // The public throwaway fixture key is scoped to this disposable chain.
   const key=readFileSync(new URL("./pk.txt",import.meta.url),"utf8").split("\n")
     .find(l=>l.startsWith("deployer="))?.split("=")[1]?.trim();
@@ -72,11 +94,14 @@ async function main(){
   const uri=r=>{const m=JSON.stringify(r.values).match(/rho:id:[a-z0-9]+/);assert(m);return m[0];};
   const groupUri=uri(groupResult),issueUri=uri(issueResult);
   const shard=(await get("/api/status")).shardId;
+  const installations=[];
   for(const [kind,uri,result] of [["Group",groupUri,groupResult],["Issue",issueUri,issueResult]]) {
     const evidence=await readCharterInstallationEvidence(url,genesis,shard,kind,uri,
       {sig:result.row.deployId,blockHash:result.row.blockHash});
     assert.equal(evidence.evidence,"hash-bound-install-deploy-plus-reported-uri");
     assert.equal(evidence.registryBinding,"unverified");
+    assert(evidence.recordedTrace.eventCount>0);
+    installations.push(evidence);
     stage("installation provenance",evidence);
   }
   const vector=JSON.parse(readFileSync(new URL("../../contract/success-charter-1-vector.json",import.meta.url)));
@@ -111,7 +136,7 @@ async function main(){
       assert(response.ok);assert.match(await response.json(),/^Success!/);
       throw Error("fixture dropped accepted HTTP response");
     }
-    return actualFetch(u,o);
+    return captureFetch(u,o);
   };
   const send=()=>submitDurableCharter(cfg,term,target,identity,gid,charter.charterHash,plan.locator,
     ()=>{},storage(),lock);
@@ -127,6 +152,34 @@ async function main(){
   assert.equal(result.inclusionEvidence,"hash-bound-deploy-inclusion");
   assert.equal(result.contractIdentityEvidence,"unverified");
   assert.equal(result.openingReceipt.blockHash,final.row.blockHash);
+  assert(result.recordedTrace.eventCount>0);
+  assert.equal(result.recordedTrace.replayVerified,false);
+  const ancestry=await readCharterInstallationAncestry(url,genesis,shard,
+    final.row.blockHash,installations);
+  assert.equal(ancestry.evidence,"hash-bound-justification-path");
+  assert.equal(ancestry.registryBinding,"unverified");
+  stage("installation ancestry and recorded opening trace",{ancestry,trace:result.recordedTrace});
+  const witness={schema:"qos-charter-raw-witness/1",source:pin,head:report.head,
+    genesis,shard,opening:{blockHash:final.row.blockHash,deployId:saved.sig,
+      deployer:saved.deployer,data:saved.data,trace:result.recordedTrace},
+    installations,ancestry,rawBlocks:Object.fromEntries(rawBlocks)};
+  const offline=async h=>{assert(rawBlocks.has(h));return rawBlocks.get(h);};
+  const rechecked=await verifyInstallationAncestry(offline,final.row.blockHash,
+    installations.map(x=>x.blockHash),shard);
+  assert.deepEqual(rechecked,ancestry);
+  const openingRaw=verifyRawDeploy(await offline(final.row.blockHash),final.row.blockHash,
+    genesis,saved.sig,shard,saved.data,saved.deployer);
+  assert.deepEqual(openingRaw.trace,result.recordedTrace);
+  for(const item of installations){
+    const included=verifyRawDeploy(await offline(item.blockHash),item.blockHash,genesis,item.deployId,shard);
+    assert.deepEqual(included.trace,item.recordedTrace);
+  }
+  const witnessBytes=JSON.stringify(witness,null,2)+"\n";
+  writeFileSync("qos291-d1-raw-witness.json",witnessBytes,{mode:0o600});
+  report.rawWitnessSha256=createHash("sha256").update(witnessBytes).digest("hex");
+  stage("offline raw witness re-verification",{blocks:rawBlocks.size,sha256:report.rawWitnessSha256});
+
+
   await assert.rejects(send(),/receipt exists/);assert.equal(posts,1);
   stage("recovered original finalized inclusion; no second POST",{blockHash:final.row.blockHash,
     deployId:saved.sig,termHash:saved.termHash,posts,status:result.status,signedTermEvidence:result.signedTermEvidence,

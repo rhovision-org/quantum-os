@@ -315,3 +315,39 @@ insertion and lookup, actual facet invocation and electorate at the
 opening COMM, not simply deploy order or matching pre/post snapshots.
 Accordingly `contractIdentityEvidence` and `executionOrderEvidence`
 remain `unverified`. All charter-facing states remain pending.
+
+### Registry/replay evidence boundary and causal installation paths
+
+The pinned runtime implements registry lookup and insertion in native state
+(`rholang/src/system_processes.rs`): arbitrary URI derivation hashes the
+execution random state's serialized bytes, not the source term. Signed
+insertion uses a deployer-derived URI and a nonce. A matching URI string,
+the installer signature, or a matching COMM count cannot establish the
+actual native registry mapping. The block's EventProto commits channel
+and event hashes, not the data and continuation preimages necessary to
+interpret those events.
+
+The selected ProcessedDeploy now yields a domain-separated BLAKE2b-256
+commitment over its ordered, length-framed EventProto bytes, with counts
+of produce/consume/comm. It checks oneof framing, not the semantic
+validity of each event. The raw block decoder also extracts the committed
+justifications. A bounded DAG walk checks each fetched block hash, shard,
+and decreasing height along edges, and requires paths from the opening
+block to both installation blocks. A same-block installation is refused
+rather than treated as proof of order. No claim of consensus or total
+ordering follows from these paths.
+
+The isolated D-1 CI fixture captures raw preimages for this bounded walk
+and the three selected deploys, and rechecks their hash paths and event
+commitments offline. It emits a checksummed raw witness artifact, using
+only the disposable fixture's chain. This is not a replay of RSpace.
+
+For independent registry/transition verification, a verifier must start
+from authenticated pre-state roots and the pinned runtime, reproduce
+native state and random derivation, bind the installed facet map to the
+lookup result, check the actual invocation and membership at its COMM,
+consume the recorded trace, and match the resulting post-state, execution
+status and cost. The read-only `/reporting/trace` endpoint is opt-in and
+does not by itself prove these obligations. No user or operator-supplied
+JSON claim is accepted as a substitute. Registry binding, replay semantics,
+finality authentication and ratification remain unverified.

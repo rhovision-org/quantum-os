@@ -2,7 +2,7 @@
 // Deliberately no private-key or room-capability handling in this module.
 // Caller must enforce authorization and require explicit human confirmation.
 import { authenticateCharterOpening, readCharterSigningIdentity } from "./charter-deploy.js";
-import { verifyRawDeploy } from "./charter-block-evidence.js";
+import { verifyRawDeploy, verifyInstallationAncestry } from "./charter-block-evidence.js";
 import * as rgov from "./rgov-core.js";
 import { charterProposalId, charterIssueTitle,
          inspectCharterIssue, canonicalJson, revAddressFromPublicKey, verifyCharterAuthorizations } from "./charter-chain.js";
@@ -174,7 +174,7 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
   if (executed?.block?.blockHash !== row.blockHash || !Array.isArray(executed.deployResult) ||
       executed.deployResult.length !== 1)
     throw new Error("Opening execution block or result mismatch");
-  let inclusionEvidence = "unverified";
+  let inclusionEvidence = "unverified", recordedTrace = null;
   if (receipt.schema === "qos-charter-receipt/2") {
     const raw = await getJson(base + "/api/v1/block/" + row.blockHash + "/raw");
     const included = verifyRawDeploy(raw,row.blockHash,receipt.genesis,receipt.sig,
@@ -182,6 +182,7 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
     if (included.blockNumber !== executed.block.blockNumber)
       throw new Error("Raw block evidence height mismatch");
     inclusionEvidence = included.evidence;
+    recordedTrace = included.trace;
   }
   const answer = decodeRhoExpr(executed.deployResult[0]);
   const id = charterProposalId(charter.charterHash), gid = charter.group.id;
@@ -222,7 +223,7 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
     observedHeight:pin.observedHeight,readAt:pin.readAt},issueUri,charter);
   if (await observedGenesis(nodeUrl) !== receipt.genesis.toLowerCase())
     throw new Error("Receipt genesis changed during read");
-  return {...status,openingEvidence,signedTermEvidence,inclusionEvidence,
+  return {...status,openingEvidence,signedTermEvidence,inclusionEvidence,recordedTrace,
     executionOrderEvidence:"unverified",contractIdentityEvidence:"unverified",openingReceipt:Object.freeze({sig:receipt.sig,
     genesis:receipt.genesis.toLowerCase(),blockHash:row.blockHash})};
 }
@@ -319,5 +320,22 @@ export async function readCharterInstallationEvidence(nodeUrl,genesis,shard,kind
     throw new Error("Installation result mismatch");
   if(await observedGenesis(nodeUrl)!==genesis.toLowerCase())throw new Error("Installation genesis changed");
   return {kind,uri,genesis,blockHash:row.blockHash,deployId:receipt.sig,owner:inclusion.wallet,
-    evidence:"hash-bound-install-deploy-plus-reported-uri",registryBinding:"unverified"};
+    evidence:"hash-bound-install-deploy-plus-reported-uri",recordedTrace:inclusion.trace,registryBinding:"unverified"};
+}
+
+/** Bind separately checked installation blocks to the opening DAG ancestry.
+ * The registry lookup and replay semantics remain independent proof gates. */
+export async function readCharterInstallationAncestry(nodeUrl,genesis,shard,openingBlock,installations,maxBlocks=128) {
+  if(!Array.isArray(installations)||installations.length!==2||
+     new Set(installations.map(x=>x?.kind)).size!==2||
+     !installations.every(x=>["Group","Issue"].includes(x?.kind)&&x.genesis===genesis&&
+       x.evidence==="hash-bound-install-deploy-plus-reported-uri"))
+    throw new Error("Expected both scoped installation diagnostics");
+  const base=verifyBase(nodeUrl);
+  if(await observedGenesis(nodeUrl)!==genesis)throw new Error("Ancestry genesis mismatch");
+  const result=await verifyInstallationAncestry(
+    hash=>getJson(base+"/api/v1/block/"+hash+"/raw"),openingBlock,
+    installations.map(x=>x.blockHash),shard,maxBlocks);
+  if(await observedGenesis(nodeUrl)!==genesis)throw new Error("Ancestry genesis changed");
+  return result;
 }

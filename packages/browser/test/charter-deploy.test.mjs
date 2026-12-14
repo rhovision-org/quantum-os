@@ -119,22 +119,22 @@ try {
   assert.throws(()=>check({...r,schema:"qos-charter-receipt/1"}),/Legacy journal/);
   console.log("PASS exact signed opening intent; rejects altered context, roll, opener, valid unrelated signed term and legacy elevation");
   const {readCharterOpeningReceipt}=await import("../src/charter-rhogov.js");
-  const {verifyRawDeploy}=await import("../src/charter-block-evidence.js");
+  const {verifyRawDeploy,verifyInstallationAncestry}=await import("../src/charter-block-evidence.js");
   const {blake2b}=await import("@noble/hashes/blake2.js");
   const vint=n=>{let v=BigInt(n),a=[];do{const b=Number(v&127n);v>>=7n;a.push(b|(v?128:0));}while(v);return Buffer.from(a);};
   const cat=(...args)=>Buffer.concat(args);
   const field=(n,v)=>{const b=Buffer.from(v);return cat(vint(n*8+2),vint(b.length),b);};
   const int=(n,v)=>cat(vint(n*8),vint(v));
-  const envelope=(candidate,{duplicate=false,errored=false,attachment=false,omit=false,shard="/root"}={})=>{
+  const envelope=(candidate,{duplicate=false,errored=false,attachment=false,omit=false,shard="/root",height=10,parents=[],events=[]}={})=>{
     const d=candidate.data;
     const deploy=cat(field(1,Buffer.from(candidate.deployer,"hex")),field(2,d.term),int(3,d.timestamp),
       field(4,Buffer.from(candidate.sig,"hex")),field(5,"secp256k1"),int(7,d.phloPrice),
       int(8,d.phloLimit),int(10,d.validAfterBlockNumber),field(11,d.shardId),
       ...(attachment?[field(12,"unexpected")]:[]));
-    const processed=cat(field(1,deploy),...(errored?[int(4,1)]:[]));
+    const processed=cat(field(1,deploy),...events.map(e=>field(3,e)),...(errored?[int(4,1)]:[]));
     const state=omit?Buffer.alloc(0):cat(field(1,processed),...(duplicate?[field(1,processed)]:[]));
-    const b=cat(int(1,1),field(2,shard),field(3,Buffer.alloc(32)),int(4,10),
-      field(7,Buffer.alloc(32,1)),field(8,Buffer.alloc(32,2)),field(14,state));
+    const b=cat(int(1,1),field(2,shard),field(3,Buffer.alloc(32)),int(4,height),
+      field(7,Buffer.alloc(32,1)),field(8,Buffer.alloc(32,2)),...parents.map(h=>field(9,Buffer.from(h,"hex"))),field(14,state));
     return {blockHash:hex(blake2b(b,{dkLen:32})),encoded:b.toString("hex")};
   };
   const raw=envelope(r);
@@ -150,6 +150,31 @@ try {
   assert.throws(()=>verify(raw,r.sig,"bb".repeat(32)),/signature or domain/);
   assert.throws(()=>verify(raw,r.sig,genesis,{...r.data,term:"Nil"}),/signed data mismatch/);
   console.log("PASS hash-bound raw block inclusion; refuses tamper, duplicates, absent deploy, error, attachment, wrong domain and term");
+  const events=[field(1,Buffer.alloc(0)),field(2,Buffer.alloc(0)),field(3,Buffer.alloc(0))];
+  const log=verify(envelope(r,{events})).trace;
+  assert.deepEqual([log.eventCount,log.produce,log.consume,log.comm],[3,1,1,1]);
+  assert.equal(log.replayVerified,false);
+  assert.notEqual(log.digest,verify(envelope(r,{events:[...events].reverse()})).trace.digest);
+  assert.throws(()=>verify(envelope(r,{events:[cat(events[0],events[1])]})),/event oneof/);
+  assert.throws(()=>verify(envelope(r,{events:[Buffer.from([10,7,1])]})),/truncated/);
+  const installA=envelope(r,{height:2}),installB=envelope(r,{height:3,parents:[installA.blockHash]});
+  const middle=envelope(r,{height:4,parents:[installB.blockHash]});
+  const openBlock=envelope(r,{height:5,parents:[middle.blockHash]});
+  const fork=envelope(r,{height:3,events});
+  const map=new Map([installA,installB,middle,openBlock,fork].map(b=>[b.blockHash,b]));
+  const load=async h=>{assert(map.has(h));return map.get(h);};
+  const ancestor=await verifyInstallationAncestry(load,openBlock.blockHash,[installA.blockHash,installB.blockHash],"/root");
+  assert.deepEqual(ancestor.witnesses[0].path,[openBlock.blockHash,middle.blockHash,installB.blockHash,installA.blockHash]);
+  assert.equal(ancestor.blocksRead,4);assert.equal(ancestor.finalityVerified,false);
+  assert.equal(ancestor.registryBinding,"unverified");
+  await assert.rejects(verifyInstallationAncestry(load,openBlock.blockHash,[fork.blockHash],"/root"),/not in observed ancestry/);
+  await assert.rejects(verifyInstallationAncestry(load,openBlock.blockHash,[openBlock.blockHash],"/root"),/same-block/);
+  await assert.rejects(verifyInstallationAncestry(load,openBlock.blockHash,[installA.blockHash],"/root",2),/budget/);
+  const badHeight=envelope(r,{height:2,parents:[installB.blockHash]});map.set(badHeight.blockHash,badHeight);
+  await assert.rejects(verifyInstallationAncestry(load,badHeight.blockHash,[installB.blockHash],"/root"),/nondecreasing/);
+  await assert.rejects(verifyInstallationAncestry(async h=>h===middle.blockHash?{...middle,encoded:middle.encoded+"00"}:load(h),
+    openBlock.blockHash,[installA.blockHash],"/root"),/hash mismatch/);
+  console.log("PASS recorded-log digest/order and bounded justification paths; refuses fork, same block, truncation, tamper and height mismatch");
   const observe=async(candidate)=>{
     const raw=envelope(candidate), chainBlock=raw.blockHash;
     globalThis.fetch=async(u,o)=>{

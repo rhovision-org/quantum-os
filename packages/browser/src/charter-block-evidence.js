@@ -72,12 +72,10 @@ function number(m,id) {
   if(v>BigInt(Number.MAX_SAFE_INTEGER))fail("unsafe integer");
   return Number(v);
 }
-export function verifyRawDeploy(raw,blockHash,genesis,sig,expectedShard,expectedData,expectedDeployer) {
-  if(!HASH.test(blockHash||"")||!HASH.test(genesis||"")||
-     typeof sig!=="string"||!/^(?:[a-f0-9]{2}){8,72}$/i.test(sig)||
-     raw?.blockHash!==blockHash||typeof raw.encoded!=="string"||
+function decodeRawBlock(raw,blockHash,expectedShard) {
+  if(!HASH.test(blockHash||"")||raw?.blockHash!==blockHash||typeof raw.encoded!=="string"||
      raw.encoded.length>LIMIT*2||!raw.encoded.length||raw.encoded.length%2!==0||/[^a-f0-9]/i.test(raw.encoded))
-    fail("invalid block or signature envelope");
+    fail("invalid block envelope");
   const encoded=unhex(raw.encoded);
   if(hex(blake2b(encoded,{dkLen:32}))!==blockHash)fail("block preimage hash mismatch");
   const b=fields(encoded);
@@ -85,6 +83,39 @@ export function verifyRawDeploy(raw,blockHash,genesis,sig,expectedShard,expected
     fail("not a cleared block preimage");
   const shard=str(b,2,true);
   if(shard!==expectedShard)fail("block shard mismatch");
+  const parents=many(b,9,2).map(hex);
+  if(parents.some(h=>!HASH.test(h)||h===blockHash)||new Set(parents).size!==parents.length)
+    fail("invalid justifications");
+  const preStateHash=hex(bytes(b,7,true)),postStateHash=hex(bytes(b,8,true));
+  if(!HASH.test(preStateHash)||!HASH.test(postStateHash))fail("invalid state roots");
+  return {b,header:{blockHash,blockNumber:number(b,4),shard,parents,preStateHash,postStateHash}};
+}
+export function verifyRawBlockHeader(raw,blockHash,expectedShard) {
+  return decodeRawBlock(raw,blockHash,expectedShard).header;
+}
+
+// Hash each EventProto in its original order and length framing. This commits
+// the recorded log, not a re-execution or the semantics of its COMM events.
+function traceCommitment(p) {
+  const events=many(p,3,2), counts={produce:0,consume:0,comm:0};
+  const hash=blake2b.create({dkLen:32});
+  hash.update(new TextEncoder().encode("qos-rholo-deploy-log/1\n"));
+  for(const event of events) {
+    const e=fields(event), keys=[...e.keys()];
+    if(keys.length!==1||![1,2,3].includes(keys[0]))fail("invalid event oneof");
+    one(e,keys[0],2,true);
+    counts[["produce","consume","comm"][keys[0]-1]]++;
+    const length=new Uint8Array(4);new DataView(length.buffer).setUint32(0,event.length);
+    hash.update(length);hash.update(event);
+  }
+  return {eventCount:events.length,...counts,digest:hex(hash.digest()),
+    evidence:"hash-bound-recorded-deploy-log",replayVerified:false};
+}
+export function verifyRawDeploy(raw,blockHash,genesis,sig,expectedShard,expectedData,expectedDeployer) {
+  if(!HASH.test(genesis||"")||typeof sig!=="string"||!/^(?:[a-f0-9]{2}){8,72}$/i.test(sig))
+    fail("invalid signature envelope");
+  const {b,header}=decodeRawBlock(raw,blockHash,expectedShard);
+  const shard=header.shard;
   const state=fields(bytes(b,14,true));
   const matches=[];
   for(const row of many(state,1,2)) {
@@ -107,13 +138,48 @@ export function verifyRawDeploy(raw,blockHash,genesis,sig,expectedShard,expected
       fail("signed data mismatch");
     if(expectedDeployer!==undefined&&deployer!==expectedDeployer)
       fail("deployer mismatch");
-    matches.push({data,deployer,signature:sig,
+    matches.push({data,deployer,signature:sig,trace:traceCommitment(p),
       wallet:revAddressFromPublicKey(hex(secp256k1.Point.fromHex(deployer).toBytes(true)))});
   }
   if(matches.length!==1)fail("expected exactly one included deploy");
-  const preStateHash=hex(bytes(b,7,true)),postStateHash=hex(bytes(b,8,true));
-  if(!HASH.test(preStateHash)||!HASH.test(postStateHash))fail("invalid state roots");
-  return {...matches[0],blockHash,blockNumber:number(b,4),
-    preStateHash,postStateHash,
-    evidence:"hash-bound-deploy-inclusion"};
+  return {...matches[0],...header,evidence:"hash-bound-deploy-inclusion"};
+}
+
+/** Prove a path of hash-committed justification references, not consensus,
+ * state-transition validity, or a total ordering of concurrent DAG branches.
+ * The caller supplies a read-only raw-block loader. Bounded, fail closed. */
+export async function verifyInstallationAncestry(loadRaw,openingHash,installationHashes,shard,maxBlocks=128) {
+  if(!HASH.test(openingHash||"")||!Array.isArray(installationHashes)||!installationHashes.length||
+     installationHashes.some(h=>!HASH.test(h||""))||!Number.isSafeInteger(maxBlocks)||maxBlocks<1||maxBlocks>512)
+    fail("invalid ancestry request");
+  const remaining=new Set(installationHashes);
+  // Same block is not evidence of installation-before-opening.
+  if(remaining.has(openingHash))fail("same-block installation order unverified");
+  const seen=new Map(), paths=new Map(), queue=[{hash:openingHash,childHeight:null,parent:null}];
+  let cursor=0;
+  while(cursor<queue.length&&remaining.size){
+    const entry=queue[cursor++];
+    let h=seen.get(entry.hash);
+    if(!h){
+      if(seen.size>=maxBlocks)fail("ancestry budget exhausted");
+      h=verifyRawBlockHeader(await loadRaw(entry.hash),entry.hash,shard);
+      seen.set(entry.hash,h);
+    }
+    if(entry.childHeight!==null&&h.blockNumber>=entry.childHeight)fail("nondecreasing justification height");
+    if(paths.has(entry.hash))continue;
+    paths.set(entry.hash,entry.parent);
+    if(remaining.delete(entry.hash)&&!remaining.size)break;
+    for(const parent of h.parents){
+      if(queue.length>=maxBlocks*256)fail("ancestry edge budget exhausted");
+      queue.push({hash:parent,childHeight:h.blockNumber,parent:entry.hash});
+    }
+  }
+  if(remaining.size)fail("installation not in observed ancestry");
+  const witnesses=installationHashes.map(hash=>{
+    const path=[];
+    for(let p=hash;p!==null;p=paths.get(p))path.push(p);
+    return {installationBlock:hash,path:path.reverse()};
+  });
+  return {evidence:"hash-bound-justification-path",openingBlock:openingHash,witnesses,
+    blocksRead:seen.size,finalityVerified:false,executionOrderVerified:false,registryBinding:"unverified"};
 }
