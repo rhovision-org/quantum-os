@@ -7,6 +7,10 @@ on:
       - "packages/browser/src/charter-policy.js"
       - "packages/browser/src/charter-chain.js"
       - "packages/browser/src/charter-rhogov.js"
+      - "packages/browser/src/charter-deploy.js"
+      - "packages/browser/src/app.ts"
+      - "packages/browser/test/charter-deploy.test.mjs"
+      - "packages/browser/test/fixtures/rholo-genesis-deploy.json"
       - "packages/browser/src/success-charter.ts"
       - "packages/browser/test/charter-chain.test.mjs"
       - "scripts/qos-cli/rholang-client.mjs"
@@ -52,7 +56,9 @@ jobs:
           pnpm install --frozen-lockfile
           npm install --prefix scripts/qos-cli --ignore-scripts --no-audit --no-fund
       - name: Charter chain test
-        run: node packages/browser/test/charter-chain.test.mjs
+        run: |
+          node packages/browser/test/charter-chain.test.mjs
+          node packages/browser/test/charter-deploy.test.mjs
       - name: Launch REAL disposable Rholo and submit the signed charter
         env:
           QOS_291_DATA: ${{ runner.temp }}/qos291-rnode

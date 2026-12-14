@@ -226,7 +226,31 @@ If the original receipt cannot be verified, a matching proposal observation is
 still only `pending`, with `openingEvidence: unverified` and a diagnostic reason.
 A pre-existing proposal does not establish original opening provenance.
 
-The genesis observed before submission is not yet a cryptographically bound
-signing-domain pin. Durable receipt storage before POST, D-1 signing, exact
-signed-term authentication, execution ordering, and closing/tally evidence
-remain separate integration gates. No status is promoted to approved/rejected.
+### D-1 browser handoff and durable journal
+
+The browser charter command now uses a dedicated D-1 signer, separate from
+the general-purpose legacy deploy helper and the disposable legacy CLI fixture.
+The human preview and confirmation include the node-reported network, primary
+shard, and genesis. The signer requires the shard topology and height-zero
+hash to agree, rechecks the confirmed identity immediately before signing,
+and refuses old or unsupported nodes rather than silently downgrading.
+This is a human-confirmed node-reported identity, not independent chain
+authentication. The signed preimage follows the RhoGov D-1 known-answer vector.
+
+Before the sole POST, an origin-local journal stores the signature, public
+deployer, exact signed deploy data, term digest, destination and charter
+reference, then reads back the identical bytes. No private key is journaled.
+Web Locks serializes submissions in the same browser origin. Missing locks,
+unavailable storage, or an existing journal entry prevent sending. The journal
+is retained even for a definite refusal; no automatic clearing or retry.
+A lost reply can be inspected through the status command using the charter
+hash and the original saved endpoint. This is a local at-most-one-send barrier,
+not a cross-device exactly-once protocol: clearing browser data, another
+origin, or a different client is outside its scope.
+
+The legacy CLI fixture still checks the old Issue/4 handoff separately, not
+the new D-1 browser transport. The new signer and journal tests use a
+deterministic simulated transport; disposable D-1 node qualification of the
+browser path remains outstanding. Exact signed-term-to-contract execution
+proof, ordering and closing/tally evidence are still required for ratification.
+No status is promoted to approved/rejected.

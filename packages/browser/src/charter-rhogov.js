@@ -228,7 +228,9 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
   const term = rgov.openIssueProgram(issueUri, pid, charter.group.id,
     plan.title, "approval", plan.options, plan.voters);
   const genesis = await observedGenesis(nodeUrl);
-  const send = await submitTerm(term);
+  const send = await submitTerm(term, genesis);
+  if (send?.genesis !== undefined && send.genesis !== genesis)
+    throw new Error("Submission genesis differs from preflight; keep receipt, do not resubmit");
   if (!send || !send.ok || !send.sig) throw new Error("RhoGov deploy not accepted: " + String(send?.message ?? "unknown"));
   // A node lacking settlement support can still yield a legacy observation,
   // but never opening provenance. Do not reinterpret a read-back as a receipt.

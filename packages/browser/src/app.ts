@@ -45,8 +45,9 @@ import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { buildSuccessCharter, validateSuccessCharter, type SuccessCharter } from "./success-charter.js";
 import { signCharterAuthorization, verifyCharterAuthorizations, charterProposalId,
          charterPreviewTarget, assertCharterPreviewTarget } from "./charter-chain.js";
-import { opening, archiveCharter } from "./charter-policy.js";
-import { readCharterStatusByHash, readRhoGovGroup, submitCharter } from "./charter-rhogov.js";
+import { opening, archiveCharter, resolveCharter } from "./charter-policy.js";
+import { readCharterSigningIdentity, savedCharterReceipt, submitDurableCharter } from "./charter-deploy.js";
+import { readCharterStatusByHash, readRhoGovGroup, submitCharter, readCharterOpeningReceipt } from "./charter-rhogov.js";
 
 import { resolveExperience, saveExperience, applyExperienceToDocument,
          parseTier, tierLabel, commandVisible, featureVisible,
@@ -714,7 +715,7 @@ let estimateRound: EstimateRound | null = null;
 let estimateCards: Map<string, HTMLElement> = new Map();
 let groupStore: Map<string, Group> = new Map();
 // #291: transient, room-scoped explicit previews. Never persisted or auto-submitted.
-const charterDrafts = new Map<string, { charter: SuccessCharter; voters: string[]; target: ReturnType<typeof charterPreviewTarget> }>();
+const charterDrafts = new Map<string, { charter: SuccessCharter; voters: string[]; target: ReturnType<typeof charterPreviewTarget>; identity: Awaited<ReturnType<typeof readCharterSigningIdentity>> }>();
 // Macros are a per-BROWSER store, not per-room: a `+command` or `$name` you
 // define (or pick up from a peer) follows you into every room. Loaded once at
 // startup, contributed to each room via the join `sync-macros`.
@@ -4875,7 +4876,9 @@ function handleCommand(raw: string): string[] {
                   throw new Error("the current wallet is not an admin in the on-chain RhoGov Group/4");
                 assertCharterPreviewTarget(target, currentTarget());
                 const plan = opening(charter, Object.keys(rg.group.members));
-                charterDrafts.set(key, {charter, target, voters: plan.voters});
+                const identity = await readCharterSigningIdentity(target.nodeUrl);
+                assertCharterPreviewTarget(target, currentTarget());
+                charterDrafts.set(key, {charter, target, voters: plan.voters, identity});
                 addMessage("", "PREVIEW ONLY — nothing submitted.\n"
                   + "Group: " + g.name + "\nProposal ID: " + charterProposalId(charter.charterHash)
                   + "\nSHA-256: " + charter.charterHash
@@ -4885,6 +4888,7 @@ function handleCommand(raw: string): string[] {
                   + "\nPhlo limit/price: " + target.phloLimit + "/" + target.phloPrice
                   + "\nPoll evidence: " + iss.id + " / " + poll.id + " (yes=" + y + ", no=" + n + ")"
                   + "\nDyncap sequence is the submitter's observed sequence, not an independent ratification receipt."
+                  + "\nD-1 network/shard/genesis: " + identity.networkId + " / " + identity.shardId + " / " + identity.genesis
                   + "\nFrozen roll: " + plan.voters.join(", ") + "\nPublic reference: " + plan.title
                   + "\nExact signed artifact:\n" + JSON.stringify(charter, null, 2)
                   + "\nTo explicitly confirm: /gov chain charter handoff", "system");
@@ -4897,7 +4901,7 @@ function handleCommand(raw: string): string[] {
           if (op === "handoff") {
             const prepared = charterDrafts.get(key);
             if (!prepared) { sys("prepare and inspect first: /gov chain charter prepare <closed-issue-id>"); break; }
-            const { charter, target, voters } = prepared;
+            const { charter, target, voters, identity } = prepared;
             if (!isAdmin(g, meId, meAnchor) || !cfg.key || !refs.issue || !refs.group
                 || charter.proposer !== meAnchor || charter.group.id !== g.id) {
               sys("admin, signer, group or RhoGov contract changed; prepare again"); break;
@@ -4934,6 +4938,7 @@ function handleCommand(raw: string): string[] {
               + "\nGroup contract: " + target.groupUri + "\nWallet: " + target.wallet
               + "\nConfigured shard: " + (target.configuredShard || "auto") + " (node reports actual shard)"
               + "\nPhlo limit/price: " + target.phloLimit + "/" + target.phloPrice
+              + "\nD-1 network/shard/genesis: " + identity.networkId + " / " + identity.shardId + " / " + identity.genesis
               + "\nFrozen voters: " + voters.join(", ") + "\nSigned copy retained in this browser."
               + "\nThis creates a signed charged deploy. NO automatic retry.";
             if (!window.confirm(prompt)) { sys("charter handoff cancelled; no deploy"); break; }
@@ -4950,11 +4955,14 @@ function handleCommand(raw: string): string[] {
                   throw new Error("wallet no longer authorized in on-chain RhoGov Group");
                 assertCharterPreviewTarget(target, currentTarget());
                 const result = await submitCharter(target.nodeUrl, target.issueUri, charter,
-                  (term: string) => {
+                  (term: string, genesis: string) => {
+                    if (genesis !== identity.genesis) throw new Error("Chain changed since preview; no send");
                     // submitCharter has awaited its read-before-write check.
                     assertCharterPreviewTarget(target, currentTarget());
-                    archiveCharter(charter, opening(charter, voters).locator);
-                    return deployTerm(cfg, term);
+                    const locator = opening(charter, voters).locator;
+                    archiveCharter(charter, locator);
+                    return submitDurableCharter(cfg, term, target, identity, charter.group.id,
+                      charter.charterHash, locator, () => assertCharterPreviewTarget(target, currentTarget()));
                   }, {groupUri: target.groupUri, wallet: addr, voters});
                 addMessage("", "RhoGov handoff result: " + JSON.stringify(result), "system");
                 if ("storedHash" in result && result.storedHash === charter.charterHash) {
@@ -4978,7 +4986,15 @@ function handleCommand(raw: string): string[] {
             if (!h || !refs.issue) { sys("usage: /gov chain charter status <64-hex-hash> (or prepare a handoff first)"); break; }
             void (async () => {
               try {
-                const v = await readCharterStatusByHash(cfg.url, refs.issue!, h, g.id);
+                const receipt = savedCharterReceipt(g.id, h);
+                let v;
+                if (receipt) {
+                  const artifact = resolveCharter(receipt.locator);
+                  v = await readCharterOpeningReceipt(receipt.nodeUrl, receipt.groupUri,
+                    receipt.issueUri, artifact, {sig:receipt.sig, genesis:receipt.genesis});
+                } else {
+                  v = await readCharterStatusByHash(cfg.url, refs.issue!, h, g.id);
+                }
                 addMessage("", "READ-ONLY RhoGov charter status:\n" + JSON.stringify(v, null, 2)
                   + "\nA pending/open or claimed result is NOT a verified native tally or finalized settlement.", "system");
               } catch (e) {
