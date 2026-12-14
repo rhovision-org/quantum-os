@@ -3,7 +3,10 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { blake2b } from "@noble/hashes/blake2.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { canonicalJson, revAddressFromPublicKey } from "./charter-chain.js";
+import { canonicalJson, revAddressFromPublicKey, charterProposalId } from "./charter-chain.js";
+
+import { opening } from "./charter-policy.js";
+import * as rgov from "./rgov-core.js";
 
 const hex = b => Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
 const unhex = s => Uint8Array.from(s.match(/../g)||[],x=>parseInt(x,16));
@@ -67,18 +70,59 @@ export async function readCharterSigningIdentity(url) {
   return Object.freeze({nodeUrl:base,networkId:status.networkId,shardId:shard,
     genesis:zeros[0].blockHash.toLowerCase(),height:status.latestBlockNumber});
 }
+// Context is signed as part of the exact term, but has no runtime authority.
+// A comment commits the original target without changing Issue/4's ABI.
+function signedContext(r) {
+  return canonicalJson({groupId:r.groupId,charterHash:r.charterHash,locator:r.locator,
+    nodeUrl:r.nodeUrl,networkId:r.networkId,shardId:r.shardId,genesis:r.genesis,
+    groupUri:r.groupUri,issueUri:r.issueUri,wallet:r.wallet});
+}
+function wrapCharterTerm(term,r) {
+  return "// qos-charter-receipt/2 " + hex(sha256(enc.encode(signedContext(r)))) +
+    "\nnew return in {\n" + term + "\n}";
+}
+function verifyJournal(r) {
+  if(!r || !["qos-charter-receipt/1","qos-charter-receipt/2"].includes(r.schema) ||
+    !HASH.test(r.genesis||"")||!HASH.test(r.termHash||"")||
+    !/^(?:[a-f0-9]{2}){8,72}$/i.test(r.sig||"")||!r.data||r.data.shardId!==r.shardId||
+    hex(sha256(enc.encode(r.data.term)))!==r.termHash||
+    !/^[a-f0-9]{130}$/i.test(r.deployer||"")||
+    !secp256k1.verify(unhex(r.sig),charterDeployDigest(r.data,r.genesis),unhex(r.deployer),
+      {prehash:false,format:"der"}))
+    throw new Error("Saved charter receipt invalid; do not resubmit");
+  if(r.schema==="qos-charter-receipt/2") {
+    const pub=secp256k1.Point.fromHex(r.deployer).toBytes(true);
+    const prefix="// qos-charter-receipt/2 "+hex(sha256(enc.encode(signedContext(r))))+"\n";
+    if(revAddressFromPublicKey(hex(pub))!==r.wallet||!r.data.term.startsWith(prefix))
+      throw new Error("Signed charter context mismatch");
+  }
+  return r;
+}
+/** Verify the saved signature and reconstruct the exact expected charter open.
+ * This authenticates intent, not the node's execution or registry identity.
+ */
+export function authenticateCharterOpening(r, nodeUrl, groupUri, issueUri, charter, voters, opener) {
+  verifyJournal(r);
+  if(r.schema!=="qos-charter-receipt/2")
+    throw new Error("Legacy journal has no signed destination context");
+  const plan=opening(charter,voters);
+  if(r.nodeUrl!==baseUrl(nodeUrl)||r.groupUri!==groupUri||r.issueUri!==issueUri||
+     r.groupId!==charter.group.id||r.charterHash!==charter.charterHash||
+     r.locator!==plan.locator||(opener!==undefined&&r.wallet!==opener))
+    throw new Error("Signed charter destination or opener mismatch");
+  const term=rgov.openIssueProgram(issueUri,charterProposalId(charter.charterHash),
+    charter.group.id,plan.title,"approval",plan.options,plan.voters);
+  if(r.data.term!==wrapCharterTerm(term,r))throw new Error("Signed charter opening term mismatch");
+  return "signature-and-exact-term";
+}
 const scopeKey=(groupId,hash)=>"qos-charter-receipt/1:"+JSON.stringify([groupId,hash]);
 export function savedCharterReceipt(groupId,hash,storage=globalThis.localStorage) {
   const raw=storage.getItem(scopeKey(groupId,hash));
   if(raw===null)return null;
   const r=JSON.parse(raw);
-  if(r?.schema!=="qos-charter-receipt/1"||r.groupId!==groupId||r.charterHash!==hash||
-     !HASH.test(r.genesis||"")||!HASH.test(r.termHash||"")||!/^([a-f0-9]{2}){68,73}$/i.test(r.sig||"")||
-     !r.data||r.data.shardId!==r.shardId||hex(sha256(enc.encode(r.data.term)))!==r.termHash||
-     !/^[a-f0-9]{130}$/i.test(r.deployer||"")||
-     !secp256k1.verify(unhex(r.sig),charterDeployDigest(r.data,r.genesis),unhex(r.deployer),
-       {prehash:false,format:"der"}))
-    throw new Error("Saved charter receipt invalid; do not resubmit");
+  if(r?.groupId!==groupId||r.charterHash!==hash)
+    throw new Error("Saved charter receipt scope mismatch");
+  verifyJournal(r);
   return r;
 }
 function sameIdentity(a,b) {
@@ -107,14 +151,14 @@ export async function submitDurableCharter(cfg,term,target,identity,groupId,hash
     checkCurrent();
     // rgov writeProgram returns on both return and deployId; bind return without
     // a shared mutable registry nonce. Recovery uses only the deploy signature.
-    const data={term:"new return in {\n"+term+"\n}",timestamp:Date.now(),
+    const context={schema:"qos-charter-receipt/2",groupId,charterHash:hash,locator,
+      nodeUrl:observed.nodeUrl,networkId:observed.networkId,shardId:observed.shardId,
+      genesis:observed.genesis,groupUri:target.groupUri,issueUri:target.issueUri,wallet:target.wallet};
+    const data={term:wrapCharterTerm(term,context),timestamp:Date.now(),
       phloPrice:cfg.phloPrice,phloLimit:cfg.phloLimit,
       validAfterBlockNumber:observed.height-1,shardId:observed.shardId};
     const signed=signCharterDeploy(data,cfg.key,observed.genesis);
-    const r={schema:"qos-charter-receipt/1",groupId,charterHash:hash,locator,
-      nodeUrl:observed.nodeUrl,networkId:observed.networkId,shardId:observed.shardId,
-      genesis:observed.genesis,groupUri:target.groupUri,issueUri:target.issueUri,
-      wallet:target.wallet,termHash:hex(sha256(enc.encode(data.term))),
+    const r={...context,termHash:hex(sha256(enc.encode(data.term))),
       sig:signed.signature,deployer:signed.deployer,data};
     const text=canonicalJson(r);
     storage.setItem(scopeKey(groupId,hash),text);
@@ -128,6 +172,6 @@ export async function submitDurableCharter(cfg,term,target,identity,groupId,hash
     const ok=response.ok&&typeof reply==="string"&&/^Success!\s*DeployId is:\s*[a-f0-9]+\s*$/i.test(reply)&&
       reply.match(/DeployId is:\s*([a-f0-9]+)/i)?.[1].toLowerCase()===r.sig.toLowerCase();
     if(!ok)throw new Error("Submission not confirmed; saved receipt retained");
-    return {ok:true,message:"Deploy accepted; receipt retained",sig:r.sig,genesis:r.genesis};
+    return {ok:true,message:"Deploy accepted; receipt retained",sig:r.sig,genesis:r.genesis,receipt:r};
   });
 }

@@ -68,3 +68,85 @@ try {
   await assert.rejects(submit(),/receipt exists/);
   console.log("PASS concurrent submission, receipt signature validation and reload barrier");
 } finally {globalThis.fetch=originalFetch;}
+
+// A cryptographically valid signature is not enough: the exact opening
+// command must match the independently reconstructed intent.
+const {authenticateCharterOpening}=await import("../src/charter-deploy.js");
+const {opening}=await import("../src/charter-policy.js");
+const {signCharterAuthorization,charterProposalId}=await import("../src/charter-chain.js");
+const rgov=await import("../src/rgov-core.js");
+const {sha256}=await import("@noble/hashes/sha2.js");
+const vector=JSON.parse(readFileSync(new URL("../../../contract/success-charter-1-vector.json",import.meta.url)));
+const charter={...vector.content,charterHash:vector.charterHash,
+  signatures:[signCharterAuthorization(vector.charterHash,vector.content.proposer,key)]};
+const plan=opening(charter,[wallet]), gid=charter.group.id;
+const expectedTerm=rgov.openIssueProgram(target.issueUri,charterProposalId(charter.charterHash),gid,
+  plan.title,"approval",plan.options,plan.voters);
+const actualStorage=memory();
+let captured;
+try {
+  globalThis.fetch=async(u,o)=>{
+    if(u.endsWith("/api/deploy")){
+      captured=JSON.parse(o.body);
+      return Response.json("Success!\nDeployId is: "+captured.signature);
+    }
+    if(u.endsWith("/api/status"))return Response.json({shardId:"/root",networkId:"test",latestBlockNumber:10});
+    if(u.endsWith("/api/v1/shards"))return Response.json({primaryShard:"/root",shards:[{shardId:"/root",genesisHash:genesis}]});
+    if(u.endsWith("/api/blocks/0/0"))return Response.json([{blockNumber:0,blockHash:genesis}]);
+    throw Error(u);
+  };
+  const sent=await submitDurableCharter(cfg,expectedTerm,target,preflight,gid,charter.charterHash,
+    plan.locator,()=>{},actualStorage,locks);
+  const r=savedCharterReceipt(gid,charter.charterHash,actualStorage);
+  assert.deepEqual(sent.receipt,r);
+  const check=(receipt=r, groupUri=target.groupUri, issueUri=target.issueUri, voters=plan.voters, by=wallet)=>
+    authenticateCharterOpening(receipt,url,groupUri,issueUri,charter,voters,by);
+  assert.equal(check(),"signature-and-exact-term");
+  assert.throws(()=>check({...r,nodeUrl:"https://example.invalid"}),/context/);
+  assert.throws(()=>check({...r,groupUri:"rho:id:other"}),/context/);
+  assert.throws(()=>check({...r,issueUri:"rho:id:other"}),/context/);
+  assert.throws(()=>check({...r,wallet:"other"}),/context/);
+  assert.throws(()=>check({...r,locator:"urn:sha256:"+"00".repeat(32)}),/context/);
+  assert.throws(()=>check(r,target.groupUri,"rho:id:other"),/destination/);
+  assert.throws(()=>check(r,target.groupUri,target.issueUri,["outsider"]),/destination|term/);
+  assert.throws(()=>check(r,target.groupUri,target.issueUri,plan.voters,"other"),/opener/);
+  const wrongData={...r.data,term:r.data.term.replace(expectedTerm,'@"forged"!(1)')};
+  assert.notEqual(wrongData.term,r.data.term);
+  const wrongSigned=signCharterDeploy(wrongData,key,r.genesis);
+  const forged={...r,data:wrongData,sig:wrongSigned.signature,
+    termHash:hex(sha256(new TextEncoder().encode(wrongData.term)))};
+  assert.throws(()=>check(forged),/term mismatch/);
+  assert.throws(()=>check({...r,schema:"qos-charter-receipt/1"}),/Legacy journal/);
+  console.log("PASS exact signed opening intent; rejects altered context, roll, opener, valid unrelated signed term and legacy elevation");
+  const {readCharterOpeningReceipt}=await import("../src/charter-rhogov.js");
+  const chainBlock="aa".repeat(32);
+  const observe=async(candidate)=>{
+    globalThis.fetch=async(u,o)=>{
+      const path=new URL(u).pathname;
+      if(path==="/api/blocks/0/0")return Response.json([{blockNumber:0,blockHash:genesis}]);
+      if(path==="/api/status")return Response.json({shardId:"/root",networkId:"test",latestBlockNumber:10});
+      if(path==="/api/v1/shards")return Response.json({primaryShard:"/root",shards:[{shardId:"/root",genesisHash:genesis}]});
+      if(path.startsWith("/api/v1/deploy-settlement/"))return Response.json({deployId:candidate.sig,
+        finalized:true,settlementConfirmed:true,stage:"finalizedSuccess",blockHash:chainBlock});
+      if(path.startsWith("/api/v1/deploy-status/"))return Response.json({ProcessedWithSuccess:{
+        block:{blockHash:chainBlock,blockNumber:10},
+        deployResult:[{ExprTuple:{data:["opened",charterProposalId(charter.charterHash),gid,wallet]}}]}});
+      if(path==="/api/explore-deploy-by-block-hash"){
+        const body=JSON.parse(o.body);assert.equal(body.blockHash,chainBlock);assert.equal(body.usePreStateHash,false);
+        const data=body.term.includes('"groupOf"')?{members:{[wallet]:{role:"admin"}},admins:{[wallet]:true}}:
+          {gid,title:plan.title,by:wallet,status:"open",mode:"approval",options:plan.options,
+            voters:{[wallet]:true},guests:{},rollLog:[],ballots:{},results:{}};
+        return Response.json({block:{blockHash:chainBlock},expr:[data]});
+      }
+      throw Error(path);
+    };
+    return readCharterOpeningReceipt(url,target.groupUri,target.issueUri,charter,candidate);
+  };
+  const bound=await observe(r);
+  assert.equal(bound.signedTermEvidence,"signature-and-exact-term");assert.equal(bound.status,"pending");
+  await assert.rejects(observe(forged),/term mismatch/);
+  await assert.rejects(observe({...r,networkId:"other"}),/identity mismatch/);
+  assert.equal((await observe({...r,schema:"qos-charter-receipt/1"})).signedTermEvidence,"unverified");
+  console.log("PASS receipt reader refuses a forged matching node tuple for an unrelated signed term");
+
+} finally {globalThis.fetch=originalFetch;}

@@ -16,6 +16,9 @@ on:
       - "scripts/qos-cli/rholang-client.mjs"
       - "scripts/qos-cli/package.json"
       - "scripts/localnet/charter-handoff-live.mjs"
+      - "scripts/localnet/charter-d1-recovery.mjs"
+      - "scripts/localnet/build-rhogov-node.sh"
+      - "scripts/localnet/run-node.sh"
       - "contract/check-charter-policy.mjs"
       - "contract/success-charter-1-vector.json"
       - "contract/success-charter-1-negative-vector.json"
@@ -108,3 +111,69 @@ jobs:
 # This job runs a real disposable node in a GitHub runner. It never contacts
 # or modifies the four public testnet validators; Issue/4 read-back is not a
 # multi-stakeholder native tally, independently finalized settlement, or UI approval.
+
+
+  d1-disposable-recovery:
+    name: "Pinned D-1 charter module: lost response and receipt recovery"
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install build and JavaScript prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+          curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+          pnpm build:wasm
+          pnpm install --frozen-lockfile
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/quantum-os/rhogov-rnode
+          key: rhogov-rnode-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/localnet/build-rhogov-node.sh') }}
+      - name: Build or verify pinned D-1 fixture
+        run: bash scripts/localnet/build-rhogov-node.sh
+      - name: Run isolated D-1 recovery qualification
+        env:
+          QOS_RNODE_DATA: ${{ runner.temp }}/qos291-d1-localnet
+          QOS_291_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          export RNODE="$(bash scripts/localnet/build-rhogov-node.sh)"
+          export QOS_D1_SOURCE=2f762a949f612030a23e837ea4627927fe0e5173
+          export QOS_D1_BINARY_SHA256="$(sha256sum "$RNODE" | cut -d' ' -f1)"
+          bash scripts/localnet/run-node.sh --rhogov --fresh > "$RUNNER_TEMP/qos291-d1-node.private.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          ready=no
+          for i in $(seq 1 80); do
+            if curl -fsS --max-time 2 http://127.0.0.1:40403/api/blocks/0/0 | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)' >/dev/null; then
+              ready=yes
+              break
+            fi
+            kill -0 "$pid" || break
+            sleep 2
+          done
+          test "$ready" = yes
+          node scripts/localnet/charter-d1-recovery.mjs
+          sha256sum -c qos291-d1-recovery.SHA256SUMS
+      - name: Preserve scoped D-1 evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: qos291-d1-recovery-evidence
+          path: |
+            qos291-d1-recovery.json
+            qos291-d1-recovery.SHA256SUMS
+          if-no-files-found: warn
+          retention-days: 30

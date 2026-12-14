@@ -4991,7 +4991,7 @@ function handleCommand(raw: string): string[] {
                 if (receipt) {
                   const artifact = resolveCharter(receipt.locator);
                   v = await readCharterOpeningReceipt(receipt.nodeUrl, receipt.groupUri,
-                    receipt.issueUri, artifact, {sig:receipt.sig, genesis:receipt.genesis});
+                    receipt.issueUri, artifact, receipt);
                 } else {
                   v = await readCharterStatusByHash(cfg.url, refs.issue!, h, g.id);
                 }

@@ -254,3 +254,31 @@ deterministic simulated transport; disposable D-1 node qualification of the
 browser path remains outstanding. Exact signed-term-to-contract execution
 proof, ordering and closing/tally evidence are still required for ratification.
 No status is promoted to approved/rejected.
+
+
+### Signed opening intent and D-1 recovery qualification
+
+Journal v2 commits a SHA-256 digest of canonical destination context in a
+comment inside the signed Rholang term, without publishing the raw endpoint
+or changing the contract ABI. The context includes the original group and
+issue URIs, charter ID and locator, wallet and chain identity. Recovery
+verifies the signature, checks that context, reconstructs the precise
+expected Issue/4 opening from the artifact and pinned electorate, and
+compares the signed term byte for byte. An unrelated validly signed deploy
+or a changed destination cannot pass this check. V1 receipts remain retained
+and block retries; they are not silently promoted to authenticated intent.
+
+The new separate CI job builds the pinned RhoGov D-1 fixture at
+`2f762a949f612030a23e837ea4627927fe0e5173`. It uses a fresh loopback node and
+throwaway fixture key, creates contracts and a group, persists the journal,
+drops the real accepted HTTP response, recreates the storage adapter,
+checks finalized inclusion and the exact signed opening, and asserts one
+charter POST. This is a module-level qualification, not a real browser
+reload or a browser Web Locks implementation test. The existing legacy
+fixture remains separate. A CI artifact records source, executable digest,
+genesis, deploy ID, block hash, term digest, and POST count. No live result
+is claimed until that job completes successfully.
+
+Authenticated signed intent does not independently authenticate registry
+installation, node responses, execution ordering, or the first opening
+event. Ratification remains pending.

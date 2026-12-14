@@ -1,6 +1,7 @@
 // #291 — concrete RhoGov Issue/4/Rholo read and submit path.
 // Deliberately no private-key or room-capability handling in this module.
 // Caller must enforce authorization and require explicit human confirmation.
+import { authenticateCharterOpening, readCharterSigningIdentity } from "./charter-deploy.js";
 import * as rgov from "./rgov-core.js";
 import { charterProposalId, charterIssueTitle,
          inspectCharterIssue, canonicalJson, revAddressFromPublicKey, verifyCharterAuthorizations } from "./charter-chain.js";
@@ -155,6 +156,12 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
   const base = verifyBase(nodeUrl);
   if (await observedGenesis(nodeUrl) !== receipt.genesis.toLowerCase())
     throw new Error("Receipt genesis mismatch");
+  if (receipt.schema === "qos-charter-receipt/2") {
+    const identity = await readCharterSigningIdentity(nodeUrl);
+    if (identity.networkId !== receipt.networkId || identity.shardId !== receipt.shardId ||
+        identity.genesis !== receipt.genesis)
+      throw new Error("Signed receipt network identity mismatch");
+  }
   const sig = encodeURIComponent(receipt.sig);
   const row = await getJson(base + "/api/v1/deploy-settlement/" + sig);
   if (row?.deployId !== receipt.sig || row.finalized !== true ||
@@ -176,10 +183,10 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
   const openingEvidence = answer[0] === "opened" ? "reported-opened" : "already";
   const pin = {observedHash:row.blockHash, observedHeight:executed.block.blockNumber ?? null,
     readAt:"settlement-block-post-state"};
-  const [gr, ir] = await Promise.all([
-    explore(nodeUrl, rgov.readProgram(groupUri,"groupOf",[JSON.stringify(gid)]),pin),
-    explore(nodeUrl, rgov.readProgram(issueUri,"issueOf",[JSON.stringify(id)]),pin),
-  ]);
+  // Rholo may expose only one explore admission slot. Keep these reads
+  // sequential while retaining the same explicit block pin.
+  const gr = await explore(nodeUrl, rgov.readProgram(groupUri,"groupOf",[JSON.stringify(gid)]),pin);
+  const ir = await explore(nodeUrl, rgov.readProgram(issueUri,"issueOf",[JSON.stringify(id)]),pin);
   if (gr.values.length !== 1 || ir.values.length !== 1)
     throw new Error("Expected one Group and Issue result");
   const group = gr.values[0], issue = ir.values[0];
@@ -197,11 +204,15 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
   verifyCharterAuthorizations(charter,signers);
   if (opening(charter,Object.keys(group.members)).title !== issue.title)
     throw new Error("Opening electorate or artifact mismatch");
+  const signedTermEvidence = receipt.schema === "qos-charter-receipt/2"
+    ? authenticateCharterOpening(receipt,nodeUrl,groupUri,issueUri,charter,Object.keys(issue.voters),
+        openingEvidence === "reported-opened" ? issue.by : undefined)
+    : "unverified";
   const status = await inspectObservedCharter({raw:issue,observedBlockHash:row.blockHash,
     observedHeight:pin.observedHeight,readAt:pin.readAt},issueUri,charter);
   if (await observedGenesis(nodeUrl) !== receipt.genesis.toLowerCase())
     throw new Error("Receipt genesis changed during read");
-  return {...status,openingEvidence,openingReceipt:Object.freeze({sig:receipt.sig,
+  return {...status,openingEvidence,signedTermEvidence,openingReceipt:Object.freeze({sig:receipt.sig,
     genesis:receipt.genesis.toLowerCase(),blockHash:row.blockHash})};
 }
 
@@ -232,6 +243,8 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
   if (send?.genesis !== undefined && send.genesis !== genesis)
     throw new Error("Submission genesis differs from preflight; keep receipt, do not resubmit");
   if (!send || !send.ok || !send.sig) throw new Error("RhoGov deploy not accepted: " + String(send?.message ?? "unknown"));
+  if (send.receipt && (send.receipt.sig !== send.sig || send.receipt.genesis !== genesis))
+    throw new Error("Submission receipt mismatch; do not resubmit");
   // A node lacking settlement support can still yield a legacy observation,
   // but never opening provenance. Do not reinterpret a read-back as a receipt.
   let receiptReason = "settlement not available";
@@ -243,7 +256,7 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
       const after = await readCharterStatus(nodeUrl,issueUri,charter);
       if (after.storedHash === charter.charterHash) {
         try {
-          const bound = await readCharterOpeningReceipt(nodeUrl,preview.groupUri,issueUri,charter,{sig:send.sig,genesis});
+          const bound = await readCharterOpeningReceipt(nodeUrl,preview.groupUri,issueUri,charter,send.receipt ?? {sig:send.sig,genesis});
           return {...bound,submitted:true,idempotent:false,signedDeployReference:send.sig};
         } catch (err) {
           receiptReason = String(err);
