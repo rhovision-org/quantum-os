@@ -344,6 +344,19 @@ export function mountSettings(host: SettingsHost): SettingsHandle {
       renderAccount(card);
     }
 
+    if (!chooser) {
+      const actions = make("div", "settings-actions");
+      const save = make("button", "settings-save", "Save settings");
+      save.addEventListener("click", () => {
+        // Changes already apply live; re-apply so a save is an explicit commit.
+        host.onChange(host.experience());
+        host.onAppearanceChange(host.appearance());
+        close();
+      });
+      actions.appendChild(save);
+      card.appendChild(actions);
+    }
+
     const foot = make("div", "settings-footer");
     const v = host.version?.();
     foot.appendChild(document.createTextNode(

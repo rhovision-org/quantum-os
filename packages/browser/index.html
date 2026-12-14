@@ -1056,6 +1056,7 @@
       position:fixed; inset:0; z-index:400; background:var(--overlay);
       display:flex; align-items:flex-start; justify-content:center; padding:1rem; overflow:auto;
     }
+    .settings-overlay[hidden] { display:none; }   /* `display:flex` above otherwise overrides the [hidden] attribute */
     .settings-card {
       width:min(660px, 100%); margin:auto; background:var(--panel); border:1px solid var(--border);
       border-radius: var(--radius-xl); padding:1rem 1.1rem; color:var(--text); font-size: var(--fs-md); line-height: var(--lh-body);
@@ -1084,6 +1085,13 @@
     .settings-chip { border:1px solid var(--accent-border); border-radius: var(--radius-sm); background:var(--accent-soft); color:var(--accent); padding:0.15rem 0.45rem; font-size: var(--fs-xs); }
     .settings-btn-sm { background:var(--panel); border:1px solid var(--border); border-radius: var(--radius-sm); color:var(--muted); font-family:inherit; font-size: var(--fs-xs); padding:0.2rem 0.5rem; cursor:pointer; }
     .settings-btn-sm:hover { border-color:var(--accent-border); color:var(--accent); }
+    .settings-actions { display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.75rem; }
+    .settings-save {
+      background:var(--accent-soft); border:1px solid var(--accent-border); border-radius:var(--radius-md);
+      color:var(--accent); font-family:inherit; font-size:var(--fs-sm); font-weight:600;
+      padding:0.35rem 0.9rem; cursor:pointer;
+    }
+    .settings-save:hover { border-color:var(--accent); }
     .settings-footer { border-top:1px solid var(--border); margin-top:0.75rem; padding-top:0.5rem; color:var(--faint); font-size: var(--fs-xs); }
     .settings-footer a { color:var(--accent); }
 
