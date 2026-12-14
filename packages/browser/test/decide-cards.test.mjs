@@ -113,3 +113,27 @@ test("a refused idea keeps its draft; an accepted one clears it", () => {
   assert.equal(drafts.has(key), false);
   assert.equal(submitDraft(drafts, key, "   ", () => true), false, "blank submits nothing");
 });
+
+test("a refused objection keeps its draft and signs nothing; an accepted one clears it", () => {
+  const { submitDraft } = mod;
+  const host = node();
+  const sent = [];
+  const { id } = host.consent.open("Meet on Friday", 300, alice, r => sent.push(r), now);
+  const opened = sent.length;
+  const drafts = new Map();
+  const key = `room|consent:${id}`;
+  // The card's success predicate: a response is recorded for this signer.
+  const object = (reason) => {
+    host.consent.handle(`object ${id} ${reason}`, bob, r => sent.push(r), () => {}, now + 1);
+    return !!host.consent.view(id, bob, now + 1).responded;
+  };
+  const raw = "  " + "ب".repeat(257) + "  ";   // 514 bytes once trimmed, over the 512 limit
+  assert.equal(submitDraft(drafts, key, raw, object), false);
+  assert.equal(sent.length, opened, "no record emitted on refusal");
+  assert.equal(drafts.get(key), raw, "the exact raw draft is kept");
+  assert.equal(host.consent.view(id, bob, now + 1).responded, false);
+  assert.equal(submitDraft(drafts, key, "ب".repeat(256), object), true);
+  assert.equal(sent.length, opened + 1, "exactly one objection recorded");
+  assert.equal(sent.at(-1).data.kind, "object");
+  assert.equal(drafts.has(key), false);
+});
