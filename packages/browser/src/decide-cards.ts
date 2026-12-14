@@ -40,3 +40,19 @@ export function missingCards(src: DecideSources, seed: Uint8Array, existing: Ite
   const have = new Set(existing);
   return liveRoundKeys(src, seed, now).filter(k => !have.has(k));
 }
+
+/**
+ * Submit a card's typed text. The draft is dropped only when `submit` reports
+ * the action was taken: a refusal (an idea over 512 UTF-8 bytes, say, which is
+ * well under the box's character limit in Persian or Chinese) leaves what the
+ * person wrote in place to shorten, rather than clearing it.
+ */
+export function submitDraft(drafts: Map<string, string>, key: string, raw: string,
+  submit: (text: string) => boolean): boolean {
+  const text = raw.trim();
+  if (!text) return false;
+  drafts.set(key, raw);
+  if (!submit(text)) return false;
+  drafts.delete(key);
+  return true;
+}

@@ -49,7 +49,7 @@ import { resolveAppearance, saveAppearance, applyAppearanceToDocument,
          type AppearanceState } from "./appearance.js";
 import { mountSettings, type SettingsHandle } from "./settings.js";
 import { IdeationCommand } from "./ideation-command.js";
-import { missingCards } from "./decide-cards.js";
+import { missingCards, submitDraft } from "./decide-cards.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
@@ -11143,8 +11143,12 @@ function decideButton(label: string, onClick: () => void, cls = ""): HTMLButtonE
   return b;
 }
 
-/** A text box with one button; Enter submits. Returns the row. Its text survives a rebuild. */
-function decideInputRow(cardKey: string, placeholder: string, label: string, onSubmit: (text: string) => void): HTMLElement {
+/**
+ * A text box with one button; Enter submits. Returns the row. Its text survives
+ * a rebuild, and a refused submission: `onSubmit` says whether the action was
+ * taken, and only then is the draft dropped.
+ */
+function decideInputRow(cardKey: string, placeholder: string, label: string, onSubmit: (text: string) => boolean): HTMLElement {
   const dk = draftKey(cardKey);
   const row = document.createElement("div");
   row.className = "estimate-row";
@@ -11158,13 +11162,7 @@ function decideInputRow(cardKey: string, placeholder: string, label: string, onS
   input.addEventListener("input", () => {
     if (input.value) decideDrafts.set(dk, input.value); else decideDrafts.delete(dk);
   });
-  const go = () => {
-    const t = input.value.trim();
-    if (!t) return;
-    input.value = "";
-    decideDrafts.delete(dk);
-    onSubmit(t);
-  };
+  const go = () => { if (submitDraft(decideDrafts, dk, input.value, onSubmit)) refreshDecideCards(); };
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
   row.appendChild(input);
   row.appendChild(decideButton(label, go));
@@ -11237,7 +11235,10 @@ function buildIdeationCard(id: string): HTMLElement | null {
 
   if (v.canCommit) {
     card.appendChild(decideInputRow(`ideation:${id}`, "your idea, kept private until the reveal…", "seal",
-      (text) => runDecide(`/ideate commit ${id} ${text}`)));
+      (text) => {
+        runDecide(`/ideate commit ${id} ${text}`);
+        return !!(dyncapState && activeRoom.ideation.view(id, dyncapState.seed)?.sealed);
+      }));
   } else if (v.sealed && !v.revealed && v.phase === "commit") {
     const you = document.createElement("div");
     you.className = "estimate-stat";
@@ -11322,7 +11323,10 @@ function buildConsentCard(id: string): HTMLElement | null {
 
   if (v.canRespond) {
     card.appendChild(decideInputRow(`consent:${id}`, "your reason for objecting…", "object",
-      (reason) => runDecide(`/consent object ${id} ${reason}`)));
+      (reason) => {
+        runDecide(`/consent object ${id} ${reason}`);
+        return !!(dyncapState && activeRoom.consent.view(id, dyncapState.seed)?.responded);
+      }));
   }
   const ctrls = document.createElement("div");
   ctrls.className = "decide-ctrls";

@@ -15,9 +15,10 @@ const bundle = await build({
   },
   bundle: true, format: "esm", platform: "node", write: false,
 });
-const { missingCards, liveRoundKeys, IdeationCommand, RoomConsent } = await import(
+const mod = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64")
 );
+const { missingCards, liveRoundKeys, IdeationCommand, RoomConsent } = mod;
 
 const room = "decide-cards-room";
 const alice = new Uint8Array(32).fill(1);
@@ -89,4 +90,50 @@ test("text a proposal cannot carry is refused before anything is signed", () => 
   assert.equal(r.id, null);
   assert.match(r.message, /Enter a proposal/);
   assert.equal(sent.length, 0);
+});
+
+test("a refused idea keeps its draft; an accepted one clears it", () => {
+  const { submitDraft } = mod;
+  const host = node();
+  const sent = [];
+  host.ideation.handle("open Multilingual? | 60", alice, r => sent.push(r), () => {}, () => {}, now);
+  const id = sent[0].data.id;
+  const drafts = new Map();
+  const key = `room|ideation:${id}`;
+  const seal = (text) => {
+    host.ideation.handle(`commit ${id} ${text}`, alice, r => sent.push(r), () => {}, () => {}, now + 1);
+    return !!host.ideation.view(id, alice, now + 1).sealed;
+  };
+  const persian = "ب".repeat(257);           // 257 letters, 514 UTF-8 bytes: over the 512 limit
+  assert.equal(new TextEncoder().encode(persian).length, 514);
+  assert.equal(submitDraft(drafts, key, persian, seal), false);
+  assert.equal(drafts.get(key), persian, "the refused draft is still there to shorten");
+  const shorter = "ب".repeat(256);            // exactly 512 bytes
+  assert.equal(submitDraft(drafts, key, shorter, seal), true);
+  assert.equal(drafts.has(key), false);
+  assert.equal(submitDraft(drafts, key, "   ", () => true), false, "blank submits nothing");
+});
+
+test("a refused objection keeps its draft and signs nothing; an accepted one clears it", () => {
+  const { submitDraft } = mod;
+  const host = node();
+  const sent = [];
+  const { id } = host.consent.open("Meet on Friday", 300, alice, r => sent.push(r), now);
+  const opened = sent.length;
+  const drafts = new Map();
+  const key = `room|consent:${id}`;
+  // The card's success predicate: a response is recorded for this signer.
+  const object = (reason) => {
+    host.consent.handle(`object ${id} ${reason}`, bob, r => sent.push(r), () => {}, now + 1);
+    return !!host.consent.view(id, bob, now + 1).responded;
+  };
+  const raw = "  " + "ب".repeat(257) + "  ";   // 514 bytes once trimmed, over the 512 limit
+  assert.equal(submitDraft(drafts, key, raw, object), false);
+  assert.equal(sent.length, opened, "no record emitted on refusal");
+  assert.equal(drafts.get(key), raw, "the exact raw draft is kept");
+  assert.equal(host.consent.view(id, bob, now + 1).responded, false);
+  assert.equal(submitDraft(drafts, key, "ب".repeat(256), object), true);
+  assert.equal(sent.length, opened + 1, "exactly one objection recorded");
+  assert.equal(sent.at(-1).data.kind, "object");
+  assert.equal(drafts.has(key), false);
 });
