@@ -119,8 +119,39 @@ try {
   assert.throws(()=>check({...r,schema:"qos-charter-receipt/1"}),/Legacy journal/);
   console.log("PASS exact signed opening intent; rejects altered context, roll, opener, valid unrelated signed term and legacy elevation");
   const {readCharterOpeningReceipt}=await import("../src/charter-rhogov.js");
-  const chainBlock="aa".repeat(32);
+  const {verifyRawDeploy}=await import("../src/charter-block-evidence.js");
+  const {blake2b}=await import("@noble/hashes/blake2.js");
+  const vint=n=>{let v=BigInt(n),a=[];do{const b=Number(v&127n);v>>=7n;a.push(b|(v?128:0));}while(v);return Buffer.from(a);};
+  const cat=(...args)=>Buffer.concat(args);
+  const field=(n,v)=>{const b=Buffer.from(v);return cat(vint(n*8+2),vint(b.length),b);};
+  const int=(n,v)=>cat(vint(n*8),vint(v));
+  const envelope=(candidate,{duplicate=false,errored=false,attachment=false,omit=false,shard="/root"}={})=>{
+    const d=candidate.data;
+    const deploy=cat(field(1,Buffer.from(candidate.deployer,"hex")),field(2,d.term),int(3,d.timestamp),
+      field(4,Buffer.from(candidate.sig,"hex")),field(5,"secp256k1"),int(7,d.phloPrice),
+      int(8,d.phloLimit),int(10,d.validAfterBlockNumber),field(11,d.shardId),
+      ...(attachment?[field(12,"unexpected")]:[]));
+    const processed=cat(field(1,deploy),...(errored?[int(4,1)]:[]));
+    const state=omit?Buffer.alloc(0):cat(field(1,processed),...(duplicate?[field(1,processed)]:[]));
+    const b=cat(int(1,1),field(2,shard),field(3,Buffer.alloc(32)),int(4,10),
+      field(7,Buffer.alloc(32,1)),field(8,Buffer.alloc(32,2)),field(14,state));
+    return {blockHash:hex(blake2b(b,{dkLen:32})),encoded:b.toString("hex")};
+  };
+  const raw=envelope(r);
+  const verify=(value=raw,sig=r.sig,gen=genesis,expected=r.data)=>verifyRawDeploy(value,value.blockHash,
+    gen,sig,"/root",expected,r.deployer);
+  assert.equal(verify().evidence,"hash-bound-deploy-inclusion");
+  assert.throws(()=>verify({...raw,encoded:raw.encoded.slice(0,-2)+"ff"}),/hash mismatch/);
+  assert.throws(()=>verify(envelope(r,{duplicate:true})),/exactly one/);
+  assert.throws(()=>verify(envelope(r,{omit:true})),/exactly one/);
+  assert.throws(()=>verify(envelope(r,{errored:true})),/errored/);
+  assert.throws(()=>verify(envelope(r,{attachment:true})),/unsupported signed/);
+  assert.throws(()=>verify(envelope(r,{shard:"/other"})),/shard/);
+  assert.throws(()=>verify(raw,r.sig,"bb".repeat(32)),/signature or domain/);
+  assert.throws(()=>verify(raw,r.sig,genesis,{...r.data,term:"Nil"}),/signed data mismatch/);
+  console.log("PASS hash-bound raw block inclusion; refuses tamper, duplicates, absent deploy, error, attachment, wrong domain and term");
   const observe=async(candidate)=>{
+    const raw=envelope(candidate), chainBlock=raw.blockHash;
     globalThis.fetch=async(u,o)=>{
       const path=new URL(u).pathname;
       if(path==="/api/blocks/0/0")return Response.json([{blockNumber:0,blockHash:genesis}]);
@@ -128,6 +159,7 @@ try {
       if(path==="/api/v1/shards")return Response.json({primaryShard:"/root",shards:[{shardId:"/root",genesisHash:genesis}]});
       if(path.startsWith("/api/v1/deploy-settlement/"))return Response.json({deployId:candidate.sig,
         finalized:true,settlementConfirmed:true,stage:"finalizedSuccess",blockHash:chainBlock});
+      if(path==="/api/v1/block/"+chainBlock+"/raw")return Response.json(raw);
       if(path.startsWith("/api/v1/deploy-status/"))return Response.json({ProcessedWithSuccess:{
         block:{blockHash:chainBlock,blockNumber:10},
         deployResult:[{ExprTuple:{data:["opened",charterProposalId(charter.charterHash),gid,wallet]}}]}});
@@ -144,9 +176,44 @@ try {
   };
   const bound=await observe(r);
   assert.equal(bound.signedTermEvidence,"signature-and-exact-term");assert.equal(bound.status,"pending");
+  assert.equal(bound.inclusionEvidence,"hash-bound-deploy-inclusion");
+  assert.equal(bound.executionOrderEvidence,"unverified");assert.equal(bound.contractIdentityEvidence,"unverified");
   await assert.rejects(observe(forged),/term mismatch/);
   await assert.rejects(observe({...r,networkId:"other"}),/identity mismatch/);
   assert.equal((await observe({...r,schema:"qos-charter-receipt/1"})).signedTermEvidence,"unverified");
   console.log("PASS receipt reader refuses a forged matching node tuple for an unrelated signed term");
+  const {readCharterInstallationEvidence}=await import("../src/charter-rhogov.js");
+  for(const kind of ["Group","Issue"]){
+    const uri=kind==="Group"?target.groupUri:target.issueUri;
+    const installData={...kat.data,shardId:"/root",
+      term:"new return in {\n"+(kind==="Group"?rgov.installGroupProgram():rgov.installIssueProgram())+"\n}"};
+    const signed=signCharterDeploy(installData,key,genesis);
+    const install={data:installData,sig:signed.signature,deployer:signed.deployer};
+    const block=envelope(install);
+    const installReceipt={sig:install.sig,blockHash:block.blockHash};
+    let installMode="good";
+    globalThis.fetch=async(u)=>{
+      const path=new URL(u).pathname;
+      if(path==="/api/blocks/0/0")return Response.json([{blockNumber:0,blockHash:genesis}]);
+      if(path.startsWith("/api/v1/deploy-settlement/"))return Response.json({deployId:install.sig,
+        finalized:true,settlementConfirmed:true,stage:"finalizedSuccess",blockHash:block.blockHash});
+      if(path==="/api/v1/block/"+block.blockHash+"/raw")return Response.json(block);
+      if(path.startsWith("/api/v1/deploy-status/"))return Response.json({ProcessedWithSuccess:{
+        block:{blockHash:block.blockHash,blockNumber:10},
+        deployResult:[{ExprList:{data:["installed",kind,installMode==="uri"?"rho:id:other":uri,
+          installMode==="owner"?"other":wallet]}}]}});
+      throw Error(path);
+    };
+    const read=(which=kind)=>readCharterInstallationEvidence(url,genesis,"/root",which,uri,installReceipt);
+    const evidence=await read();
+    assert.equal(evidence.evidence,"hash-bound-install-deploy-plus-reported-uri");
+    assert.equal(evidence.registryBinding,"unverified");
+    assert.equal(evidence.owner,wallet);
+    await assert.rejects(read(kind==="Group"?"Issue":"Group"),/signed term mismatch/);
+    installMode="uri";await assert.rejects(read(),/result mismatch/);
+    installMode="owner";await assert.rejects(read(),/result mismatch/);
+  }
+  console.log("PASS exact Group/Issue installation diagnostics; wrong installer, URI and owner refused");
+
 
 } finally {globalThis.fetch=originalFetch;}

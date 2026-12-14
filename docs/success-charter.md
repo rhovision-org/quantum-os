@@ -282,3 +282,36 @@ is claimed until that job completes successfully.
 Authenticated signed intent does not independently authenticate registry
 installation, node responses, execution ordering, or the first opening
 event. Ratification remains pending.
+
+### Hash-bound inclusion and installation diagnostics
+
+Rholo source `2f762a949f612030a23e837ea4627927fe0e5173` defines
+`GET /api/v1/block/{hash}/raw` as the protobuf preimage used by
+`hash_block` (BLAKE2b-256 over `BlockMessageProto` with block hash zeroed
+and block signature cleared). The v2 receipt reader now requires this
+preimage, hashes it locally, parses the actual processed deploy from
+`RholangStateProto`, and checks the D-1 signature and exact signed data
+against the receipt. No JSON-summary or byte-substring substitute is
+accepted. Duplicate, missing, errored, mismatched or unsupported selected
+deploys fail closed. The parser has a 16 MiB preimage limit and is deliberately
+scoped to the pinned protobuf format and attachment-free D-1 deploys.
+V1/legacy observations remain unverified.
+
+A separate read-only installation diagnostic checks the inclusion and
+D-1 signature of an exact Group/4 or Issue/4 installer, its reported
+settlement block and the singleton installed-kind/URI/owner result. The
+disposable recovery job records these diagnostics for both installations
+and the charter opening. This does not authenticate the registry COMM
+event or prove that the same capability is subsequently resolved. It
+does not elevate arbitrary existing contract URIs.
+
+The hash of bytes returned by a node binds those bytes to the reported
+block hash, but neither authenticates that hash as part of a trusted
+finalized DAG nor proves execution. In the pinned Rholo source,
+`BlockReportApi::block_report` replays blocks only on a read-only node;
+its report is still an observation unless independently replayed and
+verified against trusted roots. A future witness must bind registry
+insertion and lookup, actual facet invocation and electorate at the
+opening COMM, not simply deploy order or matching pre/post snapshots.
+Accordingly `contractIdentityEvidence` and `executionOrderEvidence`
+remain `unverified`. All charter-facing states remain pending.

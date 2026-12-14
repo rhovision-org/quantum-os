@@ -8,6 +8,7 @@ on:
       - "packages/browser/src/charter-chain.js"
       - "packages/browser/src/charter-rhogov.js"
       - "packages/browser/src/charter-deploy.js"
+      - "packages/browser/src/charter-block-evidence.js"
       - "packages/browser/src/app.ts"
       - "packages/browser/test/charter-deploy.test.mjs"
       - "packages/browser/test/fixtures/rholo-genesis-deploy.json"

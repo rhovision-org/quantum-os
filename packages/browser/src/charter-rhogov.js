@@ -2,6 +2,7 @@
 // Deliberately no private-key or room-capability handling in this module.
 // Caller must enforce authorization and require explicit human confirmation.
 import { authenticateCharterOpening, readCharterSigningIdentity } from "./charter-deploy.js";
+import { verifyRawDeploy } from "./charter-block-evidence.js";
 import * as rgov from "./rgov-core.js";
 import { charterProposalId, charterIssueTitle,
          inspectCharterIssue, canonicalJson, revAddressFromPublicKey, verifyCharterAuthorizations } from "./charter-chain.js";
@@ -173,6 +174,15 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
   if (executed?.block?.blockHash !== row.blockHash || !Array.isArray(executed.deployResult) ||
       executed.deployResult.length !== 1)
     throw new Error("Opening execution block or result mismatch");
+  let inclusionEvidence = "unverified";
+  if (receipt.schema === "qos-charter-receipt/2") {
+    const raw = await getJson(base + "/api/v1/block/" + row.blockHash + "/raw");
+    const included = verifyRawDeploy(raw,row.blockHash,receipt.genesis,receipt.sig,
+      receipt.shardId,receipt.data,receipt.deployer);
+    if (included.blockNumber !== executed.block.blockNumber)
+      throw new Error("Raw block evidence height mismatch");
+    inclusionEvidence = included.evidence;
+  }
   const answer = decodeRhoExpr(executed.deployResult[0]);
   const id = charterProposalId(charter.charterHash), gid = charter.group.id;
   if (!Array.isArray(answer) || answer[1] !== id ||
@@ -212,7 +222,8 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
     observedHeight:pin.observedHeight,readAt:pin.readAt},issueUri,charter);
   if (await observedGenesis(nodeUrl) !== receipt.genesis.toLowerCase())
     throw new Error("Receipt genesis changed during read");
-  return {...status,openingEvidence,signedTermEvidence,openingReceipt:Object.freeze({sig:receipt.sig,
+  return {...status,openingEvidence,signedTermEvidence,inclusionEvidence,
+    executionOrderEvidence:"unverified",contractIdentityEvidence:"unverified",openingReceipt:Object.freeze({sig:receipt.sig,
     genesis:receipt.genesis.toLowerCase(),blockHash:row.blockHash})};
 }
 
@@ -277,4 +288,36 @@ export async function readCharterStatusByHash(nodeUrl, issueUri, hash, groupId) 
   const record = await readCharterIssue(nodeUrl, issueUri, hash);
   if (!record.raw) return { status:"unknown", proposalId:charterProposalId(hash),reason:"not found" };
   return inspectObservedCharter(record, issueUri, { charterHash: hash, group: { id: groupId } });
+}
+
+/** Compare a D-1 installation deploy against the exact local installer and
+ * its reported registry URI. This is not proof of the registry COMM event
+ * or of subsequent resolution of the installed capability. */
+export async function readCharterInstallationEvidence(nodeUrl,genesis,shard,kind,uri,receipt) {
+  if(!["Group","Issue"].includes(kind)||!/^rho:id:[a-z0-9]+$/.test(uri)||
+     !HASH.test(genesis||"")||!receipt?.sig||!HASH.test(receipt.blockHash||""))
+    throw new Error("Invalid contract installation evidence input");
+  const base=verifyBase(nodeUrl);
+  if(await observedGenesis(nodeUrl)!==genesis.toLowerCase())throw new Error("Installation genesis mismatch");
+  const sig=encodeURIComponent(receipt.sig);
+  const row=await getJson(base+"/api/v1/deploy-settlement/"+sig);
+  if(row?.deployId!==receipt.sig||row.stage!=="finalizedSuccess"||row.finalized!==true||
+     row.settlementConfirmed!==true||row.blockHash!==receipt.blockHash)
+    throw new Error("Installation settlement mismatch");
+  const raw=await getJson(base+"/api/v1/block/"+row.blockHash+"/raw");
+  const inclusion=verifyRawDeploy(raw,row.blockHash,genesis,receipt.sig,shard);
+  const program=kind==="Group"?rgov.installGroupProgram():rgov.installIssueProgram();
+  if(inclusion.data.term!=="new return in {\n"+program+"\n}")
+    throw new Error("Installation signed term mismatch");
+  const execution=(await getJson(base+"/api/v1/deploy-status/"+sig))?.ProcessedWithSuccess;
+  if(execution?.block?.blockHash!==row.blockHash||execution.block.blockNumber!==inclusion.blockNumber||
+     !Array.isArray(execution.deployResult)||execution.deployResult.length!==1)
+    throw new Error("Installation execution mismatch");
+  const answer=decodeRhoExpr(execution.deployResult[0]);
+  if(!Array.isArray(answer)||answer.length!==4||answer[0]!=="installed"||
+     answer[1]!==kind||answer[2]!==uri||answer[3]!==inclusion.wallet)
+    throw new Error("Installation result mismatch");
+  if(await observedGenesis(nodeUrl)!==genesis.toLowerCase())throw new Error("Installation genesis changed");
+  return {kind,uri,genesis,blockHash:row.blockHash,deployId:receipt.sig,owner:inclusion.wallet,
+    evidence:"hash-bound-install-deploy-plus-reported-uri",registryBinding:"unverified"};
 }

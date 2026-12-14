@@ -8,7 +8,7 @@ import {opening} from "../../packages/browser/src/charter-policy.js";
 import {signCharterAuthorization,charterProposalId,revAddressFromPublicKey} from "../../packages/browser/src/charter-chain.js";
 import {signCharterDeploy,readCharterSigningIdentity,savedCharterReceipt,
   submitDurableCharter} from "../../packages/browser/src/charter-deploy.js";
-import {readCharterOpeningReceipt,readRhoGovGroup,decodeRhoExpr} from "../../packages/browser/src/charter-rhogov.js";
+import {readCharterOpeningReceipt,readCharterInstallationEvidence,readRhoGovGroup,decodeRhoExpr} from "../../packages/browser/src/charter-rhogov.js";
 const url="http://127.0.0.1:40403", pin="2f762a949f612030a23e837ea4627927fe0e5173";
 const state=resolve(process.env.QOS_RNODE_DATA||"/nonexistent");
 assert.equal(process.env.GITHUB_ACTIONS,"true");
@@ -71,6 +71,14 @@ async function main(){
   const issueResult=await bootstrap(rgov.installIssueProgram());
   const uri=r=>{const m=JSON.stringify(r.values).match(/rho:id:[a-z0-9]+/);assert(m);return m[0];};
   const groupUri=uri(groupResult),issueUri=uri(issueResult);
+  const shard=(await get("/api/status")).shardId;
+  for(const [kind,uri,result] of [["Group",groupUri,groupResult],["Issue",issueUri,issueResult]]) {
+    const evidence=await readCharterInstallationEvidence(url,genesis,shard,kind,uri,
+      {sig:result.row.deployId,blockHash:result.row.blockHash});
+    assert.equal(evidence.evidence,"hash-bound-install-deploy-plus-reported-uri");
+    assert.equal(evidence.registryBinding,"unverified");
+    stage("installation provenance",evidence);
+  }
   const vector=JSON.parse(readFileSync(new URL("../../contract/success-charter-1-vector.json",import.meta.url)));
   const charter={...vector.content,charterHash:vector.charterHash,
     signatures:[signCharterAuthorization(vector.charterHash,vector.content.proposer,key)]};
@@ -116,10 +124,13 @@ async function main(){
   const result=await readCharterOpeningReceipt(url,groupUri,issueUri,charter,saved);
   assert.equal(result.status,"pending");assert.equal(result.openingEvidence,"reported-opened");
   assert.equal(result.signedTermEvidence,"signature-and-exact-term");
+  assert.equal(result.inclusionEvidence,"hash-bound-deploy-inclusion");
+  assert.equal(result.contractIdentityEvidence,"unverified");
   assert.equal(result.openingReceipt.blockHash,final.row.blockHash);
   await assert.rejects(send(),/receipt exists/);assert.equal(posts,1);
   stage("recovered original finalized inclusion; no second POST",{blockHash:final.row.blockHash,
-    deployId:saved.sig,termHash:saved.termHash,posts,status:result.status,signedTermEvidence:result.signedTermEvidence});
+    deployId:saved.sig,termHash:saved.termHash,posts,status:result.status,signedTermEvidence:result.signedTermEvidence,
+    inclusionEvidence:result.inclusionEvidence,contractIdentityEvidence:result.contractIdentityEvidence});
   report.result="PASS_D1_MODULE_RECOVERY";
 }
 try{await main();}catch(e){report.result="FAIL";report.error=String(e);throw e;}
