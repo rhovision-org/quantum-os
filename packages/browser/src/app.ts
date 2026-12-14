@@ -49,6 +49,7 @@ import { resolveAppearance, saveAppearance, applyAppearanceToDocument,
          type AppearanceState } from "./appearance.js";
 import { mountSettings, type SettingsHandle } from "./settings.js";
 import { IdeationCommand } from "./ideation-command.js";
+import { missingCards } from "./decide-cards.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
@@ -9146,13 +9147,16 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "consent-record") {
-          if (ctx.consent.receive(d.record, d.sync === true) && !d.sync) {
+          const accepted = ctx.consent.receive(d.record, d.sync === true);
+          if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<ConsentEvent>;
-            if (data.kind === "open") addDecideCard(`consent:${data.id}`);
             if (experience.tier === "expert" && (data.kind === "open" || data.kind === "close")) {
               addMessage("", `Consent round ${data.kind === "open" ? "opened" : "closed"}. Use /consent status ${data.id}.`, "system");
             }
           }
+          // Live or synced: a joiner is handed open rounds with sync:true, and
+          // must get the same card a peer who was here saw open.
+          if (accepted) syncDecideCards();
           refreshDecideCards();
           return;
         }
@@ -9164,11 +9168,12 @@ async function connect(): Promise<void> {
           if (d.sync && ignoredForSync.has(from)) return;
           const accepted = ctx.ideation.receive(d.record);
           if (accepted) scheduleIdeation(ctx);
+          // Live or synced, like consent above: a late joiner gets the card too.
+          if (accepted) syncDecideCards();
           if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<IdeationEvent>;
             // The card carries the round and re-reads its phase on every record;
             // Expert also keeps the terse transcript lines.
-            if (data.kind === "open") addDecideCard(`ideation:${data.id}`);
             if (experience.tier === "expert") {
               if (data.kind === "open") addMessage("", `Sealed ideation opened. View it with /ideate status ${data.id}.`, "system");
               if (data.kind === "lock") addMessage("", `Reveal phase opened. Use /ideate reveal ${data.id} to share your idea.`, "system");
@@ -11115,6 +11120,13 @@ function addEstimateCard(round: EstimateRound): void {
 // and /consent lines a person could type, so the signed records are identical.
 
 const decideCards = new Map<string, HTMLElement>();   // "ideation:<id>" | "consent:<id>" -> card
+/**
+ * Half-typed ideas and objections, by room and round. A card is rebuilt every
+ * few seconds and on every record, so its box cannot be the only copy of what
+ * someone is writing — focused or not.
+ */
+const decideDrafts = new Map<string, string>();
+const draftKey = (key: string) => `${activeRoom.roomId}|${key}`;
 
 function decideCountdown(deadline: number): string {
   const s = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
@@ -11131,8 +11143,9 @@ function decideButton(label: string, onClick: () => void, cls = ""): HTMLButtonE
   return b;
 }
 
-/** A text box with one button; Enter submits. Returns the row. */
-function decideInputRow(placeholder: string, label: string, onSubmit: (text: string) => void): HTMLElement {
+/** A text box with one button; Enter submits. Returns the row. Its text survives a rebuild. */
+function decideInputRow(cardKey: string, placeholder: string, label: string, onSubmit: (text: string) => void): HTMLElement {
+  const dk = draftKey(cardKey);
   const row = document.createElement("div");
   row.className = "estimate-row";
   const input = document.createElement("input");
@@ -11141,11 +11154,35 @@ function decideInputRow(placeholder: string, label: string, onSubmit: (text: str
   input.placeholder = placeholder;
   input.setAttribute("aria-label", placeholder);
   input.maxLength = 500;
-  const go = () => { const t = input.value.trim(); if (!t) return; input.value = ""; onSubmit(t); };
+  input.value = decideDrafts.get(dk) ?? "";
+  input.addEventListener("input", () => {
+    if (input.value) decideDrafts.set(dk, input.value); else decideDrafts.delete(dk);
+  });
+  const go = () => {
+    const t = input.value.trim();
+    if (!t) return;
+    input.value = "";
+    decideDrafts.delete(dk);
+    onSubmit(t);
+  };
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
   row.appendChild(input);
   row.appendChild(decideButton(label, go));
   return row;
+}
+
+/**
+ * Open an objection round on a revealed idea, signing exactly its text. Not
+ * routed through `/consent open`, whose `|` would split the idea from a window.
+ */
+function proposeIdea(idea: string): void {
+  if (!dyncapState) { addMessage("", "Room identity is still loading.", "system"); return; }
+  const ctx = activeRoom;
+  const { id, message } = ctx.consent.open(idea, 300, dyncapState.seed,
+    record => ctx.qpeer?.broadcast({ kind: "consent-record", record }));
+  if (!id || experience.tier === "expert") addMessage("", message, "system");
+  syncDecideCards();
+  refreshDecideCards();
 }
 
 function runDecide(line: string): void {
@@ -11199,7 +11236,7 @@ function buildIdeationCard(id: string): HTMLElement | null {
   card.appendChild(stat);
 
   if (v.canCommit) {
-    card.appendChild(decideInputRow("your idea, kept private until the reveal…", "seal",
+    card.appendChild(decideInputRow(`ideation:${id}`, "your idea, kept private until the reveal…", "seal",
       (text) => runDecide(`/ideate commit ${id} ${text}`)));
   } else if (v.sealed && !v.revealed && v.phase === "commit") {
     const you = document.createElement("div");
@@ -11217,7 +11254,7 @@ function buildIdeationCard(id: string): HTMLElement | null {
       span.textContent = idea;
       li.appendChild(span);
       if (v.phase === "closed") {
-        li.appendChild(decideButton("propose", () => runDecide(`/consent open ${idea.replace(/\|/g, "/")}`)));
+        li.appendChild(decideButton("propose", () => proposeIdea(idea)));
       }
       list.appendChild(li);
     }
@@ -11284,7 +11321,7 @@ function buildConsentCard(id: string): HTMLElement | null {
   }
 
   if (v.canRespond) {
-    card.appendChild(decideInputRow("your reason for objecting…", "object",
+    card.appendChild(decideInputRow(`consent:${id}`, "your reason for objecting…", "object",
       (reason) => runDecide(`/consent object ${id} ${reason}`)));
   }
   const ctrls = document.createElement("div");
@@ -11317,20 +11354,21 @@ function renderDecideCardInto(host: HTMLElement, key: string): void {
   host.appendChild(card);
 }
 
-/** Re-render visible decide cards, keeping a half-typed entry. */
+/** Re-render visible decide cards; drafts come back from `decideDrafts`, focus is kept. */
 function refreshDecideCards(): void {
   if (!isUiActive()) return;
   for (const [key, node] of decideCards) {
     if (!node.isConnected) { decideCards.delete(key); continue; }
     const active = document.activeElement;
-    const draft = active instanceof HTMLInputElement && node.contains(active) ? active.value : null;
+    const focused = active instanceof HTMLInputElement && node.contains(active);
+    const caret = focused ? active.selectionStart : null;
     const fresh = buildDecideCard(key);
     if (!fresh) continue;
     node.replaceWith(fresh);
     decideCards.set(key, fresh);
-    if (draft !== null) {
+    if (focused) {
       const inp = fresh.querySelector(".decide-input") as HTMLInputElement | null;
-      if (inp) { inp.value = draft; inp.focus(); }
+      if (inp) { inp.focus(); if (caret !== null) inp.setSelectionRange(caret, caret); }
     }
   }
 }
@@ -11344,17 +11382,8 @@ function addDecideCard(key: string): void {
 /** Cards for every live round the active room knows that has none yet. */
 function syncDecideCards(): void {
   if (!dyncapState) return;
-  const now = Date.now();
-  for (const r of activeRoom.ideation.records()) {
-    if (r.data.kind !== "open") continue;
-    const phase = activeRoom.ideation.view(r.data.id, dyncapState.seed, now)?.phase;
-    if (phase === "commit" || phase === "waiting" || phase === "reveal") addDecideCard(`ideation:${r.data.id}`);
-  }
-  for (const r of activeRoom.consent.records()) {
-    if (r.data.kind !== "open") continue;
-    const status = activeRoom.consent.view(r.data.id, dyncapState.seed, now)?.status;
-    if (status === "open" || status === "awaiting close") addDecideCard(`consent:${r.data.id}`);
-  }
+  const existing = activeRoom.chatLog.flatMap(l => l.decideKey ? [l.decideKey] : []);
+  for (const key of missingCards(activeRoom, dyncapState.seed, existing)) addDecideCard(key);
 }
 
 // Phases move on with the clock, so a live card re-reads its view every few seconds.

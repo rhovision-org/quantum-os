@@ -216,6 +216,11 @@ jobs:
       - name: Sealed room ideation test
         run: node packages/browser/test/ideation.test.mjs
 
+      # Decide together cards: a late joiner gets one card per live round,
+      # and a proposed idea is signed exactly as revealed (#420 A2, #425).
+      - name: Decide together cards test
+        run: node --test packages/browser/test/decide-cards.test.mjs
+
       # `/ask` routes to a facilitator when present, else the lowest peer id;
       # no agent means a clear refusal rather than a fake answer.
       - name: Ask agent routing test

@@ -204,6 +204,25 @@ export class RoomConsent {
     };
   }
 
+  /**
+   * Open a round with exactly this proposal text: nothing in it is parsed, so a
+   * `|` stays part of the proposal. `/consent open` splits its line and calls
+   * this; the idea card's propose button calls it with the revealed idea.
+   */
+  open(proposal: string, seconds: number, seed: Uint8Array, publish: (r: RoomRecord<ConsentEvent>) => void,
+    now = Date.now()): { id: string | null; message: string } {
+    if (!text(proposal, 768) || !Number.isInteger(seconds) || seconds < 10 || seconds > 86_400) {
+      return { id: null, message: "Enter a proposal and a window from 10 to 86,400 seconds." };
+    }
+    const signer = roomSigner(seed, this.scope);
+    const nonce = randomHex(16);
+    const id = consentId(this.scope, signer.author, nonce);
+    const record = signer.sign({ kind: "open", id, nonce, proposal, at: now, deadline: now + seconds * 1000 } as ConsentEvent);
+    if (!this.receive(record, false, now)) return { id: null, message: "This room has reached its active consent round limit." };
+    publish(record);
+    return { id, message: "Consent round " + id + " is open. Use /consent status " + id + "." };
+  }
+
   handle(arg: string, seed: Uint8Array, publish: (r: RoomRecord<ConsentEvent>) => void,
     say: (line: string) => void, now = Date.now()): void {
     const [op, ...words] = arg.trim().split(/\s+/);
@@ -217,16 +236,7 @@ export class RoomConsent {
     if (!op || op === "help") { CONSENT_HELP.forEach(say); return; }
     if (op === "open") {
       const [proposal = "", duration = "300"] = words.join(" ").split("|", 2).map(s => s.trim());
-      const seconds = Number(duration);
-      if (!text(proposal, 768) || !Number.isInteger(seconds) || seconds < 10 || seconds > 86_400) {
-        say("Enter a proposal and a window from 10 to 86,400 seconds.");
-        return;
-      }
-      const nonce = randomHex(16);
-      const id = consentId(this.scope, signer.author, nonce);
-      say(emit({ kind: "open", id, nonce, proposal, at: now, deadline: now + seconds * 1000 })
-        ? "Consent round " + id + " is open. Use /consent status " + id + "."
-        : "This room has reached its active consent round limit.");
+      say(this.open(proposal, Number(duration), seed, publish, now).message);
       return;
     }
     const round = words[0] ? this.rounds.get(words[0]) : [...this.rounds.values()].at(-1);
