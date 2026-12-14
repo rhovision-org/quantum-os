@@ -211,3 +211,22 @@ this restriction. Field-name checks are not semantic detection of sensitive
 information embedded in ordinary free text. QuantumOS status-by-hash inspects
 the same observed record instead of selecting a second moving tip. No change
 to council policy, finality, or status promotion is made.
+
+### Opening receipt diagnostics
+
+When settlement is available, the handoff rechecks the observed height-zero
+hash, requires finalized success and settlement confirmation for the submitted
+signature, and matches the execution result to the same block. Group/4 and
+Issue/4 must each return exactly one value at that explicit block hash. Missing
+or mismatched response-block metadata is refused. The electorate, signed
+artifact, and signer membership are checked against the opening-block post-state.
+The application distinguishes a node-reported `opened` result from `already`;
+neither is an independent proof of execution-time membership or ratification.
+If the original receipt cannot be verified, a matching proposal observation is
+still only `pending`, with `openingEvidence: unverified` and a diagnostic reason.
+A pre-existing proposal does not establish original opening provenance.
+
+The genesis observed before submission is not yet a cryptographically bound
+signing-domain pin. Durable receipt storage before POST, D-1 signing, exact
+signed-term authentication, execution ordering, and closing/tally evidence
+remain separate integration gates. No status is promoted to approved/rejected.

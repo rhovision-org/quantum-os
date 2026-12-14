@@ -6,7 +6,7 @@ import { charterProposalId, charterIssueTitle, parseCharterIssueTitle,
          revAddressFromPublicKey, signCharterAuthorization,
          verifyCharterAuthorizations, inspectCharterIssue, canonicalJson
        } from "../src/charter-chain.js";
-import { readCharterStatus, readCharterStatusByHash, readCharterIssue, submitCharter, decodeRhoExpr } from "../src/charter-rhogov.js";
+import { readCharterStatus, readCharterStatusByHash, readCharterIssue, submitCharter, decodeRhoExpr, readCharterOpeningReceipt } from "../src/charter-rhogov.js";
 import { revAddressOf } from "../../../scripts/qos-cli/rholang-client.mjs";
 import { sha256 } from "@noble/hashes/sha2.js";
 const fixture=JSON.parse(readFileSync(new URL("../../../contract/success-charter-1-vector.json",import.meta.url),"utf8"));
@@ -79,8 +79,8 @@ try {
     const blockHash = body.blockHash;
     calls.push({path, blockHash, term});
     const index = term.includes('"issues"');
-    if (!index) return Response.json({expr: mode === "nil" ? ["Nil"] : []});
-    return Response.json({expr: [mode === "nil" ? [fixture.proposalId] : []]});
+    if (!index) return Response.json({block:{blockHash},expr: mode === "nil" ? ["Nil"] : []});
+    return Response.json({block:{blockHash},expr: [mode === "nil" ? [fixture.proposalId] : []]});
   };
   const absent = await readCharterIssue(fakeNode, fakeUri, hash);
   assert.equal(absent.raw, null);
@@ -137,7 +137,7 @@ try {
     const path=new URL(url).pathname;
     if(path==="/api/blocks/1") {reads++;return Response.json([{blockHash:reads===1?blockA:blockB,blockNumber:10}]);}
     assert.equal(JSON.parse(opts.body).blockHash,blockA);
-    return Response.json({expr:[stored]});
+    return Response.json({block:{blockHash:blockA},expr:[stored]});
   };
   const observation=await readCharterStatusByHash(fakeNode,fakeUri,hash,input.group.id);
   assert.equal(observation.status,"pending");assert.equal(observation.observedBlockHash,blockA);assert.equal(reads,1);
@@ -151,10 +151,10 @@ try {
   globalThis.fetch = async (url, opts) => {
     if (url.endsWith("/api/blocks/1")) return Response.json([{blockHash:blockA,blockNumber:10}]);
     const {term} = JSON.parse(opts.body);
-    if (term.includes('"groupOf"')) return Response.json({expr:[{
+    if (term.includes('"groupOf"')) return Response.json({block:{blockHash:blockA},expr:[{
       members:{...stored.voters, newMember:true},admins:stored.voters
     }]});
-    return Response.json({expr:term.includes('"issues"') ? [[]] : []});
+    return Response.json({block:{blockHash:blockA},expr:term.includes('"issues"') ? [[]] : []});
   };
   await assert.rejects(submitCharter(fakeNode,fakeUri,charter,async()=>{ attempts++; },rollPreview),
     /electorate or admin changed/);
@@ -163,3 +163,86 @@ try {
 import * as policyModule from "../src/charter-policy.js";
 import {checkPolicy} from "../../../contract/check-charter-policy.mjs";
 checkPolicy(policyModule, charter);
+
+// Receipt-bound opening evidence is distinct from latest-tip observation.
+const genesis = "1".repeat(64), deploySig = "ab".repeat(70);
+const receipt = {sig:deploySig,genesis,blockHash:blockA};
+const opener = members[0].revAddr;
+let receiptMode = "opened", submittedOnce = 0, genesisReads = 0, opened = true;
+const receiptCalls = [];
+const receiptRead = () => readCharterOpeningReceipt(fakeNode,refsFixture.group,fakeUri,charter,receipt);
+try {
+  globalThis.fetch = async (url,opts) => {
+    const path=new URL(url).pathname;
+    receiptCalls.push(path);
+    if(path==="/api/blocks/0/0") {
+      genesisReads++;
+      return Response.json([{blockNumber:0,blockHash:receiptMode==="wrongGenesis"||
+        (receiptMode==="changedGenesis"&&genesisReads>1)?blockB:genesis}]);
+    }
+    if(path==="/api/blocks/1")return Response.json([{blockHash:blockA,blockNumber:10}]);
+    if(path.startsWith("/api/v1/deploy-settlement/")){
+      if(receiptMode==="unsupported")return new Response("",{status:404});
+      return Response.json({deployId:receiptMode==="wrongSig"?"other":deploySig,
+        finalized:receiptMode!=="unfinalized",settlementConfirmed:receiptMode!=="unconfirmed",
+        stage:receiptMode==="unfinalized"?"includedUnfinalized":"finalizedSuccess",
+        blockHash:receiptMode==="wrongSettlementBlock"?blockB:blockA});
+    }
+    if(path.startsWith("/api/v1/deploy-status/")){
+      const a=["opened",fixture.proposalId,input.group.id,opener];
+      if(receiptMode==="wrongId")a[1]="other";
+      if(receiptMode==="wrongGroup")a[2]="other";
+      if(receiptMode==="wrongOpener")a[3]="other";
+      const answers=receiptMode==="already"?[["already",fixture.proposalId]]:
+        receiptMode==="empty"?[]:receiptMode==="doubleResult"?[a,a]:[a];
+      return Response.json({ProcessedWithSuccess:{block:{blockHash:receiptMode==="wrongExecutionBlock"?blockB:blockA,blockNumber:10},
+        deployResult:answers.map(data=>({ExprTuple:{data}}))}});
+    }
+    if(path==="/api/explore-deploy-by-block-hash"){
+      const {term,blockHash,usePreStateHash}=JSON.parse(opts.body);
+      assert.equal(blockHash,blockA);assert.equal(usePreStateHash,false);
+      const group=term.includes('"groupOf"'), index=term.includes('"issues"');
+      const groupMembers=receiptMode==="changedRoll"?{[opener]:{role:"admin"},late:{role:"member"}}:{[opener]:{role:"admin"}};
+      const state=group?{members:groupMembers,admins:receiptMode==="noAdmin"?{}:{[opener]:true}}:
+        index?(opened?[fixture.proposalId]:[]):opened?{...stored,by:opener,
+          voters:receiptMode==="falseVoter"?{[opener]:false}:stored.voters}:null;
+      return Response.json({block:receiptMode==="missingBlock"?{}:{blockHash:receiptMode==="wrongReadBlock"?blockB:blockA},
+        expr:receiptMode==="doubleRead"?[state,state]:[state]});
+    }
+    throw Error("unexpected path "+path);
+  };
+  const result=await receiptRead();
+  assert.equal(result.status,"pending");
+  assert.equal(result.openingEvidence,"reported-opened");
+  assert.deepEqual(result.openingReceipt,receipt);
+  assert(Object.isFrozen(result.openingReceipt));
+  assert(!receiptCalls.includes("/api/blocks/1"));
+  receiptMode="already";
+  assert.equal((await receiptRead()).openingEvidence,"already");
+  for(const bad of ["wrongGenesis","changedGenesis","wrongSig","unfinalized","unconfirmed","wrongSettlementBlock",
+    "wrongExecutionBlock","wrongId","wrongGroup","wrongOpener","empty","doubleResult","missingBlock","wrongReadBlock",
+    "doubleRead","changedRoll","falseVoter","noAdmin","unsupported"]){
+    receiptMode=bad;genesisReads=0;
+    await assert.rejects(receiptRead(),undefined,bad);
+    console.log("PASS refused receipt",bad);
+  }
+  receiptMode="missingBlock";
+  await assert.rejects(readCharterIssue(fakeNode,fakeUri,hash),/response block/);
+  receiptMode="opened";opened=false;
+  const bound=await submitCharter(fakeNode,fakeUri,charter,async()=>{
+    submittedOnce++;opened=true;return {ok:true,sig:deploySig};
+  },{groupUri:refsFixture.group,wallet:opener,voters:plan.voters});
+  assert.equal(bound.openingEvidence,"reported-opened");
+  assert.equal(bound.status,"pending");
+  assert.equal(submittedOnce,1);
+  const existing=await submitCharter(fakeNode,fakeUri,charter,async()=>assert.fail("repeat submitted"));
+  assert.equal(existing.openingEvidence,"unverified");assert.equal(existing.submitted,false);
+  receiptMode="unsupported";opened=false;
+  const legacy=await submitCharter(fakeNode,fakeUri,charter,async()=>{
+    submittedOnce++;opened=true;return {ok:true,sig:deploySig};
+  },{groupUri:refsFixture.group,wallet:opener,voters:plan.voters});
+  assert.equal(legacy.status,"pending");assert.equal(legacy.openingEvidence,"unverified");
+  assert.equal(legacy.openingReceipt,undefined);assert.match(legacy.receiptReason,/404/);
+  assert.equal(submittedOnce,2);
+  console.log("PASS receipt-bound handoff, read-only idempotency, legacy observation explicitly unverified");
+} finally {globalThis.fetch=originalFetch;}

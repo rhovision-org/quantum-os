@@ -3,7 +3,7 @@
 // Caller must enforce authorization and require explicit human confirmation.
 import * as rgov from "./rgov-core.js";
 import { charterProposalId, charterIssueTitle,
-         inspectCharterIssue, canonicalJson } from "./charter-chain.js";
+         inspectCharterIssue, canonicalJson, revAddressFromPublicKey, verifyCharterAuthorizations } from "./charter-chain.js";
 import { opening, frozenRoll } from "./charter-policy.js";
 
 export function decodeRhoExpr(node) {
@@ -57,7 +57,7 @@ async function explore(nodeUrl, term, pinned = null) {
     const r = await post("/api/explore-deploy-by-block-hash", {
       term, blockHash:pinned.observedHash, usePreStateHash:false
     });
-    if (r.block?.blockHash && r.block.blockHash !== pinned.observedHash)
+    if (r.block?.blockHash !== pinned.observedHash)
       throw new Error("Rholo response block does not match requested snapshot");
     return { ...r, readAt:pinned.readAt, observedHash:pinned.observedHash,
              observedHeight:pinned.observedHeight };
@@ -74,7 +74,7 @@ async function explore(nodeUrl, term, pinned = null) {
   if (latest) {
     try {
       const r = await post("/api/explore-deploy-by-block-hash", {term, blockHash:latest, usePreStateHash:false});
-      if (r.block?.blockHash && r.block.blockHash !== latest)
+      if (r.block?.blockHash !== latest)
         throw new Error("Rholo response block does not match requested snapshot");
       return { ...r, readAt:"latest-block-unfinalized-possible", observedHash:latest,
                observedHeight:latestHeight };
@@ -107,7 +107,7 @@ export async function readCharterIssue(nodeUrl, issueUri, charterHash) {
   if (raw === null) {
     // Nil may also mean the contract is missing. Prove index absence against
     // the identical block, not a subsequent tip or default fringe.
-    if (result.readAt !== "latest-block-unfinalized-possible" || !result.observedHash)
+    if (result.readAt !== "latest-block-unfinalized-possible" || !result.observedHash || result.block?.blockHash !== result.observedHash)
       throw new Error("Issue/4 absence requires a pinned block snapshot");
     const probe = await explore(nodeUrl, rgov.readProgram(issueUri, "issues", []), result);
     if (probe.values.length !== 1 || !Array.isArray(probe.values[0])) {
@@ -130,6 +130,81 @@ async function inspectObservedCharter(record, issueUri, charter) {
            observedBlockHash:record.observedBlockHash, readAt:record.readAt,
            blockNumber:record.observedHeight ?? record.block?.blockNumber ?? null };
 }
+const HASH = /^[a-f0-9]{64}$/i;
+const map = v => !!v && typeof v === "object" && !Array.isArray(v);
+async function observedGenesis(nodeUrl) {
+  const blocks = await getJson(verifyBase(nodeUrl) + "/api/blocks/0/0");
+  const zero = Array.isArray(blocks) ? blocks.filter(b => b?.blockNumber === 0) : [];
+  if (zero.length !== 1 || !HASH.test(zero[0].blockHash || ""))
+    throw new Error("Unverified genesis");
+  return zero[0].blockHash.toLowerCase();
+}
+
+/**
+ * Node-reported settlement and end-of-block diagnostic, never a certificate
+ * of execution-time electorate, signed term, contract identity or ratification.
+ * The expected genesis comes from the caller's pre-submit observation.
+ */
+export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, charter, receipt) {
+  charterIssueTitle(charter);
+  if (!/^rho:id:[a-z0-9]+$/.test(groupUri) || !/^rho:id:[a-z0-9]+$/.test(issueUri))
+    throw new Error("Invalid charter contract URI");
+  if (!receipt?.sig || !HASH.test(receipt.genesis || "") ||
+      (receipt.blockHash !== undefined && !HASH.test(receipt.blockHash)))
+    throw new Error("Invalid opening receipt");
+  const base = verifyBase(nodeUrl);
+  if (await observedGenesis(nodeUrl) !== receipt.genesis.toLowerCase())
+    throw new Error("Receipt genesis mismatch");
+  const sig = encodeURIComponent(receipt.sig);
+  const row = await getJson(base + "/api/v1/deploy-settlement/" + sig);
+  if (row?.deployId !== receipt.sig || row.finalized !== true ||
+      row.stage !== "finalizedSuccess" || row.settlementConfirmed !== true ||
+      !HASH.test(row.blockHash || "") ||
+      (receipt.blockHash !== undefined && receipt.blockHash !== row.blockHash))
+    throw new Error("Unconfirmed or inconsistent opening settlement");
+  const executed = (await getJson(base + "/api/v1/deploy-status/" + sig))?.ProcessedWithSuccess;
+  if (executed?.block?.blockHash !== row.blockHash || !Array.isArray(executed.deployResult) ||
+      executed.deployResult.length !== 1)
+    throw new Error("Opening execution block or result mismatch");
+  const answer = decodeRhoExpr(executed.deployResult[0]);
+  const id = charterProposalId(charter.charterHash), gid = charter.group.id;
+  if (!Array.isArray(answer) || answer[1] !== id ||
+      !((answer[0] === "already" && answer.length === 2) ||
+        (answer[0] === "opened" && answer.length === 4 && answer[2] === gid &&
+         typeof answer[3] === "string" && answer[3].length > 0)))
+    throw new Error("Unrecognized charter opening result");
+  const openingEvidence = answer[0] === "opened" ? "reported-opened" : "already";
+  const pin = {observedHash:row.blockHash, observedHeight:executed.block.blockNumber ?? null,
+    readAt:"settlement-block-post-state"};
+  const [gr, ir] = await Promise.all([
+    explore(nodeUrl, rgov.readProgram(groupUri,"groupOf",[JSON.stringify(gid)]),pin),
+    explore(nodeUrl, rgov.readProgram(issueUri,"issueOf",[JSON.stringify(id)]),pin),
+  ]);
+  if (gr.values.length !== 1 || ir.values.length !== 1)
+    throw new Error("Expected one Group and Issue result");
+  const group = gr.values[0], issue = ir.values[0];
+  if (!map(group) || !map(group.members) || !map(group.admins) ||
+      !map(issue) || !map(issue.voters) || Object.values(issue.voters).some(v=>v!==true))
+    throw new Error("Malformed opening state");
+  if (openingEvidence === "reported-opened" && issue.by !== answer[3])
+    throw new Error("Opening result opener mismatch");
+  const signers = charter.signatures.map(signature => {
+    const [,anchor,pub] = signature.split(":");
+    const revAddr = revAddressFromPublicKey(pub);
+    if (!Object.hasOwn(group.members,revAddr)) throw new Error("Signer absent from opening block");
+    return {anchor,revAddr,role:group.admins[revAddr]===true?"admin":"member"};
+  });
+  verifyCharterAuthorizations(charter,signers);
+  if (opening(charter,Object.keys(group.members)).title !== issue.title)
+    throw new Error("Opening electorate or artifact mismatch");
+  const status = await inspectObservedCharter({raw:issue,observedBlockHash:row.blockHash,
+    observedHeight:pin.observedHeight,readAt:pin.readAt},issueUri,charter);
+  if (await observedGenesis(nodeUrl) !== receipt.genesis.toLowerCase())
+    throw new Error("Receipt genesis changed during read");
+  return {...status,openingEvidence,openingReceipt:Object.freeze({sig:receipt.sig,
+    genesis:receipt.genesis.toLowerCase(),blockHash:row.blockHash})};
+}
+
 /**
  * Idempotent prepare+submit. Reads first. Unknown outcomes are NOT retried
  * automatically: a deploy might already have been accepted at the node.
@@ -138,7 +213,7 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
   // Refuse malformed/hash-mismatched input before any read or signing callback.
   charterIssueTitle(charter);
   const before = await readCharterStatus(nodeUrl, issueUri, charter);
-  if (before.storedHash === charter.charterHash) return { ...before, submitted:false, idempotent:true };
+  if (before.storedHash === charter.charterHash) return { ...before, submitted:false, idempotent:true, openingEvidence:"unverified" };
   if (before.status !== "unknown" || before.reason !== "not found") {
     throw new Error("cannot confirm proposal absence; refusing automatic write");
   }
@@ -152,22 +227,34 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
   const plan = opening(charter, voters);
   const term = rgov.openIssueProgram(issueUri, pid, charter.group.id,
     plan.title, "approval", plan.options, plan.voters);
+  const genesis = await observedGenesis(nodeUrl);
   const send = await submitTerm(term);
   if (!send || !send.ok || !send.sig) throw new Error("RhoGov deploy not accepted: " + String(send?.message ?? "unknown"));
+  // A node lacking settlement support can still yield a legacy observation,
+  // but never opening provenance. Do not reinterpret a read-back as a receipt.
+  let receiptReason = "settlement not available";
   // Acceptance is not execution. A separate read may lag until the deploy
   // becomes visible in a block; never perform a second submission automatically.
   for (let i=0; i<12; i++) {
     await new Promise((resolve)=>setTimeout(resolve,1600));
     try {
       const after = await readCharterStatus(nodeUrl,issueUri,charter);
-      if (after.storedHash === charter.charterHash)
-        return { ...after, submitted:true, idempotent:false, signedDeployReference:send.sig };
+      if (after.storedHash === charter.charterHash) {
+        try {
+          const bound = await readCharterOpeningReceipt(nodeUrl,preview.groupUri,issueUri,charter,{sig:send.sig,genesis});
+          return {...bound,submitted:true,idempotent:false,signedDeployReference:send.sig};
+        } catch (err) {
+          receiptReason = String(err);
+          return {...after,submitted:true,idempotent:false,signedDeployReference:send.sig,
+            openingEvidence:"unverified",receiptReason,observedGenesis:genesis};
+        }
+      }
     } catch (error) {
       if (/MISMATCH|noncanonical|invalid Issue/.test(String(error))) throw error;
     }
   }
   return { status:"unknown", proposalId:pid, submitted:true, idempotent:false,
-           signedDeployReference:send.sig, reason:"accepted but read-back not yet observed" };
+           signedDeployReference:send.sig, openingEvidence:"unverified", observedGenesis:genesis, receiptReason, reason:"accepted but read-back not yet observed" };
 }
 
 /** Read by hash after a reload; this checks the reference only, without claiming possession of the artifact. */
