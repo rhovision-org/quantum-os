@@ -71,6 +71,8 @@ struct Fixture {
     blocks: Vec<RawBlock>,
     installs: [Install; 2],
     opening: Target,
+    #[serde(rename = "expectedPost")]
+    expected_post: String,
     expected: [String; 4],
 }
 
@@ -134,6 +136,78 @@ async fn result(
     )
 }
 
+// Exercise the runtime below signature verification. Only the opening user deploy is
+// replayed here. No block system deploys run, so the unused fringe arguments cannot
+// affect this comparison. The full validator pass above remains mandatory.
+async fn probe(
+    runtime: &RuntimeManager,
+    tip: &BlockMessage,
+    mutation: &str,
+) -> Result<Blake2b256Hash, rchain_casper::rholang::ReplayFailure> {
+    use rchain_casper::runtime_replay::RuntimeReplayOps;
+    use rchain_models::casper::protocol::casper_message::Event;
+    use rchain_rholang::{runtime::ReplayCostCheck, system_processes::BlockData};
+
+    let start = Blake2b256Hash::from_byte_array(tip.pre_state_hash.as_bytes());
+    let fork = runtime.fork_replay_runtime(start).await.unwrap();
+    assert_eq!(fork.replay_cost_check(), ReplayCostCheck::Enforce);
+    let mut deploy = tip.state.deploys[0].clone();
+    let comm = deploy
+        .deploy_log
+        .iter()
+        .position(|e| matches!(e, Event::Comm(_)))
+        .unwrap();
+    let mut rng = BlockRandomSeed::random_generator_from_block(tip).unwrap();
+    match mutation {
+        "control" => {}
+        "cost" => deploy.cost.cost += 1,
+        "status" => deploy.is_failed = true,
+        "rng" => rng = rng.split_byte(99),
+        "remove" => {
+            deploy.deploy_log.remove(comm);
+        }
+        "duplicate" => deploy.deploy_log.push(deploy.deploy_log[comm].clone()),
+        _ => unreachable!(),
+    }
+    RuntimeReplayOps::new(&fork)
+        .replay_compute_state(
+            &start,
+            &rng,
+            &[deploy],
+            &[],
+            BlockData::from_block(tip),
+            &start,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            true,
+            runtime.genesis_pos(),
+            &[],
+        )
+        .await
+        .map(|(root, _)| root)
+}
+
+async fn controls(runtime: &RuntimeManager, tip: &BlockMessage) -> serde_json::Value {
+    let control = probe(runtime, tip, "control")
+        .await
+        .expect("unmodified user replay");
+    let mut results = BTreeMap::new();
+    for case in ["cost", "status", "remove", "duplicate", "rng"] {
+        let reason = match probe(runtime, tip, case).await {
+            Err(e) => e.code(),
+            Ok(root) if root != control => "different-user-root",
+            Ok(_) => panic!("mutation reproduced the control: {case}"),
+        };
+        match case {
+            "cost" => assert_eq!(reason, "replay-cost-mismatch"),
+            "status" => assert_eq!(reason, "replay-status-mismatch"),
+            _ => assert_ne!(reason, "internal-error", "inconclusive probe: {case}"),
+        }
+        results.insert(case, reason);
+    }
+    json!(results)
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), String> {
     let input: Fixture = serde_json::from_slice(&fs::read("fixture.json").unwrap()).unwrap();
@@ -145,7 +219,9 @@ async fn main() -> Result<(), String> {
         .collect::<Result<_, _>>()?;
     let genesis = &blocks[0];
     let tip = blocks.last().unwrap();
-    assert_eq!(input.genesis, genesis.block_hash.to_hex());
+    if input.genesis != genesis.block_hash.to_hex() {
+        return Err("REFUSED wrong-genesis".into());
+    }
     assert_eq!(tip.block_hash.to_hex(), input.opening.block_hash);
     let log: Arc<dyn Log> = Arc::new(NopLog);
     let (conf, _, _) = Configuration::build(&Options::parse())?;
@@ -212,7 +288,11 @@ async fn main() -> Result<(), String> {
     };
     let verified = replay.verify(&store, &heights, &target, &log).await?;
     assert_eq!(verified.derived_root(), tip.post_state_hash);
+    if base16::encode(verified.derived_root().as_bytes()) != input.expected_post {
+        return Err("REFUSED wrong-opening-root".into());
+    }
     let mut installs = vec![];
+    let mut previous = None;
     assert_ne!(input.installs[0].uri, input.installs[1].uri);
     for (install, kind) in input.installs.iter().zip(["Group", "Issue"]) {
         assert_eq!(install.kind, kind);
@@ -220,6 +300,11 @@ async fn main() -> Result<(), String> {
             .iter()
             .find(|b| b.block_hash.to_hex() == install.target.block_hash)
             .unwrap();
+        if block.state.deploys.len() != 1
+            || block.state.deploys[0].deploy.data.term != install.target.term
+        {
+            return Err("REFUSED wrong-install-term".into());
+        }
         let (answer, details) = result(&runtime, block, &install.target).await;
         let [tag, name, uri, owner] = RhoList::unapply(&answer).unwrap() else {
             panic!("install result")
@@ -228,14 +313,29 @@ async fn main() -> Result<(), String> {
         assert_eq!(RhoString::unapply(name), Some(kind));
         assert_eq!(RhoString::unapply(owner), Some(install.owner.as_str()));
         let key = RhoUri::unapply(uri).unwrap();
-        assert_eq!(key, install.uri);
+        if key != install.uri {
+            return Err("REFUSED wrong-registry-uri".into());
+        }
         assert!(lookup(&runtime, &block.pre_state_hash, key).await.is_none());
         let value = lookup(&runtime, &block.post_state_hash, key)
             .await
             .expect("missing insertion");
         check_facets(&value);
+        // Three correctly named capabilities are insufficient. A swapped facet or a
+        // different contract's valid map must not match the installed value.
+        let mut swapped = RhoMap::unapply(&value).unwrap().to_vec();
+        let (first, rest) = swapped.split_at_mut(1);
+        std::mem::swap(&mut first[0].1, &mut rest[0].1);
+        let altered = RhoMap::apply(swapped);
+        check_facets(&altered);
+        if let Some(other) = &previous {
+            assert_ne!(other, &value);
+        }
+        previous = Some(value.clone());
         for state in [&tip.pre_state_hash, &tip.post_state_hash] {
-            assert_eq!(lookup(&runtime, state, key).await.as_ref(), Some(&value));
+            let actual = lookup(&runtime, state, key).await.unwrap();
+            assert_eq!(actual, value);
+            assert_ne!(actual, altered);
         }
         installs.push(json!({"kind":kind,"uri":key,"deploy":details}));
     }
@@ -243,11 +343,14 @@ async fn main() -> Result<(), String> {
     let tuple = RhoTupleN::unapply(&answer).unwrap();
     assert_eq!(tuple.len(), 4);
     for (p, s) in tuple.iter().zip(&input.expected) {
-        assert_eq!(RhoString::unapply(p), Some(s.as_str()));
+        if RhoString::unapply(p) != Some(s.as_str()) {
+            return Err("REFUSED wrong-opening-result".into());
+        }
     }
     assert_eq!(input.expected[0], "opened");
+    let mutations = controls(&runtime, tip).await;
     let report = json!({"scope":"local disposable single-validator fixture","genesis":input.genesis,
-        "blocks":blocks.len(),"derivedRoot":base16::encode(verified.derived_root().as_bytes()),
+        "userReplayProbes":mutations,"blocks":blocks.len(),"derivedRoot":base16::encode(verified.derived_root().as_bytes()),
         "installations":installs,"opening":opening,"result":input.expected,
         "finalityVerified":false,"electorateAtOpenVerified":false,"ratificationVerified":false});
     fs::write("replay.json", serde_json::to_vec_pretty(&report).unwrap()).unwrap();

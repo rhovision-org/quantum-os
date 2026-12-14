@@ -351,3 +351,51 @@ status and cost. The read-only `/reporting/trace` endpoint is opt-in and
 does not by itself prove these obligations. No user or operator-supplied
 JSON claim is accepted as a substitute. Registry binding, replay semantics,
 finality authentication and ratification remain unverified.
+
+## Offline replay of the disposable charter fixture
+
+The browser checks above still stop at inclusion and recorded evidence. The
+D-1 CI job also runs a separate Rust example after the producer stops. Its
+trust inputs are the reviewed fixture driver, its expected signed commands
+and genesis, the repository's bonds.txt and wallet.txt, and the Rholo source
+revision pinned in scripts/localnet/charter-replay.sh. A bare witness from
+the earlier ancestry walk can stop at the first installer. It lacks the
+preceding history and the native genesis allocations needed for replay.
+
+The driver walks the sole parent back to height zero, verifies the block
+preimages and compares each selected D-1 term against the fixture. The
+example uses a fresh store, replays genesis from the runtime's empty root,
+sets the chain domain and runs RecoveryReplay through the opening block.
+The runtime derives random streams from the block and deploy index, rigs
+the recorded trace, enforces status and cost and checks the resulting roots.
+The fixture requires one successful user deploy per selected block.
+
+For each installer the harness reads the deploy-ID channel directly from
+the replayed state. It checks the kind, owner and returned URI, requires
+an absent registry entry before installation, then checks three distinct
+write-only private capabilities under admin, read and self. It compares
+the full installed value at both boundaries of the opening block. The
+exact opening command invokes Issue.self. Its result channel must go
+from empty to a single opened tuple for the expected proposal, group and
+opener. No HTTP result supplies that replayed answer.
+
+To reproduce on Linux with the node build prerequisites, check out the
+reported QuantumOS head. Download qos291-d1-recovery-evidence outside the
+checkout. From the checkout root copy qos291-replay-input.json into place
+and run bash scripts/localnet/charter-replay.sh. This fetches the pinned
+source and builds an example in a temporary checkout. Only the build needs
+network access. Compare the output JSON with the original artifact.
+The checksum manifest covers the input, verdict, refusals, binary digest
+file and both genesis files. The executable digest identifies that build.
+A byte-identical rebuild across toolchains is not assumed.
+
+Negative controls run in two layers. Fresh processes receive incorrect
+expectations against intact signed blocks. A second set of probes mutates
+the opening user deploy below block signature validation, with a fresh
+runtime fork for each case. Those probes omit block system deploys and use
+a matching user-only control. Their roots are never used for acceptance.
+
+This is a locally trusted linear fixture. The input file carries expectations
+and cannot authenticate its own origin. No browser status is promoted.
+The fixture does not establish public consensus finality, the electorate
+at the opening event, the first closing transition or ratification.

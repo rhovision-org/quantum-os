@@ -20,9 +20,12 @@ sha256sum "$bin" | cut -d' ' -f1 > qos291-replay-binary.sha256
 cp qos291-replay-input.json "$scratch/fixture.json"
 (
   cd "$scratch"
+  ulimit -s 32768
   "$bin" run -s --dev-mode --no-upnp --data-dir "$scratch/empty" \
     --bonds-file "$base/scripts/localnet/bonds.txt" --wallets-file "$base/scripts/localnet/wallet.txt"
+  node "$base/scripts/localnet/charter-replay.negative.mjs" "$bin" "$base"
 )
+cp "$scratch/refusals.json" qos291-replay-refusals.json
 cp "$scratch/replay.json" qos291-replay.json
-sha256sum qos291-replay{,-input}.json qos291-replay-binary.sha256 scripts/localnet/{bonds,wallet}.txt > qos291-replay.SHA256SUMS
+sha256sum qos291-replay{,-input,-refusals}.json qos291-replay-binary.sha256 scripts/localnet/{bonds,wallet}.txt > qos291-replay.SHA256SUMS
 sha256sum -c qos291-replay.SHA256SUMS

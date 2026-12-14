@@ -5,13 +5,14 @@ import {installGroupProgram,installIssueProgram} from "../../packages/browser/sr
 
 export async function replayInput(w,load,expected,term) {
   const blocks=[];
-  let hash=w.opening.blockHash, height, size=0;
+  let hash=w.opening.blockHash, height, expectedPost, size=0;
   for (;;) {
     assert(blocks.length<128,"fixture history limit");
     const raw=w.rawBlocks[hash]??await load(hash);
     size+=raw.encoded.length;
     assert(size<=64*1024*1024,"fixture bytes limit");
     const h=verifyRawBlockHeader(raw,hash,w.shard);
+    expectedPost??=h.postStateHash;
     if(height!==undefined)assert.equal(h.blockNumber,height-1,"non-contiguous history");
     blocks.push(raw);
     height=h.blockNumber;
@@ -43,5 +44,5 @@ export async function replayInput(w,load,expected,term) {
   const signed=w.opening.data.term;
   assert.match(signed,/^\/\/ qos-charter-receipt\/2 [a-f0-9]{64}\n/);
   assert.equal(signed.slice(signed.indexOf("\n")+1),"new return in {\n"+term+"\n}");
-  return {genesis:w.genesis,blocks:blocks.reverse(),installs,opening:target(w.opening,signed),expected};
+  return {genesis:w.genesis,expectedPost,blocks:blocks.reverse(),installs,opening:target(w.opening,signed),expected};
 }
