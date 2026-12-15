@@ -1,12 +1,24 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { build } from "esbuild";
 import {
   createRunner, assert, assertEqual, BROWSER_ROOT,
 } from "./helpers/harness.mjs";
 
-const rm = await import(join(BROWSER_ROOT, "..", "..", "scripts", "qos-cli", "room-memory.mjs"));
-const cl = await import(join(BROWSER_ROOT, "..", "..", "scripts", "qos-cli", "commit-log.mjs"));
+const ROOT = join(BROWSER_ROOT, "..", "..");
+// qos-cli is outside the pnpm workspace, so CI has no scripts/qos-cli/node_modules;
+// bundle room-memory (which reaches room-records → @noble) against the browser
+// package's dependencies.
+const roomMemoryBundle = await build({
+  entryPoints: [join(ROOT, "scripts", "qos-cli", "room-memory.mjs")],
+  nodePaths: [join(BROWSER_ROOT, "node_modules")],
+  bundle: true, format: "esm", platform: "node", write: false,
+});
+const rm = await import(
+  "data:text/javascript;base64," + Buffer.from(roomMemoryBundle.outputFiles[0].text).toString("base64")
+);
+const cl = await import(join(ROOT, "scripts", "qos-cli", "commit-log.mjs"));
 const { openRoomMemory } = rm;
 const { LOG_FILENAME, INDEX_FILENAME } = cl;
 

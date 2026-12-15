@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { webcrypto } from "node:crypto";
+import { build } from "esbuild";
 import {
   createRunner, loadModule, assert, assertEqual, makePrng, BROWSER_ROOT,
 } from "./helpers/harness.mjs";
@@ -207,7 +208,17 @@ await runner.test("parity: poll tallies match game-log on generated ballots", as
 
 // ---- rholang ↔ rholang-client --------------------------------------------
 const browserRho = await loadModule("./src/rholang.ts");
-const nodeRho = await import(join(ROOT, "scripts", "qos-cli", "rholang-client.mjs"));
+// qos-cli is outside the pnpm workspace, so CI has no scripts/qos-cli/node_modules;
+// bundle the port with the browser package's @noble dependencies (same trick as
+// agent-role-grants.test.mjs).
+const nodeRhoBundle = await build({
+  entryPoints: [join(ROOT, "scripts", "qos-cli", "rholang-client.mjs")],
+  nodePaths: [join(BROWSER_ROOT, "node_modules")],
+  bundle: true, format: "esm", platform: "node", write: false,
+});
+const nodeRho = await import(
+  "data:text/javascript;base64," + Buffer.from(nodeRhoBundle.outputFiles[0].text).toString("base64")
+);
 
 await runner.test("parity: rholang deploy encoding, signing, address derivation, and wrapping match", async () => {
   const secret = "0123456789abcdef".repeat(4);
