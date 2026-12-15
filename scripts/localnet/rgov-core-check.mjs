@@ -22,7 +22,11 @@ const arg = (flag, dflt) => {
   const i = process.argv.indexOf(flag);
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
 };
-const NODE = arg("--node", "https://rnodeapi.rhobot.net");
+const council = process.argv.includes("--council");
+const NODE = arg("--node", council ? "http://127.0.0.1:40403" : "https://rnodeapi.rhobot.net");
+if (council && !["127.0.0.1", "localhost", "[::1]"].includes(new URL(NODE).hostname)) {
+  throw new Error("Council checks require a disposable loopback node");
+}
 const pk = readFileSync(join(import.meta.dirname, "pk.txt"), "utf8");
 const keyOf = (n) => pk.split("\n").find((l) => l.startsWith(`${n}=`))?.split("=")[1].trim();
 const alice = keyOf("alice"), bob = keyOf("bob");
@@ -123,11 +127,45 @@ console.log(`rgov-core check — ${NODE}\nalice ${A}\nbob   ${B}\n`);
 
 // ── install ──────────────────────────────────────────────────────────────────
 const iv = await write("install Inbox", alice, C.installInboxProgram());
-const gv = await write("install Group", alice, C.installGroupProgram());
-const sv = await write("install Issue", alice, C.installIssueProgram());
+const gv = await write("install Group", alice, council ? C.installCouncilGroupProgram() : C.installGroupProgram());
+const sv = await write("install Issue", alice, council ? C.installCouncilIssueProgram() : C.installIssueProgram());
 const INBOX = uriOf(iv), GROUP = uriOf(gv), ISSUE = uriOf(sv);
 console.log(`  Inbox ${INBOX}\n  Group ${GROUP}\n  Issue ${ISSUE}\n`);
 if (!INBOX || !GROUP || !ISSUE) { console.log("install failed — stopping"); process.exit(1); }
+
+if (council) {
+  const q = JSON.stringify;
+  const has = tag => values => values.some(v => Array.isArray(v) && v[0] === tag);
+  const self = (uri, verb, args) => C.writeProgram(uri, "self", verb, args.map(q));
+  for (const [uri, probe] of [[GROUP, "exit"], [ISSUE, "sealed"], [ISSUE, "commitments"], [ISSUE, "consent"]]) {
+    await read(probe, C.readProgram(uri, probe + "Supported", []), v => v[0] === true);
+  }
+  const gid = "exit-test";
+  await write("create exit group", alice, C.createGroupProgram(GROUP, gid, "Exit", "open"), has("created"));
+  await write("join exit group", bob, C.joinGroupProgram(GROUP, gid, "Bob"), has("joined"));
+  await write("delegate before exit", alice, C.delegateProgram(GROUP, gid, B, null), has("delegated"));
+  await write("refuse unwilling successor", alice, self(GROUP, "leave", [gid, B]), has("gov-error"));
+  await write("accept succession", bob, self(GROUP, "adminReady", [gid, true]), has("admin-ready"));
+  await write("handoff", alice, self(GROUP, "leave", [gid, B]), has("left"));
+  await read("clean exit", C.readProgram(GROUP, "groupOf", [q(gid)]),
+    ([g]) => g?.admins?.[B] === true && !g.members[A] && !g.deleg[A]);
+  for (const [verb, mode, args] of [["sealed", "estimate", ["a".repeat(32), 20, 20]], ["consent", "approval", [0, 40]]]) {
+    await write("open " + verb, alice, C.openIssueProgram(ISSUE, verb, gid, verb, mode, ["yes"], [A, B]), has("opened"));
+    await write("start " + verb, alice, self(ISSUE, verb, [verb, "start", args]), has(verb + "-started"));
+    await write("refuse option during " + verb, bob, self(ISSUE, "addOption", [verb, "late"]), has("gov-error"));
+    await read("unchanged options", C.readProgram(ISSUE, "optionsOf", [q(verb)]),
+      ([options]) => JSON.stringify(options) === '["yes"]');
+  }
+  const token = "b".repeat(32);
+  await write("open decision", alice, C.openIssueProgram(ISSUE, "grant", gid, "Decision", "approval", ["yes"], [A, B]), has("opened"));
+  await write("record action", alice, self(ISSUE, "propose", ["grant", {phase:"decided", actions:["review"]}]), has("proposed"));
+  await write("close decision", alice, C.closeIssueProgram(ISSUE, "grant"), has("closed"));
+  const grant = (op, args) => self(ISSUE, "commitment", ["grant", op, args]);
+  await write("offer", bob, grant("offer", [0, token, A]), has("commitment-offered"));
+  await write("reject executor withdrawal", alice, grant("withdraw", [token]), has("gov-error"));
+  await write("withdraw", bob, grant("withdraw", [token]), has("commitment-withdrawn"));
+  await write("reject withdrawn grant", alice, grant("use", [token]), has("gov-error"));
+}
 
 // ── Inbox ────────────────────────────────────────────────────────────────────
 await write("inbox: alice creates a locker", alice, C.newLockerProgram(INBOX, "inbox", "open"),
@@ -491,7 +529,7 @@ await write("admin: alice can dump", alice, C.dumpProgram(GROUP),
 await write("admin: load refuses a non-empty cell", alice, C.loadProgram(GROUP, "{}"),
   (v) => JSON.stringify(v).includes("not empty"));
 await write("admin: version", alice, C.writeProgram(GROUP, "admin", "version", [], { asAdmin: true }),
-  (v) => JSON.stringify(v).includes("Group/4"));
+  (v) => JSON.stringify(v).includes(council ? "Group/5" : "Group/4"));
 
 // ── the natives read what the contracts wrote ────────────────────────────────
 const rl = (x) => JSON.stringify(x);
