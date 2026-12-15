@@ -149,6 +149,9 @@ if (council) {
   await write("handoff", alice, self(GROUP, "leave", [gid, B]), has("left"));
   await read("clean exit", C.readProgram(GROUP, "groupOf", [q(gid)]),
     ([g]) => g?.admins?.[B] === true && !g.members[A] && !g.deleg[A]);
+  const board = "consent.args";
+  await write("open arguments", alice, C.openIssueProgram(ISSUE, board, gid, "Arguments", "args", [], [A, B]), has("opened"));
+  await write("early argument", bob, self(ISSUE, "addOption", [board, "early"]), has("option"));
   for (const [verb, mode, args] of [["sealed", "estimate", ["a".repeat(32), 20, 20]], ["consent", "approval", [0, 40]]]) {
     await write("open " + verb, alice, C.openIssueProgram(ISSUE, verb, gid, verb, mode, ["yes"], [A, B]), has("opened"));
     await write("start " + verb, alice, self(ISSUE, verb, [verb, "start", args]), has(verb + "-started"));
@@ -156,6 +159,16 @@ if (council) {
     await read("unchanged options", C.readProgram(ISSUE, "optionsOf", [q(verb)]),
       ([options]) => JSON.stringify(options) === '["yes"]');
   }
+  await write("second client cannot append to the paired board", bob, self(ISSUE, "addOption", [board, "late"]),
+    v => v.some(row => row[0] === "gov-error" && row[1] === "arguments frozen by consent"));
+  await read("paired board retains only the early argument", C.readProgram(ISSUE, "issueOf", [q(board)]),
+    ([g]) => g?.status === "closed" && g.frozenByConsent === "consent" && JSON.stringify(g.options) === '["early"]');
+  await write("open conflicting board", bob, C.openIssueProgram(ISSUE, "other.args", gid, "Other", "args", [], [B]), has("opened"));
+  await write("open conflicting decision", alice, C.openIssueProgram(ISSUE, "other", gid, "Other", "approval", ["yes"], [A]), has("opened"));
+  await write("refuse cross-owner freeze", alice, self(ISSUE, "consent", ["other", "start", [0, 40]]), has("gov-error"));
+  await read("failed start leaves no round", C.readProgram(ISSUE, "issueOf", [q("other")]),
+    ([g]) => g?.status === "open" && !g.consent);
+  await write("other board remains editable", bob, self(ISSUE, "addOption", ["other.args", "ok"]), has("option"));
   const token = "b".repeat(32);
   await write("open decision", alice, C.openIssueProgram(ISSUE, "grant", gid, "Decision", "approval", ["yes"], [A, B]), has("opened"));
   await write("record action", alice, self(ISSUE, "propose", ["grant", {phase:"decided", actions:["review"]}]), has("proposed"));
