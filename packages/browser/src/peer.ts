@@ -238,6 +238,8 @@ export class QOSPeer {
   readonly peerId: string;
   private ws: WebSocket | null = null;
   private connections = new Map<string, RTCPeerConnection>();
+  // The first dial creates local channels before createOffer resolves.
+  private initialDial = new WeakSet<RTCPeerConnection>();
   /**
    * Who the server says is in the room. Kept because being in the room and
    * having a connection are different facts, and the gap between them is what
@@ -658,11 +660,15 @@ export class QOSPeer {
 
   private setupSocketChannel(peerId: string, ch: RTCDataChannel, kind: SocketChannelKind): void {
     const map = kind === "stream" ? this.streamChannels : this.dgramChannels;
+    const owner = this.connections.get(peerId);
     ch.onopen = () => {
+      if (this.connections.get(peerId) !== owner) return;
       map.set(peerId, ch);
       this.config.onSocketChannelOpen?.(peerId, kind);
     };
-    ch.onclose = () => { map.delete(peerId); };
+    ch.onclose = () => {
+      if (map.get(peerId) === ch) map.delete(peerId);
+    };
     ch.onmessage = (event) => { this.config.onSocketMessage?.(peerId, kind, event.data); };
   }
 
@@ -1121,6 +1127,7 @@ export class QOSPeer {
     // either way.
     this.attemptAt.set(remotePeerId, Date.now());
     const pc = this.createPeerConnection(remotePeerId);
+    this.initialDial.add(pc);
 
     const ch = pc.createDataChannel("qos");
     this.setupDataChannel(remotePeerId, ch);
@@ -1135,8 +1142,16 @@ export class QOSPeer {
       "dgram",
     );
 
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
+    let offer: RTCSessionDescriptionInit;
+    try {
+      offer = await pc.createOffer();
+      if (this.connections.get(remotePeerId) !== pc) return;
+      await pc.setLocalDescription(offer);
+    } catch (error) {
+      if (this.connections.get(remotePeerId) !== pc) return;
+      throw error;
+    }
+    if (this.connections.get(remotePeerId) !== pc) return;
 
     this.signal({
       type: "offer",
@@ -1163,6 +1178,14 @@ export class QOSPeer {
     // (which resurfaces the data channel) instead of renegotiating the corpse.
     if (pc && iceUfrag(pc.remoteDescription?.sdp) && iceUfrag(pc.remoteDescription?.sdp) !== iceUfrag(sdp)) {
       this.makingOffer.set(fromPeerId, false);
+      pc = undefined;
+    }
+    // On simultaneous first dials both sides created their own channels.
+    // SDP rollback alone keeps those channels. Let the higher id keep its
+    // offer and give the lower id a clean receiver for the winning channels.
+    // Established connections still use ordinary media renegotiation below.
+    if (pc && this.initialDial.has(pc) && !pc.remoteDescription) {
+      if (this.peerId > fromPeerId) return;
       pc = undefined;
     }
     if (!pc) {
@@ -1325,7 +1348,9 @@ export class QOSPeer {
   }
 
   private setupDataChannel(peerId: string, ch: RTCDataChannel): void {
+    const owner = this.connections.get(peerId);
     ch.onopen = () => {
+      if (this.connections.get(peerId) !== owner) return;
       this.channels.set(peerId, ch);
       // It worked: forget the backoff, so a later failure starts from patient
       // rather than from wherever this one left off.
@@ -1347,6 +1372,7 @@ export class QOSPeer {
       }
     };
     ch.onclose = () => {
+      if (this.connections.get(peerId) !== owner) return;
       this.channels.delete(peerId);
       console.log(`[qos-peer] data channel closed with ${peerId}`);
       // A closed data channel is a direct link gone, not a person gone: who is
