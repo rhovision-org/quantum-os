@@ -252,7 +252,7 @@ test("trial disclosure matches the signed opening after reload and keeps sealed 
   const guest = new IdeationCommand(room, storage());
   const sent = [];
   const prediction = "At least three alternatives";
-  host.handle("open Which design? | 60", alice, r => sent.push(r), assert.fail, () => {}, now, prediction);
+  host.handle("open Which design? | 60", alice, r => sent.push(r), assert.fail, () => {}, now, "  " + prediction + "\n");
   assert.equal(sent.length, 1);
   const [opening] = sent;
   const { id } = opening.data;
@@ -271,6 +271,7 @@ test("trial disclosure matches the signed opening after reload and keeps sealed 
   assert.ok(!verifyTrial(file, scope, "unrelated"));
   for (const mutate of [
     f => f.forecast.prediction = "Changed",
+    f => f.forecast.prediction = " " + f.forecast.prediction,
     f => f.forecast.startedAt++,
     f => f.forecast.salt = "0".repeat(64),
     f => f.opening.data.question = "Something else?",
