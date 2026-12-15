@@ -99,16 +99,28 @@ const OVERRIDES: Record<string, Override> = {
       { file: "packages/browser/src/ui/surface.ts", contains: "export class SurfaceHost<Snapshot, View> {" },
       { file: `${STATE_TESTS}/poll-surface.test.mjs`, contains: "projection is pure and renders one snapshot" },
       { file: `${STATE_TESTS}/surfaces.test.mjs`, contains: "one render uses one snapshot: background-room changes never alter the foreground model" },
+      { file: "packages/browser/src/settings.ts", contains: "function captureSnapshot(): SettingsHostSnapshot {" },
+      { file: "packages/browser/test/ux/settings-presentation.spec.mjs", contains: "PART-SET simple:" },
     ],
-    note: "SurfaceHost and all registered surface projections capture one snapshot and ignore background-room changes; app renderers are not all wired through the host yet.",
+    note: "SurfaceHost and all registered surface projections capture one snapshot and ignore background-room changes; Settings captures one host snapshot per render and paints projectSettingsModel; not all other app renderers are wired through the host yet.",
   },
   "L-PROJECT": {
     verdict: "partial", kind: "test",
     locators: [
       { file: "packages/browser/src/ui/surfaces.ts", contains: "export function projectChat(" },
       { file: `${STATE_TESTS}/surfaces.test.mjs`, contains: "every registered surface projects empty, populated, loading, and failed snapshots" },
+      { file: "packages/browser/src/ui/surfaces.ts", contains: "export function projectSettingsModel(" },
+      { file: "packages/browser/test/ux/settings-presentation.spec.mjs", contains: "PART-SET advanced:" },
     ],
-    note: "Projections exist and are tested for every UI surface/card and never write state; wiring every app.ts renderer to them remains.",
+    note: "Projections exist and are tested for every UI surface/card and never write state; Settings consumes projectSettingsModel in the real modal; wiring every other app.ts renderer to projections remains.",
+  },
+  "U-LOCAL": {
+    verdict: "partial", kind: "test",
+    locators: [
+      { file: "packages/browser/test/state/settings-state.test.mjs", contains: "settings view transitions declare open/close/chooser/save state and reset rules" },
+      { file: "packages/browser/test/ux/settings-presentation.spec.mjs", contains: "PART-SET simple:" },
+    ],
+    note: "Settings modal state is a declared pure view value with explicit open/close/reset rules and real-browser coverage; other app panels are not all moved onto declared view cells yet.",
   },
   "U-COMPOSE": {
     verdict: "partial", kind: "test",
@@ -116,16 +128,18 @@ const OVERRIDES: Record<string, Override> = {
       { file: "packages/browser/src/state/view.ts", contains: "export function preserveLocal(" },
       { file: `${STATE_TESTS}/merge-view-surface.test.mjs`, contains: "view state preserves composition across unrelated updates" },
       { file: `${STATE_TESTS}/surfaces.test.mjs`, contains: "local composition, drafts, optimism, and errors are explicit projection inputs" },
+      { file: "packages/browser/test/ux/settings-presentation.spec.mjs", contains: "PART-SET simple:" },
     ],
-    note: "View cells preserve drafts/focus across unrelated updates and projection accepts explicit drafts; app composer/card wiring is only partially migrated.",
+    note: "View cells preserve drafts/focus across unrelated updates, projection accepts explicit drafts, and the Settings modal restores focus to the changed control across its projection repaint; app composer/card wiring is only partially migrated.",
   },
   "U-ERROR": {
     verdict: "partial", kind: "test",
     locators: [
       { file: "packages/browser/src/ui/surfaces.ts", contains: "export function surfaceFrame(" },
       { file: `${STATE_TESTS}/surfaces.test.mjs`, contains: "local composition, drafts, optimism, and errors are explicit projection inputs" },
+      { file: "packages/browser/test/ux/settings-presentation.spec.mjs", contains: "SETTINGS failure: Save keeps the modal open with an error and retries successfully" },
     ],
-    note: "Rejected/failed presentations are explicit frame/error fields in projections and tested; not every app branch is migrated to them yet.",
+    note: "Rejected/failed presentations are explicit frame/error fields in projections and tested; the Settings modal renders a failed commit visibly and retries; not every app branch is migrated to them yet.",
   },
   "P-FAIL": {
     verdict: "partial", kind: "test",
@@ -148,8 +162,12 @@ const OVERRIDES: Record<string, Override> = {
     note: "Persistence, broadcast and DOM painting happen inside the deciding branch; see G-INLINE-HANDLERS.",
   },
   "L-PERSIST": {
-    verdict: "violated", kind: "inspection",
-    note: "Per-room invariants span independent localStorage keys with no declared schema/atomic unit; see G-STORAGE-ATOMICITY.",
+    verdict: "partial", kind: "test",
+    locators: [
+      { file: "packages/browser/test/state/settings-state.test.mjs", contains: "settings owner commits versioned records atomically, mirrors legacy keys, and loads record first" },
+      { file: "packages/browser/test/ux/settings-presentation.spec.mjs", contains: "PART-SET simple:" },
+    ],
+    note: "Settings preferences now use versioned cross-tab records with legacy migration; remaining plain preference writers are still referenced in G-STORAGE-ATOMICITY.",
   },
   "L-TRUTH": {
     verdict: "partial", kind: "test",
@@ -249,8 +267,12 @@ const OVERRIDES: Record<string, Override> = {
     note: "Room memory commits envelopes to a checksummed log with durable dedupe and rebuildable projections; in-memory branch cloning happens after commit and is replayable, not a separate durable record.",
   },
   "C-STORAGE": {
-    verdict: "violated", kind: "inspection",
-    note: "Storage keys are declared in the registry but invariants span keys and tabs lack a conflict rule; see G-STORAGE-ATOMICITY and G-TABS.",
+    verdict: "partial", kind: "test",
+    locators: [
+      { file: "packages/browser/test/state/settings-state.test.mjs", contains: "settings owner serializes cross-tab writes under a lease and reports lease mode" },
+      { file: "packages/browser/test/ux/durability-recovery.spec.mjs", contains: "PART-DUR expert: preference revisions survive two tabs and newer records stay read-only" },
+    ],
+    note: "Storage keys are declared and Settings preferences use versioned records with a lease/LWW conflict rule; other per-browser preference writers still lack a conflict rule; see G-STORAGE-ATOMICITY and G-TABS.",
   },
   "C-MIRROR": {
     verdict: "partial", kind: "test",

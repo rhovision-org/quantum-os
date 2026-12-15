@@ -168,6 +168,10 @@ export interface SettingsSnapshot {
   follows: boolean;
   packs: Record<string, boolean>;
   showAllCommands: boolean;
+  effectiveStyle?: AppearanceStyle;
+  roomSuggestion?: Tier | null;
+  roomName?: string | null;
+  version?: string;
 }
 
 export interface SurfaceSnapshot {
@@ -207,6 +211,10 @@ export interface SurfaceView {
   now?: number;
   decisionRecorded?: (name: string) => boolean;
   retractedPolls?: string[];
+  settingsOpen?: boolean;
+  settingsChooser?: boolean;
+  settingsSaving?: boolean;
+  settingsSaveError?: string | null;
 }
 
 // Shared empty/loading/error framing used by every surface.
@@ -634,21 +642,61 @@ export interface SettingsSurface {
   style: AppearanceStyle;
   scheme: ColorScheme;
   follows: boolean;
+  effectiveStyle: AppearanceStyle;
   packs: Array<{ id: string; enabled: boolean }>;
   showAllCommands: boolean;
+  open: boolean;
+  chooser: boolean;
+  saving: boolean;
+  error: string | null;
+  roomSuggestion: Tier | null;
+  roomName: string | null;
+  version: string;
+  actions: { close: boolean; save: boolean; account: string[] };
 }
-export function projectSettings(snapshot: SurfaceSnapshot, _view: SurfaceView): SettingsSurface | null {
-  const s = snapshot.settings;
-  if (!s) return null;
+
+export interface SettingsProjectionView {
+  open?: boolean;
+  chooser?: boolean;
+  saving?: boolean;
+  saveError?: string | null;
+  frame?: SurfaceFrame;
+}
+
+export function projectSettingsModel(s: SettingsSnapshot, view: SettingsProjectionView = {}): SettingsSurface {
+  const effectiveStyle: AppearanceStyle = s.effectiveStyle
+    ?? (s.follows ? (s.tier === "simple" ? "consumer" : s.tier === "expert" ? "ide" : "standard") : s.style);
+  const baseFrame: SurfaceFrame = view.frame ?? { visible: true, loading: false, error: null };
   return {
-    frame: surfaceFrame(snapshot),
+    frame: { ...baseFrame, error: view.saveError ?? baseFrame.error },
     tier: s.tier,
     style: s.style,
     scheme: s.scheme,
     follows: s.follows,
+    effectiveStyle,
     packs: Object.keys(s.packs).sort().map((id) => ({ id, enabled: s.packs[id] })),
     showAllCommands: s.showAllCommands,
+    open: view.open === true,
+    chooser: view.chooser === true,
+    saving: view.saving === true,
+    error: view.saveError ?? null,
+    roomSuggestion: s.roomSuggestion ?? null,
+    roomName: s.roomName ?? null,
+    version: s.version ?? "",
+    actions: { close: true, save: true, account: ["save-identity", "restore-identity", "help"] },
   };
+}
+
+export function projectSettings(snapshot: SurfaceSnapshot, view: SurfaceView): SettingsSurface | null {
+  const s = snapshot.settings;
+  if (!s) return null;
+  return projectSettingsModel(s, {
+    open: view.settingsOpen,
+    chooser: view.settingsChooser,
+    saving: view.settingsSaving,
+    saveError: view.settingsSaveError,
+    frame: surfaceFrame(snapshot),
+  });
 }
 
 export interface PaletteSurface {

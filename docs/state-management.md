@@ -20,6 +20,10 @@ specifies how state is owned, changed, persisted, replicated, and projected acro
 the [signaling server](connection.md), and the [chain clients](rholang.md) — including
 the [QOS process](qos-process.md) and QOS/1 kernel state these layers share.
 
+The user-facing counterpart is [participation.md](participation.md): the core modules a
+person needs to take part at every Experience level, their design justification, and the
+real-browser stories whose evidence supports the projection/UI clauses here.
+
 ## The target in one page
 
 Three questions are answered separately, because they fail separately:

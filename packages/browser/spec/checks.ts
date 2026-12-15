@@ -53,6 +53,19 @@ export const CHECKS: CheckSpec[] = [
     exemptions: [],
   },
   {
+    id: "participation",
+    title: "Core participation modules have per-level real-browser stories and surface coverage",
+    predicate:
+      "Every module in spec/participation.ts has unique requirement ids and exactly one story for "
+      + "simple, advanced and expert; every story's requirementIds reference its module's requirements "
+      + "and its test locator resolves uniquely to a Playwright spec under packages/browser/test/ux/; "
+      + "every module surface is a registered manifest surface and every manifest surface belongs to at least one module.",
+    scope: ["packages/browser/spec/participation.ts", "packages/browser/test/ux", "docs/participation.md"],
+    coverage: "partial",
+    covers: ["U-LOCAL", "U-SNAPSHOT", "U-COMPOSE", "U-ERROR", "L-PERSIST", "C-STORAGE"],
+    exemptions: [],
+  },
+  {
     id: "alias-ban",
     title: "Migrated areas do not introduce active-room module alias anchors",
     predicate:

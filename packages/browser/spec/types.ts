@@ -150,3 +150,33 @@ export interface SpecManifest {
   records: RecordKindSpec[];
   surfaces: UiSurfaceSpec[];
 }
+
+export type ExperienceLevel = "simple" | "advanced" | "expert";
+
+export interface ParticipationRequirement {
+  id: string;
+  text: string;
+}
+
+export interface ParticipationStory {
+  id: string;
+  level: ExperienceLevel;
+  /** Requirement ids this story demonstrates in the real browser. */
+  requirementIds: string[];
+  /** One-sentence user story at this Experience level. */
+  statement: string;
+  /** Locator for the real-browser Playwright story (not a pure/projection test). */
+  test: TestLocator;
+}
+
+export interface ParticipationModuleSpec {
+  id: string;
+  title: string;
+  /** Why the module is shaped this way; stories are part of this justification. */
+  justification: string;
+  requirements: ParticipationRequirement[];
+  /** Exactly one story for each of simple, advanced, expert. */
+  stories: ParticipationStory[];
+  /** Registered UI surface ids (spec/manifest.ts) this module owns or projects. */
+  surfaces: string[];
+}

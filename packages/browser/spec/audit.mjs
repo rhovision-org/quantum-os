@@ -30,7 +30,7 @@ const bundle = await build({
 const spec = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64")
 );
-const { CLAUSES, CONFORMANCE, GAPS, SCOPE, CHECKS, MANIFEST } = spec;
+const { CLAUSES, CONFORMANCE, GAPS, SCOPE, CHECKS, MANIFEST, PARTICIPATION } = spec;
 
 // --- small helpers ---------------------------------------------------------
 
@@ -370,6 +370,75 @@ export function manifestFindingsFor(manifest, scopeConfig, exists = fileExists, 
   return findings;
 }
 
+export function participationFindingsFor(participation, manifest, exists = fileExists, read = readRel) {
+  const findings = [];
+  const push = (rule, detail) => findings.push({ key: `participation|${rule}|${detail}`, detail });
+  if (!Array.isArray(participation)) { push("malformed", "participation registry missing"); return findings; }
+  const moduleIds = new Set();
+  const requirementIds = new Set();
+  const storyIds = new Set();
+  const manifestSurfaces = new Set((manifest?.surfaces ?? []).map((s) => s.id));
+  const coveredSurfaces = new Set();
+  const levels = ["simple", "advanced", "expert"];
+
+  for (const mod of participation) {
+    if (!mod || typeof mod !== "object") { push("malformed-module", String(mod)); continue; }
+    if (!mod.id || moduleIds.has(mod.id)) push("module-id", `missing or duplicate module id ${mod.id ?? "(empty)"}`);
+    moduleIds.add(mod.id);
+    if (!mod.title) push("module-title", `${mod.id}: missing title`);
+    if (typeof mod.justification !== "string" || mod.justification.trim().length < 40) {
+      push("module-justification", `${mod.id}: missing design justification`);
+    }
+    const requirements = Array.isArray(mod.requirements) ? mod.requirements : [];
+    if (requirements.length === 0) push("module-requirements", `${mod.id}: no requirements`);
+    const reqIds = new Set();
+    for (const req of requirements) {
+      if (!req || typeof req.id !== "string" || !req.id) { push("requirement-id", `${mod.id}: malformed requirement`); continue; }
+      if (requirementIds.has(req.id)) push("requirement-duplicate", `duplicate requirement ${req.id}`);
+      requirementIds.add(req.id);
+      reqIds.add(req.id);
+      if (typeof req.text !== "string" || !req.text.trim()) push("requirement-text", `${req.id}: missing text`);
+    }
+    const stories = Array.isArray(mod.stories) ? mod.stories : [];
+    const seenLevels = new Set();
+    for (const story of stories) {
+      if (!story || typeof story !== "object") { push("malformed-story", `${mod.id}: ${String(story)}`); continue; }
+      if (!story.id || storyIds.has(story.id)) push("story-id", `missing or duplicate story id ${story.id ?? "(empty)"}`);
+      storyIds.add(story.id);
+      if (!levels.includes(story.level)) push("story-level", `${story.id}: bad level ${story.level}`);
+      if (seenLevels.has(story.level)) push("story-level-duplicate", `${mod.id}: duplicate ${story.level} story`);
+      seenLevels.add(story.level);
+      if (typeof story.statement !== "string" || story.statement.trim().length < 20) {
+        push("story-statement", `${story.id}: missing user story statement`);
+      }
+      const ids = Array.isArray(story.requirementIds) ? story.requirementIds : [];
+      if (ids.length === 0) push("story-requirements", `${story.id}: no requirementIds`);
+      for (const rid of ids) {
+        if (!reqIds.has(rid)) push("story-requirement-ref", `${story.id}: unknown requirement ${rid}`);
+      }
+      const loc = story.test;
+      const st = locatorStatus(loc, exists, read);
+      if (!st.ok) push("story-test-locator", `${story.id}: ${st.reason}`);
+      else if (!loc.file.startsWith("packages/browser/test/ux/") || !loc.file.endsWith(".spec.mjs")) {
+        push("story-test-scope", `${story.id}: ${loc.file} is not a real-browser UX spec`);
+      }
+    }
+    for (const level of levels) {
+      if (!seenLevels.has(level)) push("story-level-missing", `${mod.id}: missing ${level} story`);
+    }
+    const surfaces = Array.isArray(mod.surfaces) ? mod.surfaces : [];
+    if (surfaces.length === 0) push("module-surfaces", `${mod.id}: no surfaces`);
+    for (const sid of surfaces) {
+      if (!manifestSurfaces.has(sid)) push("module-surface-ref", `${mod.id}: unknown manifest surface ${sid}`);
+      coveredSurfaces.add(sid);
+    }
+  }
+  for (const sid of manifestSurfaces) {
+    if (!coveredSurfaces.has(sid)) push("surface-unmapped", `manifest surface ${sid} belongs to no participation module`);
+  }
+  return findings;
+}
+
 export function aliasFindingsForSource(relFile, src, config) {
   const findings = [];
   const masked = sanitize(src, { stripStrings: true });
@@ -472,6 +541,44 @@ function runSelfTests() {
   check("alias match", aliasFindingsForSource("a.ts", "let activeRoom!: RoomContext;", aliasCfg).length === 1);
   check("alias comment ignored", aliasFindingsForSource("a.ts", "// let activeRoom!: RoomContext;", aliasCfg).length === 0);
 
+  // participation
+  const pSpecFile = "packages/browser/test/ux/p.spec.mjs";
+  const pFiles = {
+    [pSpecFile]: "SIMPLE_STORY\nADV_STORY\nEXP_STORY",
+  };
+  const pExists = (p) => Object.hasOwn(pFiles, p);
+  const pRead = (p) => pFiles[p];
+  const pStory = (id, level, marker) => ({
+    id, level, requirementIds: ["R-1"], statement: `As a ${level} user I can take part in the room.`,
+    test: { file: pSpecFile, contains: marker },
+  });
+  const pMod = {
+    id: "m", title: "Module",
+    justification: "This module exists because a person must be able to take part in a room.",
+    requirements: [{ id: "R-1", text: "The action works." }],
+    surfaces: ["s"],
+    stories: [
+      pStory("S", "simple", "SIMPLE_STORY"),
+      pStory("A", "advanced", "ADV_STORY"),
+      pStory("E", "expert", "EXP_STORY"),
+    ],
+  };
+  const pManifest = { surfaces: [{ id: "s" }] };
+  check("participation clean", participationFindingsFor([pMod], pManifest, pExists, pRead).length === 0);
+  check("participation missing level", participationFindingsFor(
+    [{ ...pMod, stories: pMod.stories.slice(0, 2) }], pManifest, pExists, pRead).some((f) => f.key.includes("story-level-missing")));
+  check("participation bad test locator", participationFindingsFor(
+    [{ ...pMod, stories: [{ ...pMod.stories[0], test: { file: pSpecFile, contains: "MISSING" } }, pMod.stories[1], pMod.stories[2]] }],
+    pManifest, pExists, pRead).some((f) => f.key.includes("story-test-locator")));
+  check("participation missing story file", participationFindingsFor(
+    [{ ...pMod, stories: [{ ...pMod.stories[0], test: { file: "packages/browser/test/state/x.test.mjs", contains: "SIMPLE_STORY" } }, pMod.stories[1], pMod.stories[2]] }],
+    pManifest,
+    (p) => pExists(p) || p === "packages/browser/test/state/x.test.mjs",
+    (p) => p === "packages/browser/test/state/x.test.mjs" ? "SIMPLE_STORY" : pRead(p),
+  ).some((f) => f.key.includes("story-test-scope")));
+  check("participation unmapped surface", participationFindingsFor(
+    [pMod], { surfaces: [{ id: "s" }, { id: "other" }] }, pExists, pRead).some((f) => f.key.includes("surface-unmapped")));
+
   return failures;
 }
 
@@ -528,6 +635,13 @@ function runSourceChecks() {
     const findings = [];
     for (const rel of files) findings.push(...aliasFindingsForSource(rel, readRel(rel), SCOPE.aliasBan));
     results.set("alias-ban", fileCheck("alias-ban", findings, files.length, "file(s)"));
+  }
+
+  // participation
+  {
+    const findings = participationFindingsFor(PARTICIPATION, MANIFEST);
+    const stories = (PARTICIPATION ?? []).reduce((n, m) => n + (m.stories?.length ?? 0), 0);
+    results.set("participation", fileCheck("participation", findings, stories, "story(ies)"));
   }
 
   return results;

@@ -81,6 +81,18 @@ jobs:
       - name: State-management conformance suite
         run: pnpm --filter @quantum-os/browser test:state
 
+      # Real-browser user stories for every core participation module at
+      # Simple, Advanced and Expert (docs/participation.md). Drives the built
+      # app in Chromium against a local signaling relay; no external network.
+      - name: Build browser for UX stories
+        run: pnpm build:browser
+
+      - name: Install Chromium for browser UX stories
+        run: pnpm --filter @quantum-os/browser exec playwright install --with-deps chromium
+
+      - name: Browser UX story suite
+        run: pnpm --filter @quantum-os/browser test:ux
+
       # The macro language is plain JS so it runs under node with no build,
       # which is the whole reason it is plain JS: its tests are the only ones
       # covering the two lexers and the expander.

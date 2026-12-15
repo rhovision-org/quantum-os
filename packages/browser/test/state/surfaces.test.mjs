@@ -177,7 +177,16 @@ await runner.test("populated models carry the expected semantic content", async 
   assertEqual(group.members[1].discredited, true);
   assertEqual(S.projectCallBar(s, v).participants, 3);
   assertEqual(S.projectEditor(s, v).status, "✓ ok");
-  assertEqual(S.projectSettings(s, v).packs.map((p) => p.id), ["chain", "governance", "value"]);
+  const settings = S.projectSettings(s, v);
+  assertEqual(settings.packs.map((p) => p.id), ["chain", "governance", "value"]);
+  assertEqual(settings.effectiveStyle, "standard", "follows resolves the effective style from the tier");
+  assertEqual(settings.open, false);
+  assertEqual(settings.actions.save, true);
+  assertEqual(settings.roomSuggestion, null);
+  assertEqual(S.projectSettings(s, makeView({ settingsOpen: true, settingsSaving: true })).open, true);
+  assertEqual(S.projectSettings(s, makeView({ settingsOpen: true, settingsSaving: true })).saving, true);
+  assertEqual(S.projectSettings(s, makeView({ settingsOpen: true, settingsSaveError: "quota" })).error, "quota");
+  assertEqual(S.projectSettings(s, makeView({ settingsOpen: true, settingsSaveError: "quota" })).frame.error, "quota");
   assertEqual(S.projectPalette(s, makeView({ paletteQuery: "pol" })).rows.map((r) => r.command), ["poll", "poll vote"]);
 });
 

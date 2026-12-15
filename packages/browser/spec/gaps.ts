@@ -40,13 +40,17 @@ export const GAPS: GapRecord[] = [
     id: "G-STORAGE-ATOMICITY",
     clauses: ["L-PERSIST", "C-STORAGE"],
     summary:
-      "Most per-room stores now use versioned records (polls, notes ledger, lemmas, groups, retractions, "
-      + "chat, estimate, library, wiki, dyncap chains, ignored-sync, channel-subs). Remaining plain "
-      + "records are per-browser preferences/identity (joined rooms, room names, macros, tiers, "
-      + "appearance, ICE config) rewritten wholesale with no schema version and no cross-tab conflict rule.",
+      "Most per-room stores use versioned records (polls, notes ledger, lemmas, groups, retractions, "
+      + "chat, estimate, library, wiki, dyncap chains, ignored-sync, channel-subs), and Settings "
+      + "preferences (experience, appearance) now use versioned cross-tab records with legacy migration "
+      + "(state/owners/settings-preferences.ts). Remaining plain records are other per-browser "
+      + "preferences/identity (joined rooms, room names, macros, ICE config) rewritten wholesale with "
+      + "no schema version and no cross-tab conflict rule.",
     consequence:
-      "A concurrent tab can last-write-wins a per-browser preference record; an unknown newer preference "
-      + "format has no declared preservation/migration policy.",
+      "A concurrent tab can still last-write-wins a remaining per-browser preference record (joined "
+      + "rooms, room names, macros, ICE config); an unknown newer preference format there has no "
+      + "declared preservation/migration policy. Settings preferences are covered by "
+      + "test/state/settings-state.test.mjs and the Settings browser UX stories.",
     locator: {
       file: "packages/browser/src/app.ts",
       contains: "localStorage.setItem(\"qos-joined-rooms\", JSON.stringify(ids));",
@@ -165,11 +169,12 @@ export const GAPS: GapRecord[] = [
     clauses: ["C-STORAGE"],
     summary:
       "Per-browser records such as room names, name, macros, and focused group are still read at module "
-      + "load and rewritten wholesale on change. A cross-tab lease/LWW primitive now exists "
-      + "(state/persist/cross-tab.ts) with tests, but app.ts preference writers are not migrated to it.",
+      + "load and rewritten wholesale on change. The cross-tab lease/LWW primitive "
+      + "(state/persist/cross-tab.ts) is used by the Settings preferences owner, but the remaining "
+      + "app.ts preference writers are not migrated to it.",
     consequence:
-      "Two tabs can last-write-wins a preference or macro record and overwrite each other's changes "
-      + "until the writers move onto the primitive.",
+      "Two tabs can still last-write-wins a room-name, macro, or ICE preference and overwrite each "
+      + "other's changes; Settings preferences now serialise/revision through the primitive.",
     locator: {
       file: "packages/browser/src/app.ts",
       contains: "let focusedGroup: string | null = (() =>",

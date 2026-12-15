@@ -73,9 +73,13 @@ and the marked token region at the top of the inline `<style>` block in
 
 ### State
 
-Three flat keys, read synchronously by the pre-paint script:
+Appearance is one versioned per-browser preference record (`qos-appearance`,
+kind `qos.appearance`, version 1) holding `{ style, follows, scheme }`, owned by
+`state/owners/settings-preferences.ts` and written through the cross-tab
+PreferenceStore lease/LWW rule. The legacy flat keys below remain the read
+fallback and compatibility mirror; a one-time migration writes the record.
 
-| Key | Values | Default |
+| Legacy key | Values | Default |
 |---|---|---|
 | `qos-style` | `consumer` / `standard` / `ide` | `standard` (ignored while following) |
 | `qos-style-follows` | `yes` / `no` | `yes` |
@@ -83,14 +87,18 @@ Three flat keys, read synchronously by the pre-paint script:
 
 `resolveAppearance` / `saveAppearance` / `styleForTier` / `effectiveStyle` /
 `withStyle` / `withFollow` / `withScheme` / `applyAppearanceToDocument` are the
-API. `applyAppearanceToDocument` writes `data-style`, `data-scheme` and
+pure/legacy API; `SettingsPreferences` is the persistence owner the app uses.
+`applyAppearanceToDocument` writes `data-style`, `data-scheme` and
 `colorScheme`; it never writes `data-tier` or `data-packs` (those belong to
-`tiers.ts`), and `tiers.ts` never writes appearance.
+`tiers.ts`), and `tiers.ts` never writes appearance. Settings changes apply
+live and are committed through the owner; **Save settings** retries/confirms
+and closes, and a refusal is shown while the modal stays open.
 
 The pre-paint script sets all three attributes before the stylesheet is parsed,
-so the first paint is already the chosen look. It duplicates the tier→style map
-only because no module can run earlier; `test/appearance.test.mjs` executes the
-inline script with `vm` and compares it to the modules.
+so the first paint is already the chosen look. It reads the versioned records
+first (falling back to the legacy keys), and `test/appearance.test.mjs` executes
+the inline script with `vm` and compares it to `SettingsPreferences` for both
+legacy and versioned fixtures.
 
 ### Tokens
 
