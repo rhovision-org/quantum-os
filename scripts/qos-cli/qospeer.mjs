@@ -90,7 +90,8 @@ export class QOSPeer {
     this.roomKey = null;                  // AES-GCM under HKDF of the token; derived in connect()
     this._sealChain = Promise.resolve();  // envelopes leave in the order they were sent
     this._openChain = Promise.resolve();  // and arrive in the order they were relayed
-    this._outbox = [];                    // frames sealed while the socket was down
+    this._outbox = [];                    // fallback in-memory frames when no durable outbox is configured
+    this._durableOutbox = config.outbox ?? null; // durable accepted-intent outbox (agent/daemon state dir)
     this._autoTurn = [];                  // fetched relay, see _loadAutoTurn
   }
 
@@ -287,7 +288,7 @@ export class QOSPeer {
     this._disconnected = true;
     if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
     if (this._reapTimer) clearInterval(this._reapTimer);
-    this._outbox = [];
+    // Accepted outbox intent is not cleared here; durable entries persist on disk.
     this._signal({ type: "leave", roomId: this.wireRoomId, peerId: this.peerId });
     for (const pc of this.connections.values()) { try { pc.close(); } catch {} }
     try { this.ws?.close(); } catch {}
@@ -339,6 +340,11 @@ export class QOSPeer {
       if (text.length > FRAME_MAX) { this.config.onError?.(new Error(`not sending a ${data?.kind} frame of ${text.length} bytes — over the relay's cap`)); return; }
       if (this.ws && this.ws.readyState === WebSocket.OPEN) { this.ws.send(text); return; }
       if (this._disconnected) return;
+      if (this._durableOutbox) {
+        try { this._durableOutbox.accept({ roomHash: this.wireRoomId, target: to, frame: text }); }
+        catch (error) { this.config.onError?.(error); }
+        return;
+      }
       this._outbox.push(text);
       if (this._outbox.length > OUTBOX_MAX) this._outbox.shift();
     }).catch((e) => this.config.onError?.(e));
@@ -420,6 +426,14 @@ export class QOSPeer {
     this._signal({ type: "join", roomId: this.wireRoomId, peerId: this.peerId });
     const pending = this._outbox; this._outbox = [];
     for (const text of pending) ws.send(text);
+    if (this._durableOutbox && this.wireRoomId) {
+      let entries = [];
+      try { entries = this._durableOutbox.pending(this.wireRoomId); } catch { entries = []; }
+      for (const entry of entries) {
+        try { ws.send(entry.frame); this._durableOutbox.remove(entry.id); }
+        catch { break; }
+      }
+    }
     this.config.onSignalingOpen?.();
   }
 

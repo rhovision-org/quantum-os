@@ -40,6 +40,19 @@ export const CHECKS: CheckSpec[] = [
     exemptions: [],
   },
   {
+    id: "state-manifest",
+    title: "Migrated state owners, records, and UI surfaces are declared and locatable",
+    predicate:
+      "Every manifest state owner, record kind and surface has a unique id, an existing owner file, "
+      + "valid scope/class; each record keyPattern matches a registered storageKeys pattern and its "
+      + "owner is an allowed owner; each record/projection/scenario locator resolves uniquely, and "
+      + "every surface has at least one scenario locator in the state test suite.",
+    scope: ["packages/browser/spec/manifest.ts"],
+    coverage: "partial",
+    covers: ["L-CLASS", "L-OWN", "T-LOCATE"],
+    exemptions: [],
+  },
+  {
     id: "alias-ban",
     title: "Migrated areas do not introduce active-room module alias anchors",
     predicate:

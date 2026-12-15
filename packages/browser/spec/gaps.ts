@@ -40,114 +40,136 @@ export const GAPS: GapRecord[] = [
     id: "G-STORAGE-ATOMICITY",
     clauses: ["L-PERSIST", "C-STORAGE"],
     summary:
-      "Room state is spread across seventeen-plus independent localStorage keys (e.g. saveNotes writes "
-      + "ten keys in sequence); there is no declared schema version, migration rule, or atomic unit "
-      + "spanning an invariant.",
+      "Most per-room stores now use versioned records (polls, notes ledger, lemmas, groups, retractions, "
+      + "chat, estimate, library, wiki, dyncap chains, ignored-sync, channel-subs). Remaining plain "
+      + "records are per-browser preferences/identity (joined rooms, room names, macros, tiers, "
+      + "appearance, ICE config) rewritten wholesale with no schema version and no cross-tab conflict rule.",
     consequence:
-      "A crash or quota failure between writes leaves a mixed-generation snapshot; nothing in the "
-      + "format says which fields must agree.",
+      "A concurrent tab can last-write-wins a per-browser preference record; an unknown newer preference "
+      + "format has no declared preservation/migration policy.",
     locator: {
       file: "packages/browser/src/app.ts",
-      contains: "localStorage.setItem(`qos-currencies-${room}`",
+      contains: "localStorage.setItem(\"qos-joined-rooms\", JSON.stringify(ids));",
     },
   },
   {
     id: "G-AWAIT-RESYNC",
     clauses: ["P-EPOCH"],
     summary:
-      "Inbound handlers re-assert `setActiveRoom(ctx)` after `await verifyDyncapIfPresent(...)` and use "
-      + "the `inRoom(ctx, fn)` helper; there is no epoch/version check that a result still belongs to "
-      + "the room state that issued it.",
+      "All 36 inbound dyncap-verify awaits now run under a captured room/identity epoch guard "
+      + "(`scopeCurrent()`), discarding results after a close or identity replacement; the synchronous "
+      + "`inRoom(ctx, fn)` helper remains for a few local async command continuations.",
     consequence:
-      "A slow verification resumed after a room switch, reset, or newer message can apply or paint a "
-      + "result computed against an obsolete scope.",
+      "The remaining inRoom re-scope sites still rely on alias restoration rather than a version check; "
+      + "they are local command flows rather than background peer callbacks.",
     locator: {
       file: "packages/browser/src/app.ts",
-      contains: "function inRoom<T>(ctx: RoomContext, fn: () => T): T {",
+      contains: "const scopeCurrent = (): boolean => rooms.get(ctx.roomId) === ctx && identityEpoch === scopeEpoch;",
     },
+    resolution:
+      "Inbound verification path covered by test/state/scope-epoch.test.mjs and the JobCell epoch tests; "
+      + "inRoom sites are a recorded residual.",
   },
   {
     id: "G-SIGNING-KEYS",
     clauses: ["C-SIGN"],
     summary:
-      "The browser holds a secp256k1 deploy key and result-nonce cache in localStorage "
-      + "(`qos-rnode-config`) alongside a separate IndexedDB passphrase-wrapped P-256 placeholder key "
-      + "system in rholang-pipeline.ts; the CLI port keeps an in-memory nonce map.",
+      "The browser deploy secret now lives in a dedicated signing-authority record with durable nonce "
+      + "reservations (`chain/authority.ts`), and the old P-256 placeholder key store was removed; "
+      + "the CLI port in scripts/qos-cli/rholang-client.mjs still tracks its nonce in an in-memory map.",
     consequence:
-      "Two key authorities, one of them a plaintext preference value, and non-durable nonce reservation "
-      + "mean no single boundary owns signing material or allocation.",
+      "CLI/agent deploy crashes can still lose a nonce reservation; the browser authority blocks further "
+      + "allocation on unresolved reservations until chain evidence reconciles them.",
     locator: {
-      file: "packages/browser/src/rholang.ts",
-      contains: 'const CONFIG_KEY = "qos-rnode-config"',
+      file: "scripts/qos-cli/rholang-client.mjs",
+      contains: "const nonceByUrl = new Map();",
     },
+    resolution:
+      "Browser side resolved by chain/authority.ts + rholang.ts migration tests; CLI port remains "
+      + "explicit test-system-only and its in-memory nonce is the recorded residual.",
   },
   {
     id: "G-CHAIN-METADATA",
     clauses: ["L-TRUTH"],
     summary:
       "A group records its on-chain record URI and locker locally on the Group object in room state; "
-      + "there is no on-chain read that confirms the recorded URI still names the group's chain record.",
+      + "these are local metadata annotations, not chain confirmations.",
     consequence:
-      "Local room state and chain truth can disagree; the recorded URI is a local annotation presented "
-      + "alongside chain-derived facts without a provenance boundary.",
+      "Local room state and chain truth can disagree; the UI and command output now label these as "
+      + "local annotations, and chain observations keep confirmed/optimistic values separate.",
     locator: {
-      file: "packages/browser/src/gov.ts",
-      contains: "  uri?: string;",
+      file: "packages/browser/src/chain/observations.ts",
+      contains: "export function localAnnotation<T>(",
     },
+    resolution:
+      "Labelled local annotations in group card/commands; observation/annotation separation and "
+      + "confirmed dominance tested in test/state/authority-observations.test.mjs.",
   },
   {
     id: "G-MIRRORS",
     clauses: ["L-MIRROR", "C-MIRROR"],
     summary:
-      "Six-plus protocol definitions are hand-synced ports between browser TypeScript and Node .mjs "
-      + "(dyncap, zfa, gov, chat history, transport peer/qospeer, rholang deploy client, poll tally) "
-      + "without registered parity tests; comments say 'must match' or 'keep in sync by hand'.",
+      "Seven protocol definitions are hand-synced ports between browser TypeScript and Node .mjs "
+      + "(dyncap, zfa, gov, chat history, transport peer/qospeer, rholang deploy client, poll tally).",
     consequence:
-      "A fix on one side can silently diverge the other; browser and daemon peers then disagree on "
-      + "hashing, verification, ordering, or tallies with no test witnessing equivalence.",
+      "Reviewed parity vectors now cover all seven pairs; without them a fix on one side could silently "
+      + "diverge the other. The transport port remains re-implemented on werift, so only its shared "
+      + "ring math/constants are covered by parity vectors rather than the whole transport.",
     locator: {
       file: "scripts/qos-cli/dyncap.mjs",
       contains: "Must match",
     },
+    resolution:
+      "Registered parity tests in packages/browser/test/state/mirror-parity.test.mjs; "
+      + "game-log tallies aligned to polls.ts and `mirrors` check reports no missing parity tests.",
   },
   {
     id: "G-DAEMON-COMMIT",
     clauses: ["C-MEMORY"],
     summary:
-      "Room memory writes each store as a separate JSON file and appends the transcript to JSONL; "
-      + "there is no shared commit record tying an envelope's store mutation to its transcript line or "
-      + "dedupe state.",
+      "Room memory now commits every accepted envelope to a checksummed append-only log and rebuilds "
+      + "JSON stores/transcript/index as projections with sequence and hash offsets; logical branch "
+      + "cloning still happens after the commit, but every applied envelope is replayable from the log.",
     consequence:
-      "A crash between writes can leave a transcript line whose store mutation is absent, or a store "
-      + "mutation not represented in the transcript, with no reconciliation rule.",
+      "A crash or torn tail is recovered by truncating/replaying the log; projections ahead/behind the "
+      + "log are rebuilt. Residual: non-serializable store validation happens on replay as on first ingest.",
     locator: {
       file: "scripts/qos-cli/room-memory.mjs",
-      contains: "appendFileSync",
+      contains: "const commitLog = openCommitLog({",
     },
+    resolution:
+      "Implemented in scripts/qos-cli/commit-log.mjs and room-memory.mjs; covered by "
+      + "test/state/commit-log.test.mjs and test/state/room-memory-commit.test.mjs.",
   },
   {
     id: "G-TRANSPORT-DURABILITY",
     clauses: ["C-RELAY", "P-RESUME"],
     summary:
-      "Signaling grace seats and queues live only in process memory, and agent/browser outboxes are "
-      + "bounded in-memory buffers; no durable record separates accepted user intent from disposable "
-      + "transport state.",
+      "Signaling grace seats/queues remain process-local (delivery sessions, per C-RELAY), but browser "
+      + "and agent/daemon control-plane outboxes now persist accepted frames before delivery and remove "
+      + "them only after handing to an open socket; queue caps/overflow are declared and counted.",
     consequence:
-      "A signaling restart can drop queued frames and a peer's connection blip can drop an outbox item "
-      + "without the client knowing which intent was lost.",
+      "A signaling restart still forgets rooms/queues and a lost sender ack can cause a duplicate "
+      + "delivery after reconnect; duplicate delivery relies on application idempotence.",
     locator: {
-      file: "packages/signaling/src/server.ts",
-      contains: "private holdSeat(roomId: string, peerId: string): void {",
+      file: "packages/browser/src/transport/outbox.ts",
+      contains: "export class DurableOutbox {",
     },
+    resolution:
+      "Browser outbox in transport/outbox.ts and Node outbox in scripts/qos-cli/outbox.mjs; signaling "
+      + "queue policy/statistics in packages/signaling/src/room.ts; tests in test/state/outbox.test.mjs, "
+      + "test/state/node-outbox.test.mjs, test/state/signaling-queue.test.mjs.",
   },
   {
     id: "G-TABS",
     clauses: ["C-STORAGE"],
     summary:
-      "Per-browser records such as room names, name, macros, and focused group are read at module load "
-      + "and rewritten wholesale on change; concurrent tabs have no lease or conflict rule.",
+      "Per-browser records such as room names, name, macros, and focused group are still read at module "
+      + "load and rewritten wholesale on change. A cross-tab lease/LWW primitive now exists "
+      + "(state/persist/cross-tab.ts) with tests, but app.ts preference writers are not migrated to it.",
     consequence:
-      "Two tabs last-write-wins a preference or macro record and overwrite each other's changes.",
+      "Two tabs can last-write-wins a preference or macro record and overwrite each other's changes "
+      + "until the writers move onto the primitive.",
     locator: {
       file: "packages/browser/src/app.ts",
       contains: "let focusedGroup: string | null = (() =>",

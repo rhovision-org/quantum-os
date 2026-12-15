@@ -6,3 +6,4 @@ export { CONFORMANCE } from "./conformance.js";
 export { GAPS } from "./gaps.js";
 export { SCOPE } from "./scopes.js";
 export { CHECKS } from "./checks.js";
+export { MANIFEST } from "./manifest.js";

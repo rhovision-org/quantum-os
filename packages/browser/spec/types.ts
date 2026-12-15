@@ -98,3 +98,55 @@ export interface SpecScopeConfig {
   aliasBan: AliasBanConfig;
   retiredClauseIds: string[];
 }
+
+
+export type StateClass =
+  | "authoritative-domain"
+  | "persisted-replica"
+  | "transport-session"
+  | "derived"
+  | "ephemeral-ui"
+  | "async-job";
+
+export type StateScope = "per-room" | "per-browser" | "per-daemon" | "signaling" | "chain";
+
+export interface StateOwnerSpec {
+  id: string;
+  /** Production module that owns transitions for the cell. */
+  file: string;
+  /** Logical cell name inside the owner module. */
+  cell: string;
+  scope: StateScope;
+  stateClass: StateClass;
+  /** Record kinds from `records` that this owner persists. */
+  records?: string[];
+  /** Surface ids from `surfaces` that project this cell. */
+  surfaces?: string[];
+}
+
+export interface RecordKindSpec {
+  kind: string;
+  /** Declared storage key pattern (must match a storageKeys entry). */
+  keyPattern: string;
+  version: number;
+  atomicUnit: string;
+  ownerFile: string;
+  /** Locator for the record spec declaration. */
+  locator: TestLocator;
+}
+
+export interface UiSurfaceSpec {
+  id: string;
+  /** Production module owning the projection (or host wiring). */
+  ownerFile: string;
+  /** Locator for the pure projection declaration. */
+  projection: TestLocator;
+  /** At least one conformance scenario locator for this surface. */
+  scenarios: TestLocator[];
+}
+
+export interface SpecManifest {
+  stateOwners: StateOwnerSpec[];
+  records: RecordKindSpec[];
+  surfaces: UiSurfaceSpec[];
+}

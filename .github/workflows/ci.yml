@@ -76,6 +76,11 @@ jobs:
       - name: State-management spec audit
         run: pnpm --filter @quantum-os/browser spec
 
+      # Decision/commit kernel, versioned record migrations and crash points,
+      # job epochs, poll-domain convergence, projections and surface host.
+      - name: State-management conformance suite
+        run: pnpm --filter @quantum-os/browser test:state
+
       # The macro language is plain JS so it runs under node with no build,
       # which is the whole reason it is plain JS: its tests are the only ones
       # covering the two lexers and the expander.
