@@ -29,6 +29,23 @@ missing, the UI refuses rather than using a legacy fallback. No automatic public
 faucet request or decision deploy takes place. Native faucet delivery, hosted
 browser verification, actual decision publication and finality remain open.
 
+## A3 decision evidence boundary
+
+The consent engine can export a versioned, hashed signed closure for a
+non-contested local view. It preserves the original signed opening, closing,
+all objection reasons (including withdrawn ones) and explicit abstentions.
+A reader replays the existing consent acceptance rules using the public hashed
+scope, without the private room capability. It recomputes the outcome and
+record hash and refuses altered records. A newly observed conflicting view
+blocks a new export; a historical export cannot establish that no other
+signed evidence existed. Silence is not a signature or personal commitment.
+
+This is the consent component of a decision-publication record, not the full
+A3 artifact. The current consent opening has no signed reference to an ideation
+question or a forecast. Neither is inferred from nearby chat or round order.
+Question/prediction linkage and the RhoGov publication/read-back adapter remain
+separate work; a charter vote is not substituted for an ordinary room closure.
+
 ## The mission
 
 > *"The aim is humanity acting with collective intelligence rather than collective stupidity."*
