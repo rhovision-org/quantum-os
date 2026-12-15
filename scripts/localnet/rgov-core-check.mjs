@@ -210,14 +210,17 @@ if (council) {
     ([g]) => g?.consent?.argsAt?.status === "recorded" && g.consent.argsAt.count === 0 && /^[a-f0-9]{64}$/.test(g.consent.argsAt.hash));
   await write("no late argument during short lock", bob, self(ISSUE, "addOption", ["short.args", "late"]), has("gov-error"));
   await write("second block advance", bob, self(ISSUE, "addOption", ["other.args", "advance"]), has("option"));
-  await write("finish short lock with zero responses", alice, self(ISSUE, "consent", ["short", "finish", []]), has("consent-finished"));
+  // Alice opened both instruments. Bob is a distinct signer and can
+  // finalize after the deadline without Alice returning to release the lock.
+  await write("non-opener finishes locked round with zero responses", bob, self(ISSUE, "consent", ["short", "finish", []]),
+    v => v.some(row => row[0] === "consent-finished" && row[1] === "short" && row[2] === "safe-enough-to-try"));
   await read("zero turnout remains explicit", C.readProgram(ISSUE, "issueOf", [q("short")]),
     ([g]) => g?.consent?.responded === 0 && g.consent.eligible === 2 && g.consent.outcome === "safe-enough-to-try");
   await read("consent finish releases only its lock", C.readProgram(ISSUE, "issueOf", [q("short.args")]),
     ([g]) => g?.status === "open" && !("frozenByConsent" in g));
   await write("discussion resumes after finish", bob, self(ISSUE, "addOption", ["short.args", "after"]), has("option"));
   await read("finished round snapshot unchanged", C.readProgram(ISSUE, "issueOf", [q("short")]),
-    ([g]) => g?.consent?.closed === true && g.consent.argsAt?.count === 0);
+    ([g]) => g?.by === A && g?.consent?.closed === true && g.consent.argsAt?.count === 0);
   // Concurrent appends and start share the same contract state cell. Either
   // execution order is valid, but no recorded argument may disappear.
   await write("open concurrent board", alice, C.openIssueProgram(ISSUE, "race.args", gid, "Race", "args", [], [A, B]), has("opened"));
