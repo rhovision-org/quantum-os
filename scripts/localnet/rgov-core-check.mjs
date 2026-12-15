@@ -137,7 +137,7 @@ if (council) {
   const q = JSON.stringify;
   const has = tag => values => values.some(v => Array.isArray(v) && v[0] === tag);
   const self = (uri, verb, args) => C.writeProgram(uri, "self", verb, args.map(q));
-  for (const [uri, probe] of [[GROUP, "exit"], [ISSUE, "sealed"], [ISSUE, "commitments"], [ISSUE, "consent"], [ISSUE, "consentArgsPolicy"]]) {
+  for (const [uri, probe] of [[GROUP, "exit"], [ISSUE, "sealed"], [ISSUE, "commitments"], [ISSUE, "consent"], [ISSUE, "consentArgsPolicy"], [ISSUE, "consentPolicy"], [ISSUE, "consentCombinedPolicy"]]) {
     await read(probe, C.readProgram(uri, probe + "Supported", []), v => v[0] === true);
   }
   const gid = "exit-test";
@@ -244,6 +244,133 @@ if (council) {
         '.toByteArray(), *h) | for (@digest <- h) { return!(digest.bytesToHex()) } }',
       ([digest]) => digest === raceSnapshot.hash);
   }
+  // Candidate round policies. The legacy arity must preserve frozen/final
+  // semantics; explicit opt-in never changes the ordinary ballot interface.
+  await read("versioned consent policy capability", C.readProgram(ISSUE, "consentPolicySupported"), v => v[0] === true);
+  const policyGid = "consent-policy-test";
+  await write("create policy group", alice, C.createGroupProgram(GROUP, policyGid, "Policy", "open"), has("created"));
+  await write("join policy group", bob, C.joinGroupProgram(GROUP, policyGid, "Bob"), has("joined"));
+  const consent = (id, op, args) => self(ISSUE, "consent", [id, op, args]);
+  const outcome = (tag, id, detail) => v => v.some(r => Array.isArray(r) && r[0] === tag && r[1] === id && (detail === undefined || r[2] === detail));
+  const frozen = "policy.frozen";
+  await write("open legacy policy issue", alice, C.openIssueProgram(ISSUE, frozen, policyGid, "Frozen", "approval", ["yes"], [A]), has("opened"));
+  await write("legacy consent start", alice, consent(frozen, "start", [0, 40]), outcome("consent-started", frozen));
+  await read("legacy policy remains frozen and final", C.readProgram(ISSUE, "issueOf", [q(frozen)]),
+    ([i]) => i?.consent?.policy?.version === "consent-policy/1" &&
+      i.consent.policy.rollPolicy === "frozen" && i.consent.policy.reobject === false &&
+      JSON.stringify(i.consent.openingRoll) === JSON.stringify(i.consent.roll));
+  await write("frozen enrollment refused", alice, consent(frozen, "enroll", [B]), has("gov-error"));
+  await write("legacy first objection", alice, consent(frozen, "object", ["first"]), outcome("consent-response", frozen, A));
+  await write("legacy resolution", alice, consent(frozen, "resolve", ["resolved"]), outcome("consent-response", frozen, A));
+  await write("legacy reobjection refused", alice, consent(frozen, "object", ["again"]), has("gov-error"));
+  await read("legacy history and roll unchanged by refusal", C.readProgram(ISSUE, "issueOf", [q(frozen)]),
+    ([i]) => i?.consent?.history?.map(x => x.kind).join(",") === "object,resolve" &&
+      Object.keys(i.consent.roll).length === 1 && i.consent.roll[A] === true &&
+      i.consent.rollHistory.length === 0 && i.consent.responseReserve === 0);
+
+  const policyOnly = "policy.only";
+  await write("open policy-only compatibility issue", alice, C.openIssueProgram(ISSUE, policyOnly, policyGid, "Policy only", "approval", ["yes"], [A]), has("opened"));
+  await write("policy-only compatibility start", alice, consent(policyOnly, "start", [0, 20, {version:"consent-policy/1", rollPolicy:"open", reobject:true}]), outcome("consent-started", policyOnly));
+  await read("policy-only defaults to snapshot without lock", C.readProgram(ISSUE, "issueOf", [q(policyOnly)]),
+    ([i]) => i?.consent?.policy?.rollPolicy === "open" && i.consent.policy.reobject === true &&
+      i.consent.policy.freezeArgs === false && i.consent.freezeArgs === false && i.consent.argsAt?.status === "absent");
+
+  const open = "policy.open";
+  const policy = {version:"consent-policy/1", rollPolicy:"open", reobject:true};
+  await write("open combined arguments board", alice, C.openIssueProgram(ISSUE, open + ".args", policyGid, "Combined arguments", "args", [], [A,B]), has("opened"));
+  await write("combined early argument", bob, self(ISSUE, "addOption", [open + ".args", "early"]), has("option"));
+  await write("open explicit policy issue", alice, C.openIssueProgram(ISSUE, open, policyGid, "Open", "approval", ["yes"], [A]), has("opened"));
+  await write("unknown policy version refused", alice, consent(open, "start", [0, 60, {...policy, version:"unknown"}]), has("gov-error"));
+  await write("unknown roll policy refused", alice, consent(open, "start", [0, 60, {...policy, rollPolicy:"other"}]), has("gov-error"));
+  await write("nonboolean reobject refused", alice, consent(open, "start", [0, 60, {...policy, reobject:"true"}]), has("gov-error"));
+  await write("unknown policy field refused", alice, consent(open, "start", [0, 60, {...policy, extra:true}]), has("gov-error"));
+  await write("non-opener policy start refused", bob, consent(open, "start", [0, 60, policy]), has("gov-error"));
+  await read("invalid starts leave no round", C.readProgram(ISSUE, "issueOf", [q(open)]),
+    ([i]) => i?.status === "open" && !i.consent);
+  const combinedPolicy = {...policy, freezeArgs:true};
+  await write("combined unknown field refused", alice, consent(open, "start", [0, 60, {...combinedPolicy, extra:true}]), has("gov-error"));
+  await write("combined nonboolean lock refused", alice, consent(open, "start", [0, 60, {...combinedPolicy, freezeArgs:"true"}]), has("gov-error"));
+  await read("invalid combined starts leave board and round untouched", C.readProgram(ISSUE, "issueOf", [q(open + ".args")]),
+    ([i]) => i?.status === "open" && !i.frozenByConsent && JSON.stringify(i.options) === '["early"]');
+  await write("open roll explicit consent start", alice, consent(open, "start", [0, 60, combinedPolicy]), outcome("consent-started", open));
+  let combinedAt;
+  await read("combined policy and opening snapshot committed together", C.readProgram(ISSUE, "issueOf", [q(open)]), ([i]) => {
+    const r = i?.consent;
+    combinedAt = r?.argsAt;
+    return r?.policy?.version === "consent-policy/1" && r.policy.rollPolicy === "open" &&
+      r.policy.reobject === true && r.policy.freezeArgs === true && r.freezeArgs === true &&
+      combinedAt?.status === "recorded" && combinedAt.count === 1 && combinedAt.opener === A && /^[a-f0-9]{64}$/.test(combinedAt.hash);
+  });
+  await read("combined board locked", C.readProgram(ISSUE, "issueOf", [q(open + ".args")]),
+    ([i]) => i?.status === "locked" && i.frozenByConsent === open);
+  await write("combined locked board refuses append", bob, self(ISSUE, "addOption", [open + ".args", "late"]), has("gov-error"));
+  await write("policy rewrite refused", alice, consent(open, "start", [0, 60, {...policy, reobject:false}]), has("gov-error"));
+  await write("self enrollment refused", bob, consent(open, "enroll", [B]), has("gov-error"));
+  await write("unadmitted signer refused", bob, consent(open, "object", ["too early"]), has("gov-error"));
+  await write("opener admits signer", alice, consent(open, "enroll", [B]), outcome("consent-enrolled", open, B));
+  await write("duplicate admission refused", alice, consent(open, "enroll", [B]), has("gov-error"));
+  await write("ordinary roll rewrite refused", alice, self(ISSUE, "setRoll", [open, {[B]:true}]), has("gov-error"));
+  await read("opening provenance and admission evidence", C.readProgram(ISSUE, "issueOf", [q(open)]), ([i]) => {
+    const r = i?.consent;
+    return r?.policy?.rollPolicy === "open" && r.policy.reobject === true &&
+      Object.keys(r.openingRoll).length === 1 && r.openingRoll[A] === true &&
+      Object.keys(r.roll).length === 2 && r.roll[B] === true &&
+      Object.keys(i.voters).length === 1 && i.voters[A] === true &&
+      r.rollHistory.length === 1 && r.rollHistory[0].author === A &&
+      r.rollHistory[0].member === B && r.rollHistory[0].kind === "enroll" &&
+      r.rollHistory[0].seq === 1 && Number.isSafeInteger(r.rollHistory[0].height) &&
+      r.responseReserve === 6 && r.history.length === 0;
+  });
+  await write("admitted signer abstains", bob, consent(open, "abstain", [""]), outcome("consent-response", open, B));
+  await write("admitted signer objects after abstention", bob, consent(open, "object", ["first concern"]), outcome("consent-response", open, B));
+  await write("admitted signer resolves", bob, consent(open, "resolve", ["first resolved"]), outcome("consent-response", open, B));
+  await write("explicit reobjection accepted", bob, consent(open, "object", ["new concern"]), outcome("consent-response", open, B));
+  await write("standing objection cannot be overwritten", bob, consent(open, "object", ["overwrite"]), has("gov-error"));
+  await write("original signer retains right to object", alice, consent(open, "object", ["original concern"]), outcome("consent-response", open, A));
+  await write("original signer withdraws", alice, consent(open, "withdraw", ["withdrawn"]), outcome("consent-response", open, A));
+  const beforeFinish = await read("append-only response and roll histories with reserved closure capacity",
+    C.readProgram(ISSUE, "issueOf", [q(open)]), ([i]) => {
+      const r = i?.consent;
+      return r?.history?.map(x => x.kind).join(",") === "abstain,object,resolve,object,object,withdraw" &&
+        r.history[1].reason === "first concern" && r.history[3].reason === "new concern" &&
+        r.history.slice(0,4).every(x => x.author === B) && r.history.slice(4).every(x => x.author === A) &&
+        Object.keys(r.standing).length === 1 && r.standing[B] === "new concern" &&
+        r.rollHistory.length === 1 && r.responseReserve === 1;
+    });
+  const target = beforeFinish?.[0]?.consent?.until;
+  if (Number.isSafeInteger(target)) {
+    const started = Date.now();
+    let highest = -1, lastProgress = started;
+    while (Date.now() - started < 180_000) {
+      const status = await (await fetch(NODE + "/api/status")).json();
+      const h = status.latestBlockNumber;
+      if (Number.isSafeInteger(h) && h >= target) break;
+      if (Number.isSafeInteger(h) && h > highest) { highest = h; lastProgress = Date.now(); }
+      if (Date.now() - lastProgress > 20_000) break;
+      await sleep(1000);
+    }
+    await write("finish open roll at actual deadline", bob, consent(open, "finish", []),
+      outcome("consent-finished", open, "objection-outstanding"));
+    await read("effective counts and preserved objection at close", C.readProgram(ISSUE, "issueOf", [q(open)]), ([i]) => {
+      const r = i?.consent;
+      return i?.status === "closed" && r?.closed === true && r.responded === 2 && r.eligible === 2 &&
+        r.outcome === "objection-outstanding" && r.standing[B] === "new concern" &&
+        JSON.stringify(r.openingRoll) === JSON.stringify(beforeFinish[0].consent.openingRoll) &&
+        JSON.stringify(r.rollHistory) === JSON.stringify(beforeFinish[0].consent.rollHistory) &&
+        JSON.stringify(r.history) === JSON.stringify(beforeFinish[0].consent.history);
+    });
+    await write("closed round refuses resolution", bob, consent(open, "resolve", ["late"]), has("gov-error"));
+    await read("combined finish releases the board", C.readProgram(ISSUE, "issueOf", [q(open + ".args")]),
+      ([i]) => i?.status === "open" && !i.frozenByConsent && JSON.stringify(i.options) === '["early"]');
+    await write("combined board accepts argument after finish", bob, self(ISSUE, "addOption", [open + ".args", "after"]), has("option"));
+    await read("combined snapshot and policy survive closure and append", C.readProgram(ISSUE, "issueOf", [q(open)]),
+      ([i]) => !!combinedAt && i?.consent?.argsAt?.hash === combinedAt.hash &&
+        i.consent.argsAt.count === combinedAt.count && i.consent.policy.freezeArgs === true &&
+        i.consent.policy.rollPolicy === "open" && i.consent.policy.reobject === true);
+  } else {
+    fail++; console.log("FAIL missing valid consent deadline");
+  }
+
   const token = "b".repeat(32);
   await write("open decision", alice, C.openIssueProgram(ISSUE, "grant", gid, "Decision", "approval", ["yes"], [A, B]), has("opened"));
   await write("record action", alice, self(ISSUE, "propose", ["grant", {phase:"decided", actions:["review"]}]), has("proposed"));

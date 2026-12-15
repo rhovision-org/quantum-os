@@ -1274,11 +1274,13 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
       for (@height, @timestamp, @shard <- b) {
         let @r <- i.getOrElse("consent", {}) in {
           match [verb, args] {
-            ["start", [index /\ Int, blocks /\ Int, {"freezeArgs": freeze}]] => {
-              match [i.get("by") == me and i.get("status") == "open" and (freeze == true or freeze == false),
+            ["start", [index /\ Int, blocks /\ Int,
+              {"version": "consent-policy/1", "rollPolicy": rollPolicy /\ String, "reobject": reobject, "freezeArgs": freeze}]] => {
+              match [i.get("by") == me and i.get("status") == "open",
                      i.get("mode") == "approval" and i.get("ballots") == {} and i.get("guests") == {} and r == {},
                      i.get("voters") != {} and i.get("voters").keys().toList().length() <= 128 and index >= 0 and index < 64 and blocks >= 1 and blocks <= 100,
-                     i.get("results").getOrElse(me, Nil) == Nil or i.get("results").getOrElse(me, Nil) == {"phase": "deliberate"} or i.get("results").getOrElse(me, Nil) == {"phase": "vote"} or i.get("results").getOrElse(me, Nil) == {"phase": "deliberate", "hold": true}] {
+                     (rollPolicy == "frozen" or rollPolicy == "open") and (reobject == true or reobject == false) and (freeze == true or freeze == false) and
+                     (i.get("results").getOrElse(me, Nil) == Nil or i.get("results").getOrElse(me, Nil) == {"phase": "deliberate"} or i.get("results").getOrElse(me, Nil) == {"phase": "vote"} or i.get("results").getOrElse(me, Nil) == {"phase": "deliberate", "hold": true})] {
                 [true, true, true, true] => {
                   new found in {
                     pickCouncilAction!(i.get("options"), index, *found) |
@@ -1287,7 +1289,11 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
                         Nil => { ret!((i, ("gov-error", "no such consent proposal", iid))) }
                         _ => {
                           ret!((i.set("consent", {"proposal": proposal, "until": height + blocks,
-                            "roll": i.get("voters"), "freezeArgs": freeze, "history": [], "responses": {}, "standing": {}, "closed": false,
+                            "policy": {"version": "consent-policy/1", "rollPolicy": rollPolicy, "reobject": reobject, "freezeArgs": freeze},
+                            "freezeArgs": freeze,
+                            "openingRoll": i.get("voters"), "roll": i.get("voters"), "rollHistory": [],
+                            "responseReserve": 3 * i.get("voters").keys().toList().length(),
+                            "history": [], "responses": {}, "standing": {}, "closed": false,
                             "outcome": "pending"}), ("consent-started", iid)))
                         }
                       }
@@ -1297,35 +1303,81 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
                 _ => { ret!((i, ("gov-error", "consent needs the opener, a proposal and an empty approval instrument", iid))) }
               }
             }
+            ["enroll", [addr /\ String]] => {
+              let @roll <- r.getOrElse("roll", {}) in {
+                let @log <- r.getOrElse("rollHistory", []) in {
+                  let @reserve <- r.getOrElse("responseReserve", 0) in {
+                    match [i.get("by") == me and r.getOrElse("closed", true) == false
+                           and height < r.getOrElse("until", 0),
+                           r.getOrElse("policy", {}).getOrElse("rollPolicy", "frozen") == "open",
+                           addr.length() >= 24 and addr.length() <= 64 and roll.contains(addr) == false
+                             and roll.keys().toList().length() < 128,
+                           r.getOrElse("history", []).length() + log.length() + reserve + 4 <= 512] {
+                      [true, true, true, true] => {
+                        ret!((i.set("consent", r.set("roll", roll.set(addr, true))
+                          .set("rollHistory", log ++ [{"author": me, "kind": "enroll", "member": addr,
+                            "height": height, "seq": log.length() + 1}])
+                          .set("responseReserve", reserve + 3)), ("consent-enrolled", iid, addr)))
+                      }
+                      _ => { ret!((i, ("gov-error", "consent enrollment is unauthorized, closed, frozen or at capacity", iid))) }
+                    }
+                  }
+                }
+              }
+            }
             [op /\ String, [reason /\ String]] => {
               let @standing <- r.getOrElse("standing", {}) in {
                 let @history <- r.getOrElse("history", []) in {
                   match [r.getOrElse("closed", true) == false and height < r.getOrElse("until", 0),
                          r.getOrElse("roll", {}).contains(me),
-                         history.length() < 512 and reason.length() <= 2048] {
+                         history.length() + r.getOrElse("rollHistory", []).length() < 512 and reason.length() <= 2048] {
                     [true, true, true] => {
                       let @entry <- {"author": me, "kind": op, "reason": reason, "height": height} in {
-                        match [op, standing.contains(me), reason.length() > 0, r.get("responses").getOrElse(me, "silent") == "silent" or r.get("responses").getOrElse(me, "silent") == "abstain", r.get("responses").getOrElse(me, "silent") == "silent"] {
-                          ["object", false, true, true, _] => {
+                        let @previous <- r.get("responses").getOrElse(me, "silent") in {
+                        let @reserve <- r.getOrElse("responseReserve", 0) in {
+                        match [op, standing.contains(me), reason.length() > 0, previous] {
+                          ["object", false, true, "silent"] => {
                             ret!((i.set("consent", r.set("standing", standing.set(me, reason))
-                              .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))),
-                              ("consent-response", iid, me)))
+                              .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))
+                              .set("responseReserve", reserve - 2)), ("consent-response", iid, me)))
                           }
-                          ["resolve", true, true, _, _] => {
+                          ["object", false, true, "abstain"] => {
+                            ret!((i.set("consent", r.set("standing", standing.set(me, reason))
+                              .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))
+                              .set("responseReserve", reserve - 1)), ("consent-response", iid, me)))
+                          }
+                          ["object", false, true, prior] => {
+                            match [(prior == "resolve" or prior == "withdraw"),
+                                   r.getOrElse("policy", {}).getOrElse("reobject", false),
+                                   history.length() + r.getOrElse("rollHistory", []).length() + reserve + 2 <= 512] {
+                              [true, true, true] => {
+                                ret!((i.set("consent", r.set("standing", standing.set(me, reason))
+                                  .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))
+                                  .set("responseReserve", reserve + 1)), ("consent-response", iid, me)))
+                              }
+                              _ => { ret!((i, ("gov-error", "invalid consent response or outstanding objection", iid))) }
+                            }
+                          }
+                          ["resolve", true, true, _] => {
                             ret!((i.set("consent", r.set("standing", standing.delete(me))
-                              .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))),
+                              .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))
+                              .set("responseReserve", reserve - 1)),
                               ("consent-response", iid, me)))
                           }
-                          ["withdraw", true, _, _, _] => {
+                          ["withdraw", true, _, _] => {
                             ret!((i.set("consent", r.set("standing", standing.delete(me))
-                              .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))),
+                              .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))
+                              .set("responseReserve", reserve - 1)),
                               ("consent-response", iid, me)))
                           }
-                          ["abstain", false, false, _, true] => {
+                          ["abstain", false, false, "silent"] => {
                             ret!((i.set("consent", r.set("history", history ++ [entry])
-                              .set("responses", r.get("responses").set(me, op))), ("consent-response", iid, me)))
+                              .set("responses", r.get("responses").set(me, op))
+                              .set("responseReserve", reserve - 1)), ("consent-response", iid, me)))
                           }
                           _ => { ret!((i, ("gov-error", "invalid consent response or outstanding objection", iid))) }
+                        }
+                        }
                         }
                       }
                     }
@@ -1392,10 +1444,21 @@ const COUNCIL_DISPATCH = String.raw`        ["commitment", [iid /\ String, op, a
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
             i => {
               new answer in {
-                // Compatibility arity: proposed lightweight default, pending team concurrence.
+                // Normalize only exact supported start shapes. Unknown fields,
+                // versions and values reach the strict helper and are refused.
+                // Compatibility defaults remain provisional: frozen, final, no lock.
                 match [op, args] {
                   ["start", [index, blocks]] => {
-                    councilConsent!(me, iid, op, [index, blocks, {"freezeArgs": false}], i, *answer)
+                    councilConsent!(me, iid, op, [index, blocks,
+                      {"version": "consent-policy/1", "rollPolicy": "frozen", "reobject": false, "freezeArgs": false}], i, *answer)
+                  }
+                  ["start", [index, blocks, {"freezeArgs": freeze}]] => {
+                    councilConsent!(me, iid, op, [index, blocks,
+                      {"version": "consent-policy/1", "rollPolicy": "frozen", "reobject": false, "freezeArgs": freeze}], i, *answer)
+                  }
+                  ["start", [index, blocks, {"version": "consent-policy/1", "rollPolicy": rp, "reobject": ro}]] => {
+                    councilConsent!(me, iid, op, [index, blocks,
+                      {"version": "consent-policy/1", "rollPolicy": rp, "reobject": ro, "freezeArgs": false}], i, *answer)
                   }
                   _ => { councilConsent!(me, iid, op, args, i, *answer) }
                 } |
@@ -1667,7 +1730,7 @@ ${v5 ? ROUND_GUARD : ""}            i => {
       state!(s) | ownerIdx!(idx) |
       match [verb, args] {
         // -> rho:gov:tally arg 1
-${v5 ? '        ["sealedSupported", []] => { ret!(true) }\n        ["commitmentsSupported", []] => { ret!(true) }\n        ["consentSupported", []] => { ret!(true) }\n        ["consentArgsPolicySupported", []] => { ret!(true) }\n' : ""}        ["ballotsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("ballots", {})) }
+${v5 ? '        ["sealedSupported", []] => { ret!(true) }\n        ["commitmentsSupported", []] => { ret!(true) }\n        ["consentSupported", []] => { ret!(true) }\n        ["consentArgsPolicySupported", []] => { ret!(true) }\n        ["consentPolicySupported", []] => { ret!(true) }\n        ["consentCombinedPolicySupported", []] => { ret!(true) }\n' : ""}        ["ballotsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("ballots", {})) }
         ["votersOf",  [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("voters", {}).keys().toList()) }
         ["guestsOf",  [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("guests", {}).keys().toList()) }
         ["optionsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("options", [])) }
