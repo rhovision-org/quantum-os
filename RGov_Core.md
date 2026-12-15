@@ -533,3 +533,7 @@ this design steers around are laws 38 and 40 in
 a `for` that matches no datum reports no error, and a call at the wrong arity does nothing.
 
 Off-chain semantics: [Governance.md](Governance.md) · [`gov.ts`](packages/browser/src/gov.ts).
+
+## Council consent arguments policy (Issue/5 candidate)
+
+See [the proposed snapshot and optional lock ABI](docs/council-arguments-policy.md).

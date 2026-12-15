@@ -137,7 +137,7 @@ if (council) {
   const q = JSON.stringify;
   const has = tag => values => values.some(v => Array.isArray(v) && v[0] === tag);
   const self = (uri, verb, args) => C.writeProgram(uri, "self", verb, args.map(q));
-  for (const [uri, probe] of [[GROUP, "exit"], [ISSUE, "sealed"], [ISSUE, "commitments"], [ISSUE, "consent"]]) {
+  for (const [uri, probe] of [[GROUP, "exit"], [ISSUE, "sealed"], [ISSUE, "commitments"], [ISSUE, "consent"], [ISSUE, "consentArgsPolicy"]]) {
     await read(probe, C.readProgram(uri, probe + "Supported", []), v => v[0] === true);
   }
   const gid = "exit-test";
@@ -152,7 +152,7 @@ if (council) {
   const board = "consent.args";
   await write("open arguments", alice, C.openIssueProgram(ISSUE, board, gid, "Arguments", "args", [], [A, B]), has("opened"));
   await write("early argument", bob, self(ISSUE, "addOption", [board, "early"]), has("option"));
-  for (const [verb, mode, args] of [["sealed", "estimate", ["a".repeat(32), 20, 20]], ["consent", "approval", [0, 40]]]) {
+  for (const [verb, mode, args] of [["sealed", "estimate", ["a".repeat(32), 20, 20]], ["consent", "approval", [0, 40, {freezeArgs:true}]]]) {
     await write("open " + verb, alice, C.openIssueProgram(ISSUE, verb, gid, verb, mode, ["yes"], [A, B]), has("opened"));
     await write("start " + verb, alice, self(ISSUE, verb, [verb, "start", args]), has(verb + "-started"));
     await write("refuse option during " + verb, bob, self(ISSUE, "addOption", [verb, "late"]), has("gov-error"));
@@ -162,13 +162,85 @@ if (council) {
   await write("second client cannot append to the paired board", bob, self(ISSUE, "addOption", [board, "late"]),
     v => v.some(row => row[0] === "gov-error" && row[1] === "arguments frozen by consent"));
   await read("paired board retains only the early argument", C.readProgram(ISSUE, "issueOf", [q(board)]),
-    ([g]) => g?.status === "closed" && g.frozenByConsent === "consent" && JSON.stringify(g.options) === '["early"]');
+    ([g]) => g?.status === "locked" && g.frozenByConsent === "consent" && JSON.stringify(g.options) === '["early"]');
   await write("open conflicting board", bob, C.openIssueProgram(ISSUE, "other.args", gid, "Other", "args", [], [B]), has("opened"));
   await write("open conflicting decision", alice, C.openIssueProgram(ISSUE, "other", gid, "Other", "approval", ["yes"], [A]), has("opened"));
-  await write("refuse cross-owner freeze", alice, self(ISSUE, "consent", ["other", "start", [0, 40]]), has("gov-error"));
+  await write("refuse cross-owner freeze", alice, self(ISSUE, "consent", ["other", "start", [0, 40, {freezeArgs:true}]]), has("gov-error"));
   await read("failed start leaves no round", C.readProgram(ISSUE, "issueOf", [q("other")]),
     ([g]) => g?.status === "open" && !g.consent);
   await write("other board remains editable", bob, self(ISSUE, "addOption", ["other.args", "ok"]), has("option"));
+  // Same group, different board opener: no lock authority is inferred,
+  // but the public snapshot can still be taken without blocking consent.
+  await write("cross-owner snapshot without lock", alice, self(ISSUE, "consent", ["other", "start", [0, 40, {freezeArgs:false}]]), has("consent-started"));
+  let snapshot;
+  await read("record public opening snapshot", C.readProgram(ISSUE, "issueOf", [q("other")]), ([g]) => {
+    snapshot=g?.consent?.argsAt;
+    return g?.consent?.freezeArgs === false && snapshot?.status === "recorded" &&
+      snapshot.count === 1 && snapshot.opener === B && /^[a-f0-9]{64}$/.test(snapshot.hash);
+  });
+  await read("snapshot hash matches native ordered-value encoding",
+    'new return, hash(`rho:crypto:sha256Hash`), h in { hash!(' +
+      q(["rhogov-args-at/1", "other.args", gid, B, ["ok"]]) +
+      '.toByteArray(), *h) | for (@digest <- h) { return!(digest.bytesToHex()) } }',
+    ([digest]) => !!snapshot && digest === snapshot.hash);
+  await write("later argument remains allowed", bob, self(ISSUE, "addOption", ["other.args", "later"]), has("option"));
+  await read("snapshot immutable after append", C.readProgram(ISSUE, "issueOf", [q("other")]),
+    ([g]) => !!snapshot && g?.consent?.argsAt?.hash === snapshot.hash && g.consent.argsAt.count === 1);
+  await read("open board contains both arguments", C.readProgram(ISSUE, "issueOf", [q("other.args")]),
+    ([g]) => g?.status === "open" && JSON.stringify(g.options) === '["ok","later"]');
+  await write("refuse policy rewrite", alice, self(ISSUE, "consent", ["other", "start", [0, 40, {freezeArgs:true}]]), has("gov-error"));
+  await read("selected policy unchanged", C.readProgram(ISSUE, "issueOf", [q("other")]),
+    ([g]) => g?.consent?.freezeArgs === false);
+  await write("open standalone", alice, C.openIssueProgram(ISSUE, "standalone", gid, "Standalone", "approval", ["yes"], [A]), has("opened"));
+  await write("refuse explicit lock of absent board", alice, self(ISSUE, "consent", ["standalone", "start", [0, 2, {freezeArgs:true}]]), has("gov-error"));
+  await write("refuse malformed policy", alice, self(ISSUE, "consent", ["standalone", "start", [0, 2, {freezeArgs:"false"}]]), has("gov-error"));
+  await write("refuse non-opener policy", bob, self(ISSUE, "consent", ["standalone", "start", [0, 2, {freezeArgs:false}]]), has("gov-error"));
+  await write("legacy arity standalone (proposed off)", alice, self(ISSUE, "consent", ["standalone", "start", [0, 2]]), has("consent-started"));
+  await read("absence distinguished from empty snapshot", C.readProgram(ISSUE, "issueOf", [q("standalone")]),
+    ([g]) => g?.consent?.freezeArgs === false && g.consent.argsAt?.status === "absent" && !("hash" in g.consent.argsAt));
+  await write("open wrong group board", bob, C.openIssueProgram(ISSUE, "mismatch.args", "unrelated", "Unrelated", "args", ["unrelated"], [B]), has("opened"));
+  await write("open mismatch decision", alice, C.openIssueProgram(ISSUE, "mismatch", gid, "Mismatch", "approval", ["yes"], [A]), has("opened"));
+  await write("wrong group does not block snapshot-only consent", alice, self(ISSUE, "consent", ["mismatch", "start", [0, 2, {freezeArgs:false}]]), has("consent-started"));
+  await read("unpaired board is not misattributed", C.readProgram(ISSUE, "issueOf", [q("mismatch")]),
+    ([g]) => g?.consent?.argsAt?.status === "unpaired" && !("hash" in g.consent.argsAt));
+  await write("open short lock board", alice, C.openIssueProgram(ISSUE, "short.args", gid, "Short", "args", [], [A, B]), has("opened"));
+  await write("open short lock decision", alice, C.openIssueProgram(ISSUE, "short", gid, "Short", "approval", ["yes"], [A, B]), has("opened"));
+  await write("start short lock", alice, self(ISSUE, "consent", ["short", "start", [0, 2, {freezeArgs:true}]]), has("consent-started"));
+  await read("empty board has explicit hash/count", C.readProgram(ISSUE, "issueOf", [q("short")]),
+    ([g]) => g?.consent?.argsAt?.status === "recorded" && g.consent.argsAt.count === 0 && /^[a-f0-9]{64}$/.test(g.consent.argsAt.hash));
+  await write("no late argument during short lock", bob, self(ISSUE, "addOption", ["short.args", "late"]), has("gov-error"));
+  await write("second block advance", bob, self(ISSUE, "addOption", ["other.args", "advance"]), has("option"));
+  await write("finish short lock with zero responses", alice, self(ISSUE, "consent", ["short", "finish", []]), has("consent-finished"));
+  await read("zero turnout remains explicit", C.readProgram(ISSUE, "issueOf", [q("short")]),
+    ([g]) => g?.consent?.responded === 0 && g.consent.eligible === 2 && g.consent.outcome === "safe-enough-to-try");
+  await read("consent finish releases only its lock", C.readProgram(ISSUE, "issueOf", [q("short.args")]),
+    ([g]) => g?.status === "open" && !("frozenByConsent" in g));
+  await write("discussion resumes after finish", bob, self(ISSUE, "addOption", ["short.args", "after"]), has("option"));
+  await read("finished round snapshot unchanged", C.readProgram(ISSUE, "issueOf", [q("short")]),
+    ([g]) => g?.consent?.closed === true && g.consent.argsAt?.count === 0);
+  // Concurrent appends and start share the same contract state cell. Either
+  // execution order is valid, but no recorded argument may disappear.
+  await write("open concurrent board", alice, C.openIssueProgram(ISSUE, "race.args", gid, "Race", "args", [], [A, B]), has("opened"));
+  await write("open concurrent decision", alice, C.openIssueProgram(ISSUE, "race", gid, "Race", "approval", ["yes"], [A, B]), has("opened"));
+  await Promise.all([
+    write("concurrent snapshot-only start", alice, self(ISSUE, "consent", ["race", "start", [0, 40, {freezeArgs:false}]]), has("consent-started")),
+    write("concurrent argument append", bob, self(ISSUE, "addOption", ["race.args", "racing"]), has("option")),
+  ]);
+  let raceSnapshot;
+  await read("concurrent snapshot is a valid pre/post prefix", C.readProgram(ISSUE, "issueOf", [q("race")]),
+    ([g]) => {
+      raceSnapshot=g?.consent?.argsAt;
+      return raceSnapshot?.status === "recorded" && [0,1].includes(raceSnapshot.count);
+    });
+  await read("concurrent append is never lost", C.readProgram(ISSUE, "issueOf", [q("race.args")]),
+    ([g]) => g?.status === "open" && JSON.stringify(g.options) === '["racing"]');
+  if (raceSnapshot) {
+    await read("concurrent snapshot matches exactly its prefix",
+      'new return, hash(`rho:crypto:sha256Hash`), h in { hash!(' +
+        q(["rhogov-args-at/1", "race.args", gid, A, ["racing"].slice(0,raceSnapshot.count)]) +
+        '.toByteArray(), *h) | for (@digest <- h) { return!(digest.bytesToHex()) } }',
+      ([digest]) => digest === raceSnapshot.hash);
+  }
   const token = "b".repeat(32);
   await write("open decision", alice, C.openIssueProgram(ISSUE, "grant", gid, "Decision", "approval", ["yes"], [A, B]), has("opened"));
   await write("record action", alice, self(ISSUE, "propose", ["grant", {phase:"decided", actions:["review"]}]), has("proposed"));
