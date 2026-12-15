@@ -1,0 +1,100 @@
+// types.ts — shapes for the state-management specification registry.
+//
+// This directory is test-only: the app never imports it. The registry pins the
+// normative clauses in docs/state-management.md to evidence, gaps and decidable
+// checks so the specification cannot silently drift from itself or overclaim.
+
+export type ClauseGroup = "L" | "P" | "U" | "C" | "T";
+
+export type ConformanceVerdict = "met" | "partial" | "violated" | "unverified";
+
+export type EvidenceKind = "check" | "test" | "inspection" | "proof";
+
+/** A file and a literal that must occur exactly once in it (T-LOCATE). */
+export interface TestLocator {
+  file: string;
+  contains: string;
+}
+
+export interface Clause {
+  id: string;
+  title: string;
+  group: ClauseGroup;
+  statement: string;
+  dependsOn?: string[];
+}
+
+export interface ConformanceRecord {
+  clauseId: string;
+  verdict: ConformanceVerdict;
+  kind: EvidenceKind;
+  /** Required for `met`; may be present for other verdicts. */
+  checkIds?: string[];
+  locators?: TestLocator[];
+  note?: string;
+}
+
+export interface GapRecord {
+  id: string;
+  clauses: string[];
+  summary: string;
+  consequence: string;
+  /** Negative evidence: a locator showing the observed violation. */
+  locator: TestLocator;
+  resolution?: string;
+}
+
+export interface Exemption {
+  reason: string;
+  owner: string;
+  paths: string[];
+}
+
+export interface CheckSpec {
+  id: string;
+  title: string;
+  /** The finite predicate this check decides — no more. */
+  predicate: string;
+  scope: string[];
+  /**
+   * `whole-clause` is the only coverage that may support a `met` verdict;
+   * `partial` checks can only inform `partial` or gaps.
+   */
+  coverage: "whole-clause" | "partial";
+  covers: string[];
+  exemptions: Exemption[];
+}
+
+export interface StorageKeySpec {
+  /** Exact key, or a prefix ending in `*`. */
+  pattern: string;
+  scope: "per-room" | "per-browser" | "session";
+  role: string;
+  /** Files permitted to read/write this key. */
+  owners: string[];
+  /** Atomic-unit / multi-key exception description, when applicable. */
+  atomicUnit?: string;
+}
+
+export interface MirrorPair {
+  canonical: string;
+  port: string;
+  parityTest?: TestLocator;
+  note: string;
+}
+
+export interface AliasBanConfig {
+  paths: string[];
+  patterns: string[];
+  note: string;
+}
+
+export interface SpecScopeConfig {
+  pureModules: string[];
+  forbiddenPureImports: string[];
+  storageScanRoots: string[];
+  storageKeys: StorageKeySpec[];
+  mirrors: MirrorPair[];
+  aliasBan: AliasBanConfig;
+  retiredClauseIds: string[];
+}
