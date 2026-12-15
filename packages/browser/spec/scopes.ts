@@ -1,0 +1,120 @@
+// scopes.ts — declared owners, pure modules, storage keys, mirrors, alias ban.
+
+import type { SpecScopeConfig } from "./types.js";
+
+const APP = "packages/browser/src/app.ts";
+
+export const SCOPE: SpecScopeConfig = {
+  // Syntactically pure modules (no direct ambient storage/network/clock/random
+  // calls, no mutable module-level bindings, no imports of state owners).
+  // This is the finite predicate of check `purity`, not semantic purity.
+  pureModules: [
+    "packages/browser/src/qos-kernel.ts",
+    "packages/browser/src/qos-scheduler.ts",
+    "packages/browser/src/qos-syscall-journal.ts",
+    "packages/browser/src/probe.ts",
+    "packages/browser/src/polls.ts",
+    "packages/browser/src/gov.ts",
+    "packages/browser/src/room-names.ts",
+    "packages/browser/src/chain-channel.ts",
+    "packages/browser/src/lemma-parse.ts",
+  ],
+  forbiddenPureImports: [
+    "./app.js",
+    "./peer.js",
+    "./settings.js",
+    "./calls.js",
+    "./record.js",
+    "./attachments.js",
+    "./palette.js",
+    "./posix-net.js",
+  ],
+  storageScanRoots: [
+    "packages/browser/src",
+    "scripts/qos-cli",
+    "packages/signaling/src",
+  ],
+  storageKeys: [
+    // Per-room browser records (owner: app.ts)
+    { pattern: "qos-lemmas-*", scope: "per-room", role: "lemma store", owners: [APP] },
+    { pattern: "qos-library-*", scope: "per-room", role: "library index/held/seen", owners: [APP] },
+    { pattern: "qos-polls-*", scope: "per-room", role: "polls", owners: [APP] },
+    { pattern: "qos-groups-*", scope: "per-room", role: "governance groups", owners: [APP] },
+    { pattern: "qos-retracted-*", scope: "per-room", role: "retraction tombstones", owners: [APP] },
+    { pattern: "qos-currencies-*", scope: "per-room", role: "note currencies issued", owners: [APP] },
+    { pattern: "qos-notes-*", scope: "per-room", role: "held notes", owners: [APP] },
+    { pattern: "qos-receipts-*", scope: "per-room", role: "redemption receipts", owners: [APP] },
+    { pattern: "qos-redemptions-*", scope: "per-room", role: "issuer redemptions honored", owners: [APP] },
+    { pattern: "qos-known-currencies-*", scope: "per-room", role: "known currency registry", owners: [APP] },
+    { pattern: "qos-series-terms-*", scope: "per-room", role: "terms-stamped series", owners: [APP] },
+    { pattern: "qos-accepted-terms-*", scope: "per-room", role: "accepted terms", owners: [APP] },
+    { pattern: "qos-locked-notes-*", scope: "per-room", role: "rendezvous-locked notes", owners: [APP] },
+    { pattern: "qos-ignored-sync-*", scope: "per-room", role: "probe-ignored peers", owners: [APP] },
+    { pattern: "qos-channel-subs-*", scope: "per-room", role: "channel subscriptions", owners: [APP] },
+    { pattern: "qos-dyncap-chains-*", scope: "per-room", role: "dyncap TOFU chains", owners: [APP] },
+    { pattern: "qos-chat-*", scope: "per-room", role: "chat transcript", owners: [APP] },
+    { pattern: "qos-wiki-*", scope: "per-room", role: "wiki pages/proposals", owners: [APP] },
+    { pattern: "qos-estimate-*", scope: "per-room", role: "estimate round", owners: [APP] },
+    { pattern: "qos-ideation-*", scope: "per-room", role: "sealed ideation", owners: [APP] },
+    { pattern: "qos-consent-*", scope: "per-room", role: "room consent", owners: [APP] },
+    { pattern: "qos-evidence-*", scope: "per-room", role: "deliberation evidence", owners: [APP] },
+    // Per-browser records
+    { pattern: "qos-name", scope: "per-browser", role: "display name", owners: [APP] },
+    { pattern: "qos-dyncap-state", scope: "per-browser", role: "dyncap identity seed/seq", owners: [APP, "packages/browser/src/peer.ts"] },
+    { pattern: "qos-macros", scope: "per-browser", role: "user macros", owners: [APP] },
+    { pattern: "qos-macro-tombstones", scope: "per-browser", role: "macro retractions", owners: [APP] },
+    { pattern: "qos-joined-rooms", scope: "per-browser", role: "joined room tabs", owners: [APP] },
+    { pattern: "qos-room-names", scope: "per-browser", role: "room tab names", owners: [APP] },
+    { pattern: "qos-room-tiers", scope: "per-browser", role: "room tier suggestions", owners: [APP] },
+    { pattern: "qos-room-presets", scope: "per-browser", role: "room appearance presets", owners: [APP] },
+    { pattern: "qos-hide-room", scope: "per-browser", role: "hide room capability UI", owners: [APP] },
+    { pattern: "qos-active-room", scope: "per-browser", role: "last active room", owners: [APP] },
+    { pattern: "qos-vault", scope: "per-browser", role: "encrypted identity vault cache", owners: [APP] },
+    { pattern: "qos-chain-cursors", scope: "per-browser", role: "chain read cursors", owners: [APP] },
+    { pattern: "qos-rnode-config", scope: "per-browser", role: "rnode config + deploy key/nonce", owners: ["packages/browser/src/rholang.ts"] },
+    { pattern: "qos-ice", scope: "per-browser", role: "custom ICE servers", owners: [APP] },
+    { pattern: "qos-ice-auto", scope: "per-browser", role: "auto TURN opt-out", owners: [APP] },
+    { pattern: "qos-ice-last", scope: "per-browser", role: "last ICE test", owners: [APP] },
+    { pattern: "qos-turn-cache", scope: "per-browser", role: "cached TURN credentials", owners: [APP] },
+    { pattern: "qos-agent-owner", scope: "per-browser", role: "agent owner cap", owners: [APP] },
+    { pattern: "qos-geek-level", scope: "per-browser", role: "legacy geek level", owners: ["packages/browser/src/geek.ts"] },
+    { pattern: "qos-tier", scope: "per-browser", role: "experience tier", owners: ["packages/browser/src/tiers.ts"] },
+    { pattern: "qos-style", scope: "per-browser", role: "appearance style", owners: ["packages/browser/src/appearance.ts"] },
+    { pattern: "qos-style-follows", scope: "per-browser", role: "appearance follows experience", owners: ["packages/browser/src/appearance.ts"] },
+    { pattern: "qos-scheme", scope: "per-browser", role: "colour scheme", owners: ["packages/browser/src/appearance.ts"] },
+    { pattern: "qos-peer-lease:*", scope: "per-browser", role: "leased peer ids", owners: ["packages/browser/src/peer.ts"] },
+    { pattern: "qos-goals:*", scope: "per-browser", role: "identity-scoped personal goals", owners: ["packages/browser/src/goal-store.ts"] },
+    { pattern: "qos-rholang-draft", scope: "per-browser", role: "rholang editor draft", owners: [APP, "packages/browser/src/rholang-editor.ts"] },
+    // Session records
+    { pattern: "qos-focused-group", scope: "session", role: "focused governance group", owners: [APP] },
+    { pattern: "qos-peer-id", scope: "session", role: "leased peer id", owners: [APP, "packages/browser/src/peer.ts"] },
+  ],
+  mirrors: [
+    { canonical: "packages/browser/src/dyncap.ts", port: "scripts/qos-cli/dyncap.mjs",
+      note: "No shared parity test registered; port comments say byte-for-byte contract." },
+    { canonical: "packages/browser/src/zfa.ts", port: "scripts/qos-cli/zfa.mjs",
+      note: "No shared parity test registered; both mirror the Rust/QLF algebra." },
+    { canonical: "packages/browser/src/gov.ts", port: "scripts/qos-cli/gov.mjs",
+      note: "No shared parity test registered; agent carries a trustLevels subset." },
+    { canonical: "packages/browser/src/chat-view.ts", port: "scripts/qos-cli/chat-history.mjs",
+      note: "No shared parity test registered; historyForSync mirrors transcriptForSync." },
+    { canonical: "packages/browser/src/peer.ts", port: "scripts/qos-cli/qospeer.mjs",
+      note: "No shared parity test registered; transport re-implemented on werift." },
+    { canonical: "packages/browser/src/rholang.ts", port: "scripts/qos-cli/rholang-client.mjs",
+      note: "No shared parity test registered; hand port of deploy signing." },
+    { canonical: "packages/browser/src/polls.ts", port: "scripts/qos-cli/game-log.mjs",
+      note: "No shared parity test registered; game-log carries its own approval/IRV tally." },
+  ],
+  aliasBan: {
+    paths: ["packages/browser/src"],
+    patterns: [
+      "^\\s*let\\s+activeRoom\\b",
+      "^\\s*let\\s+uiActiveRoom\\b",
+      "^\\s*function\\s+setActiveRoom\\b",
+    ],
+    note:
+      "Catches only the three module-level active-room alias anchors in scanned files. Existing "
+      + "app.ts findings are baselined; new occurrences fail until migrated code receives scope explicitly.",
+  },
+  retiredClauseIds: [],
+};

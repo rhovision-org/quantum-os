@@ -4,10 +4,14 @@ The systems-engineering parent document (quantum-os#116): the monorepo layout, t
 security model as the code enforces it, the browser peer API, the Rust kernel, the
 signaling wire protocol, and the WASM boundary. Everything here is **executable today**;
 designs that are not are listed under *Roadmap* in the [README](../README.md#roadmap--what-is-design-not-code).
+The exception is [state-management.md](state-management.md), a **target specification**:
+it is normative for future work and its clauses are not claims that the code already
+conforms.
 Detail pages hang off this one:
 
 | Page | Covers |
 |---|---|
+| [state-management.md](state-management.md) | **target specification** — state classes, ownership, purity, persistence, convergence, async jobs, projection, and component boundaries across browser, daemons, signaling, and chain |
 | [connection.md](connection.md) | signaling trust model, room capacity, the bounded-degree overlay, leased peer ids, `/ice`, the default TURN relay, reconnect fixes |
 | [rholang.md](rholang.md) | the `$`/`+` macro language, the `%` capability-macro registry, the `/rholang` chain client |
 | [commands.md](commands.md) | every slash command |
