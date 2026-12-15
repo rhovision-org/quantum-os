@@ -49,15 +49,29 @@ function baseUrl(url) {
   return u.href.replace(/\/$/,"");
 }
 async function json(url) {
-  const r=await fetch(url,{signal:AbortSignal.timeout(7000)});
+  const r=await fetch(url,{cache:"no-store",signal:AbortSignal.timeout(7000)});
   if(!r.ok)throw new Error("Node preflight HTTP "+r.status);
   return r.json();
 }
 /** Node-reported identity, to be explicitly confirmed in the human preview. */
-export async function readCharterSigningIdentity(url) {
+export function readCharterSigningIdentity(url) {
+  return readIdentity(url,false);
+}
+
+// Admission is a point-in-time hint for new writes. Never gate receipt reads
+// on spare pool capacity, or infer admission from the advisory degraded label.
+export function readCharterPublicationIdentity(url) {
+  return readIdentity(url,true);
+}
+
+async function readIdentity(url,forPublication) {
   const base=baseUrl(url);
   const [status,topology,blocks]=await Promise.all([
     json(base+"/api/status"),json(base+"/api/v1/shards"),json(base+"/api/blocks/0/0")]);
+  if(forPublication && status?.acceptsDeploys!==true)
+    throw new Error(status?.acceptsDeploys===false
+      ? "Node is not accepting deploys. No new charter sent. Check node status before preparing again."
+      : "Deploy admission unavailable. No new charter sent.");
   const shard=status?.shardId;
   const rows=Array.isArray(topology?.shards)?topology.shards.filter(r=>r.shardId===shard):[];
   const zeros=Array.isArray(blocks)?blocks.filter(b=>b?.blockNumber===0):[];
@@ -146,7 +160,7 @@ export async function submitDurableCharter(cfg,term,target,identity,groupId,hash
        !HASH.test(cfg.key||"")||
        revAddressFromPublicKey(hex(secp256k1.getPublicKey(unhex(cfg.key),true)))!==target.wallet)
       throw new Error("Charter signer or configuration mismatch");
-    const observed=await readCharterSigningIdentity(cfg.url);
+    const observed=await readCharterPublicationIdentity(cfg.url);
     if(!sameIdentity(identity,observed))throw new Error("Chain changed since preview");
     checkCurrent();
     // rgov writeProgram returns on both return and deployId; bind return without

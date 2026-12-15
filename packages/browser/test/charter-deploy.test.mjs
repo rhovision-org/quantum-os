@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {secp256k1} from "@noble/curves/secp256k1.js";
 import {revAddressFromPublicKey} from "../src/charter-chain.js";
-import {charterDeployDigest,signCharterDeploy,readCharterSigningIdentity,
+import {charterDeployDigest,signCharterDeploy,readCharterSigningIdentity,readCharterPublicationIdentity,
   savedCharterReceipt,submitDurableCharter} from "../src/charter-deploy.js";
 const kat=JSON.parse(readFileSync(new URL("./fixtures/rholo-genesis-deploy.json",import.meta.url)));
 const key="00".repeat(31)+"01";
@@ -23,7 +23,12 @@ let mode="ok", posts=0, storage=memory(), preflight;
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (u,o)=>{
   const path=new URL(u).pathname;
-  if(path==="/api/status")return Response.json({shardId:"/root",networkId:"test",latestBlockNumber:10});
+  if(path==="/api/status"){
+    assert.equal(o.cache,"no-store");
+    const acceptsDeploys=mode==="missing"?undefined:mode==="malformed"?"true":mode!=="full";
+    return Response.json({shardId:"/root",networkId:"test",latestBlockNumber:10,
+      degraded:"throttled",acceptsDeploys});
+  }
   if(path==="/api/v1/shards")return Response.json({primaryShard:"/root",shards:[{shardId:"/root",genesisHash:
     mode==="legacy"?undefined:mode==="reset"?"33".repeat(32):genesis}]});
   if(path==="/api/blocks/0/0")return Response.json([{blockNumber:0,blockHash:mode==="reset"?"33".repeat(32):genesis}]);
@@ -42,7 +47,15 @@ globalThis.fetch=async (u,o)=>{
 const submit=(override={})=>submitDurableCharter(override.cfg??cfg,'@ "fixture"!(1)',target,
   preflight,"g",hash,locator,override.check??(()=>{}),storage,override.locks??locks);
 try {
-  preflight=await readCharterSigningIdentity(url);
+  preflight=await readCharterPublicationIdentity(url);
+  for(mode of ["full","missing","malformed"]){
+    assert.deepEqual(await readCharterSigningIdentity(url),preflight);
+    await assert.rejects(readCharterPublicationIdentity(url),/No new charter sent/);
+    await assert.rejects(submit(),/No new charter sent/);
+    assert.equal(posts,0);
+    assert.equal(savedCharterReceipt("g",hash,storage),null);
+  }
+  console.log("PASS admission withdrawal, missing/malformed flag, read-only identity and no journal or POST");
   mode="legacy";await assert.rejects(submit(),/D-1/);assert.equal(posts,0);
   mode="reset";await assert.rejects(submit(),/Chain changed/);assert.equal(posts,0);
   mode="ok";await assert.rejects(submit({cfg:{...cfg,phloPrice:2}}),/configuration/);
@@ -90,7 +103,7 @@ try {
       captured=JSON.parse(o.body);
       return Response.json("Success!\nDeployId is: "+captured.signature);
     }
-    if(u.endsWith("/api/status"))return Response.json({shardId:"/root",networkId:"test",latestBlockNumber:10});
+    if(u.endsWith("/api/status"))return Response.json({acceptsDeploys:true,shardId:"/root",networkId:"test",latestBlockNumber:10});
     if(u.endsWith("/api/v1/shards"))return Response.json({primaryShard:"/root",shards:[{shardId:"/root",genesisHash:genesis}]});
     if(u.endsWith("/api/blocks/0/0"))return Response.json([{blockNumber:0,blockHash:genesis}]);
     throw Error(u);
@@ -180,7 +193,7 @@ try {
     globalThis.fetch=async(u,o)=>{
       const path=new URL(u).pathname;
       if(path==="/api/blocks/0/0")return Response.json([{blockNumber:0,blockHash:genesis}]);
-      if(path==="/api/status")return Response.json({shardId:"/root",networkId:"test",latestBlockNumber:10});
+      if(path==="/api/status")return Response.json({acceptsDeploys:false,shardId:"/root",networkId:"test",latestBlockNumber:10});
       if(path==="/api/v1/shards")return Response.json({primaryShard:"/root",shards:[{shardId:"/root",genesisHash:genesis}]});
       if(path.startsWith("/api/v1/deploy-settlement/"))return Response.json({deployId:candidate.sig,
         finalized:true,settlementConfirmed:true,stage:"finalizedSuccess",blockHash:chainBlock});

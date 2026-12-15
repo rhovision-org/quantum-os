@@ -46,7 +46,7 @@ import { buildSuccessCharter, validateSuccessCharter, type SuccessCharter } from
 import { signCharterAuthorization, verifyCharterAuthorizations, charterProposalId,
          charterPreviewTarget, assertCharterPreviewTarget } from "./charter-chain.js";
 import { opening, archiveCharter, resolveCharter } from "./charter-policy.js";
-import { readCharterSigningIdentity, savedCharterReceipt, submitDurableCharter } from "./charter-deploy.js";
+import { readCharterPublicationIdentity, savedCharterReceipt, submitDurableCharter } from "./charter-deploy.js";
 import { readCharterStatusByHash, readRhoGovGroup, submitCharter, readCharterOpeningReceipt } from "./charter-rhogov.js";
 
 import { resolveExperience, saveExperience, applyExperienceToDocument,
@@ -715,7 +715,7 @@ let estimateRound: EstimateRound | null = null;
 let estimateCards: Map<string, HTMLElement> = new Map();
 let groupStore: Map<string, Group> = new Map();
 // #291: transient, room-scoped explicit previews. Never persisted or auto-submitted.
-const charterDrafts = new Map<string, { charter: SuccessCharter; voters: string[]; target: ReturnType<typeof charterPreviewTarget>; identity: Awaited<ReturnType<typeof readCharterSigningIdentity>> }>();
+const charterDrafts = new Map<string, { charter: SuccessCharter; voters: string[]; target: ReturnType<typeof charterPreviewTarget>; identity: Awaited<ReturnType<typeof readCharterPublicationIdentity>> }>();
 // Macros are a per-BROWSER store, not per-room: a `+command` or `$name` you
 // define (or pick up from a peer) follows you into every room. Loaded once at
 // startup, contributed to each room via the join `sync-macros`.
@@ -4862,6 +4862,8 @@ function handleCommand(raw: string): string[] {
                   ratifiedAtSeq,
                   proposer:meAnchor,
                 };
+                const identity = await readCharterPublicationIdentity(target.nodeUrl);
+                assertCharterPreviewTarget(target, currentTarget());
                 const draft = await buildSuccessCharter(input);
                 const signature = signCharterAuthorization(draft.charterHash, meAnchor, cfg.key!);
                 const charter = {...draft, signatures:[signature]};
@@ -4876,8 +4878,6 @@ function handleCommand(raw: string): string[] {
                   throw new Error("the current wallet is not an admin in the on-chain RhoGov Group/4");
                 assertCharterPreviewTarget(target, currentTarget());
                 const plan = opening(charter, Object.keys(rg.group.members));
-                const identity = await readCharterSigningIdentity(target.nodeUrl);
-                assertCharterPreviewTarget(target, currentTarget());
                 charterDrafts.set(key, {charter, target, voters: plan.voters, identity});
                 addMessage("", "PREVIEW ONLY — nothing submitted.\n"
                   + "Group: " + g.name + "\nProposal ID: " + charterProposalId(charter.charterHash)
