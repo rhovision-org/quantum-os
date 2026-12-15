@@ -75,7 +75,20 @@ function quarantine<T>(storage: StorageLike, spec: RecordSpec<T>, raw: string, r
   return { status: "quarantined", reason: saved ? reason : `${reason} (quarantine write failed; original preserved)`, quarantineKey: qKey };
 }
 
-export function loadRecord<T>(storage: StorageLike, spec: RecordSpec<T>): LoadRecordResult<T> {
+export interface LoadRecordOptions {
+  /**
+   * Rewrite a migrated record in place. Callers that perform a cross-context
+   * read before acquiring a write lock can disable this so only the locked
+   * read-modify-write path persists the migration.
+   */
+  persistMigration?: boolean;
+}
+
+export function loadRecord<T>(
+  storage: StorageLike,
+  spec: RecordSpec<T>,
+  options: LoadRecordOptions = {},
+): LoadRecordResult<T> {
   let raw: string | null;
   try {
     raw = storage.getItem(spec.key);
@@ -133,7 +146,7 @@ export function loadRecord<T>(storage: StorageLike, spec: RecordSpec<T>): LoadRe
     return quarantine(storage, spec, raw, "record failed validation");
   }
 
-  if (originalVersion !== spec.version) {
+  if (originalVersion !== spec.version && options.persistMigration !== false) {
     try {
       storage.setItem(spec.key, encodeRecord(spec, data));
     } catch (error) {

@@ -79,18 +79,20 @@ export const GAPS: GapRecord[] = [
     clauses: ["C-SIGN"],
     summary:
       "The browser deploy secret now lives in a dedicated signing-authority record with durable nonce "
-      + "reservations (`chain/authority.ts`), and the old P-256 placeholder key store was removed; "
-      + "the CLI port in scripts/qos-cli/rholang-client.mjs still tracks its nonce in an in-memory map.",
+      + "reservations (`chain/authority.ts`), serialized across same-origin tabs with Web Locks and "
+      + "collision-safe operation IDs; the old P-256 placeholder key store was removed. "
+      + "The CLI port in scripts/qos-cli/rholang-client.mjs still tracks its nonce in an in-memory map.",
     consequence:
       "CLI/agent deploy crashes can still lose a nonce reservation; the browser authority blocks further "
-      + "allocation on unresolved reservations until chain evidence reconciles them.",
+      + "allocation on unresolved reservations until chain evidence reconciles them, and refuses signing "
+      + "or key changes when cross-tab locking is unavailable.",
     locator: {
       file: "scripts/qos-cli/rholang-client.mjs",
       contains: "const nonceByUrl = new Map();",
     },
     resolution:
-      "Browser side resolved by chain/authority.ts + rholang.ts migration tests; CLI port remains "
-      + "explicit test-system-only and its in-memory nonce is the recorded residual.",
+      "Browser side resolved by chain/authority.ts + rholang.ts migration tests and the two-tab browser "
+      + "regression; CLI port remains explicit test-system-only and its in-memory nonce is the recorded residual.",
   },
   {
     id: "G-CHAIN-METADATA",

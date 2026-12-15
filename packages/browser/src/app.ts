@@ -84,6 +84,7 @@ import { openRholangEditor } from "./rholang-editor.js";
 import { expandBareMacro, expandMacroProgram, lintRholang, macroMode,
          listMacros as listRholangMacros } from "./rholang-pipeline.js";
 import { loadConfig as loadNodeConfig, saveConfig as saveNodeConfig, describeConfig as describeNodeConfig,
+         migrateLegacyConfig, setDeployKey, clearDeployKey,
          generateKey as generateDeployKey, revAddressOf, nodeStatus, evalTerm, deployTerm,
          readResultsFresh, readName, deployFate, wrapProgram, powerboxNames, powerboxSpec,
          registryUriOf, powerboxUsed, DEFAULT_CONFIG as DEFAULT_NODE_CONFIG,
@@ -8374,7 +8375,13 @@ function handleCommand(raw: string): string[] {
                 return;
               }
               const k = generateDeployKey();
-              saveNodeConfig({ ...loadNodeConfig(), key: k });
+              try {
+                await setDeployKey(k);
+                saveNodeConfig(loadNodeConfig());
+              } catch (e) {
+                addMessage("", `✗ could not store the deploy key: ${(e as Error)?.message ?? e}`, "system");
+                return;
+              }
               addMessage("", "✓ deploy key generated (stored in this browser only)", "system");
               addMessage("", `  address ${revAddressOf(k)}`, "system");
               addMessage("", "  it holds no REV until a wallet funds it — a deploy from an unfunded key fails at pre-charge", "system");
@@ -8382,17 +8389,30 @@ function handleCommand(raw: string): string[] {
             break;
           }
           if (rest.toLowerCase() === "forget") {
-            const { key: _drop, ...without } = cfg;
-            saveNodeConfig(without as NodeConfig);
-            sys("✓ deploy key removed from this browser");
+            void (async () => {
+              try {
+                await clearDeployKey();
+                saveNodeConfig(loadNodeConfig());
+                addMessage("", "✓ deploy key removed from this browser", "system");
+              } catch (e) {
+                addMessage("", `✗ could not remove the deploy key: ${(e as Error)?.message ?? e}`, "system");
+              }
+            })();
             break;
           }
           try {
             const addr = revAddressOf(rest);
-            saveNodeConfig({ ...cfg, key: rest.trim().replace(/^0x/, "") });
-            sys("✓ deploy key set (stored in this browser only)");
-            sys(`  address ${addr}`);
-            sys("  it holds no REV until a wallet funds it — a deploy from an unfunded key fails at pre-charge");
+            void (async () => {
+              try {
+                await setDeployKey(rest.trim().replace(/^0x/, ""));
+                saveNodeConfig(loadNodeConfig());
+                sys("✓ deploy key set (stored in this browser only)");
+                sys(`  address ${addr}`);
+                sys("  it holds no REV until a wallet funds it — a deploy from an unfunded key fails at pre-charge");
+              } catch (e) {
+                sys(`✗ could not store the deploy key: ${(e as Error)?.message ?? e}`);
+              }
+            })();
           } catch {
             sys("✗ not a secp256k1 secret key — expected 32 bytes of base16");
           }
@@ -13438,6 +13458,9 @@ declare const __APP_VERSION__: string;
 declare const __APP_BUILD__: string;
 
 async function init(): Promise<void> {
+  // Move any legacy plaintext deploy key into the locked signing authority
+  // before commands can read the config.
+  await migrateLegacyConfig();
   // Which build you are looking at, in the corner where nothing else wants the
   // space. A bug report that names a version is worth several that do not.
   if (appVersionEl) appVersionEl.textContent = `version ${__APP_VERSION__} · build ${__APP_BUILD__}`;

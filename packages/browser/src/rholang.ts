@@ -118,39 +118,67 @@ export function loadConfig(): NodeConfig {
   } catch {
     parsed = {};
   }
-  // One-time scrub: a legacy plaintext deploy key in the preference config is
-  // moved into the signing authority's secret record before the preference
-  // record is rewritten without it.
-  let legacyKey: string | undefined = typeof parsed.key === "string" ? parsed.key : undefined;
-  if (legacyKey && auth) {
-    try {
-      auth.setSecret(legacyKey);
-      if (auth.secret === validateSecretHex(legacyKey)) {
-        const { key: _legacy, ...rest } = parsed;
-        parsed = rest;
-        try { storage?.setItem(CONFIG_KEY, JSON.stringify(rest)); } catch { /* next save retries */ }
-        legacyKey = undefined;
-      }
-    } catch { /* keep legacy value if authority storage refused */ }
-  }
+  const legacyKey: string | undefined = typeof parsed.key === "string" ? parsed.key : undefined;
   const cfg: NodeConfig = { ...DEFAULT_CONFIG, ...(parsed as Partial<NodeConfig>) };
+  // The authority record is the source of truth once a key is stored. A legacy
+  // plaintext key in the preference config is only a read fallback until
+  // migrateLegacyConfig() moves and scrubs it.
   const secret = auth?.secret ?? legacyKey;
   if (secret) cfg.key = secret;
   else delete cfg.key;
   return cfg;
 }
 
+/**
+ * Move a legacy plaintext deploy key out of the preference config into the
+ * signing authority under its cross-tab lock. Never overwrites a key another
+ * tab already replaced; scrubs the legacy value only because the authority
+ * holds a valid secret.
+ */
+export async function migrateLegacyConfig(): Promise<void> {
+  const storage = browserStorage();
+  const auth = signingAuthority();
+  if (!storage || !auth) return;
+  let parsed: Partial<NodeConfig> & { key?: string };
+  try {
+    const raw = storage.getItem(CONFIG_KEY);
+    if (!raw) return;
+    parsed = JSON.parse(raw) as Partial<NodeConfig> & { key?: string };
+  } catch {
+    return;
+  }
+  if (typeof parsed.key !== "string") return;
+  try {
+    await auth.adoptSecretIfAbsent(parsed.key);
+    if (auth.secret) {
+      const { key: _legacy, ...rest } = parsed;
+      try { storage.setItem(CONFIG_KEY, JSON.stringify(rest)); } catch { /* next save retries */ }
+    }
+  } catch { /* keep legacy value if the authority refused the migration */ }
+}
+
+/** Explicit deploy-key change, serialized across tabs by the signing authority. */
+export async function setDeployKey(secretHex: string): Promise<void> {
+  const normalized = validateSecretHex(secretHex);
+  const auth = signingAuthority();
+  if (!auth) throw new Error("signing authority storage unavailable");
+  await auth.setSecret(normalized);
+}
+
+export async function clearDeployKey(): Promise<void> {
+  const auth = signingAuthority();
+  if (!auth) throw new Error("signing authority storage unavailable");
+  await auth.clearSecret();
+}
+
+/**
+ * Non-secret node configuration only. Key material is owned by the signing
+ * authority and changed through setDeployKey/clearDeployKey, so a stale config
+ * save can never resurrect a replaced key.
+ */
 export function saveConfig(cfg: NodeConfig): void {
   const storage = browserStorage();
   if (!storage) throw new Error("localStorage unavailable");
-  const auth = signingAuthority();
-  if (typeof cfg.key === "string") {
-    const normalized = validateSecretHex(cfg.key);
-    if (!auth) throw new Error("signing authority storage unavailable");
-    if (auth.secret !== normalized) auth.setSecret(normalized);
-  } else if (auth?.hasSecret()) {
-    auth.clearSecret();
-  }
   const { key: _drop, ...persisted } = cfg;
   storage.setItem(CONFIG_KEY, JSON.stringify(persisted));
 }
@@ -898,7 +926,9 @@ export async function syncResultNonce(cfg: NodeConfig): Promise<number | null> {
 }`).catch(() => null);
   const n = Number(r?.values?.[0]);
   if (!Number.isFinite(n)) return null;
-  try { signingAuthority()?.reconcileFromSlot({ nodeUrl: cfg.url, slotNonce: n }); } catch { /* evidence still returned */ }
+  try {
+    await signingAuthority()?.reconcileFromSlot({ nodeUrl: cfg.url, slotNonce: n });
+  } catch { /* evidence still returned */ }
   saveConfig({ ...cfg, resultNonce: n + 1 });
   return n;
 }
@@ -906,6 +936,13 @@ export async function syncResultNonce(cfg: NodeConfig): Promise<number | null> {
 export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployOutcome> {
   if (!cfg.key) {
     return { ok: false, message: "no deploy key — /rholang key generate, or /rholang key <hex>" };
+  }
+  await migrateLegacyConfig();
+  let expectedSecretHex: string;
+  try {
+    expectedSecretHex = validateSecretHex(cfg.key);
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
   const [status, priorRecord] = await Promise.all([
     nodeStatus(cfg).catch(() => ({} as NodeStatus)),
@@ -925,16 +962,11 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
   // requiring it as a manual recovery step.
   const auth = signingAuthority();
   if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
-  try {
-    if (auth.secret !== validateSecretHex(cfg.key)) auth.setSecret(cfg.key);
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : String(error) };
-  }
   const shardId = shardIdFor(status, cfg);
   let signed;
   try {
     signed = await auth.reserveAndSign(
-      { nodeUrl: cfg.url, shard: shardId, slotNonce: priorRecord.nonce ?? 0 },
+      { nodeUrl: cfg.url, shard: shardId, slotNonce: priorRecord.nonce ?? 0, expectedSecretHex },
       (secret, nonce) => {
         const data: DeployData = {
           term: wrapProgram(term, "deploy", nonce),
@@ -980,8 +1012,8 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
   const text = typeof reply === "string" ? reply : JSON.stringify(reply);
   const ok = /success/i.test(text);
   try {
-    if (ok) auth.markSubmitted(opId);
-    else auth.markFailed(opId, text.slice(0, 120));
+    if (ok) await auth.markSubmitted(opId);
+    else await auth.markFailed(opId, text.slice(0, 120));
   } catch { /* reservation status update is best-effort after the node answered */ }
   return { ok, message: text, resultNonce: ok ? nonce : undefined, sig: ok ? result.signature : undefined };
 }
@@ -1002,14 +1034,16 @@ export async function deployToNode(
   baseCfg: NodeConfig, url: string, term: string, waitAttempts = 20,
 ): Promise<DeployOutcome & { value?: string }> {
   if (!baseCfg.key) return { ok: false, message: "no deploy key — /rholang key generate, or /rholang key <hex>" };
-  const cfg: NodeConfig = { ...baseCfg, url };
-  const auth = signingAuthority();
-  if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
+  await migrateLegacyConfig();
+  let expectedSecretHex: string;
   try {
-    if (auth.secret !== validateSecretHex(baseCfg.key)) auth.setSecret(baseCfg.key);
+    expectedSecretHex = validateSecretHex(baseCfg.key);
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
+  const cfg: NodeConfig = { ...baseCfg, url };
+  const auth = signingAuthority();
+  if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
   const [status, slot] = await Promise.all([
     nodeStatus(cfg).catch(() => ({} as NodeStatus)),
     readResultRecord(cfg).catch(() => ({ nonce: null as number | null })),
@@ -1018,7 +1052,7 @@ export async function deployToNode(
   let signed;
   try {
     signed = await auth.reserveAndSign(
-      { nodeUrl: url, shard: shardId, slotNonce: slot.nonce ?? 0 },
+      { nodeUrl: url, shard: shardId, slotNonce: slot.nonce ?? 0, expectedSecretHex },
       (secret, nonce) => {
         const data: DeployData = {
           term: wrapProgram(term, "deploy", nonce),
@@ -1047,8 +1081,8 @@ export async function deployToNode(
   const text = typeof reply === "string" ? reply : JSON.stringify(reply);
   const ok = /success/i.test(text);
   try {
-    if (ok) auth.markSubmitted(opId);
-    else auth.markFailed(opId, text.slice(0, 120));
+    if (ok) await auth.markSubmitted(opId);
+    else await auth.markFailed(opId, text.slice(0, 120));
   } catch { /* best effort */ }
   if (!ok) return { ok, message: text };
   const value = await readResultsFresh(cfg, nonce, waitAttempts);
