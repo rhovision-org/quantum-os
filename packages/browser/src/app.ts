@@ -4391,13 +4391,23 @@ function handleCommand(raw: string): string[] {
       if (!dyncapState) { sys("Room identity is still loading."); break; }
       const ctx = activeRoom;
       const out = decideSay(sys);
+      let prediction: string | undefined;
+      if (/^open\s+/.test(arg.trim())) {
+        const answer = prompt("What do you predict will happen? Saved in this browser before the round opens. Share the export after independent answers. Cancel to stop.");
+        if (answer === null) break;
+        prediction = answer;
+      }
       ctx.ideation.handle(arg, dyncapState.seed,
-        record => { out.published = true; ctx.qpeer?.broadcast({ kind: "ideation-record", record }); },
-        (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say);
+        record => {
+          // Advancing an older deadline must not hide a refused trial start.
+          if (prediction === undefined || record.data.kind === "open") out.published = true;
+          ctx.qpeer?.broadcast({ kind: "ideation-record", record });
+        },
+        (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say, Date.now(), prediction);
       out.flush();
       scheduleIdeation(ctx);
       // Starting a round makes this a Decide-together room: its invite links say so.
-      if (/^open\b/.test(arg.trim()) && setRoomPreset(ctx.roomId, "decide")) updateShareLink();
+      if (out.published && /^open\b/.test(arg.trim()) && setRoomPreset(ctx.roomId, "decide")) updateShareLink();
       syncDecideCards();
       refreshDecideCards();
       break;
@@ -11224,6 +11234,20 @@ function buildIdeationCard(id: string): HTMLElement | null {
   q.className = "estimate-q";
   q.textContent = `🤝 ${v.question}`;
   card.appendChild(q);
+
+  const rounds = activeRoom.ideation;
+  if (v.opener && rounds.registration(id)) {
+    card.appendChild(decideButton("export pre-registration", () => {
+      const file = rounds.registration(id);
+      if (!file) { alert("Pre-registration missing or changed. Export stopped."); return; }
+      const url = URL.createObjectURL(new Blob([file], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "trial-" + id + ".json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }));
+  }
 
   const stat = document.createElement("div");
   stat.className = "estimate-stat";

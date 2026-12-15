@@ -10,6 +10,27 @@
 does and does not give us, which of our tools a trial can test, and how to take part. Nothing here is
 evidence yet. No trial has produced a result we would act on.
 
+## Keep a Decide together pre-registration
+
+Open **Decide together**, enter the question and submit it. Before the browser
+opens the round, enter a testable prediction (up to 512 UTF-8 bytes). Cancel
+to stop. On the opener’s card, choose **export pre-registration** and keep
+the JSON before clearing site data or starting many more rounds. The room
+retains at most 16 rounds. Share the file after independent answers, since
+it discloses the prediction and a room-specific public key.
+
+Participants receive the normal signed question with a random-looking nonce.
+The nonce commits to a salted prediction and the local start time. Keep the
+original signed opening to compare with the later disclosure. In
+`packages/browser/src/trial-registration.ts`, call
+`verifyTrial(parsedFile, ideationScope(roomId), originalOpening.signature)`
+using the signature received at the start. A file alone cannot establish
+when other people saw it or authenticate wall-clock time.
+
+This browser record covers the opening only. The observer commands below
+remain available for game logs. Later decisions and outcomes are separate.
+No file is published automatically.
+
 ## The mission
 
 > *"The aim is humanity acting with collective intelligence rather than collective stupidity."*
