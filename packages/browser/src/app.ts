@@ -21,6 +21,19 @@ import { findDiscrepancies, losingPeersIn, normalizeValue,
 import { transpile as rhoquTranspile, RhoQuError, type RhoQuContext, type OnHandler as RhoQuOnHandler } from "./rhoqu.js";
 import { tally, liveCounts, summarizeWinners, decisionFor, optionId, sortedOptions,
          type Poll, type PollMethod, type PollOption } from "./polls.js";
+import { PollStore } from "./state/owners/poll-store.js";
+import { loadNoteLedger, saveNoteLedger,
+         type NoteLedgerState } from "./state/persist/note-ledger.js";
+import { loadCollection, saveCollection, removeCollection,
+         lemmasRecordSpec, groupsRecordSpec, retractedRecordSpec, chatRecordSpec,
+         estimateRecordSpec, ignoredSyncRecordSpec, channelSubsRecordSpec, dyncapChainsRecordSpec,
+         loadLibraryBundle, saveLibraryBundle, loadWikiBundle, saveWikiBundle,
+         type LibraryBundle, type WikiBundle } from "./state/persist/room-collections.js";
+import { coercePollOption, normalizeChoices,
+         type PollDomainState, type PollEffect, type PollEvent } from "./state/domains/polls.js";
+import type { Commit } from "./state/kernel.js";
+import type { EffectRequest } from "./state/effects.js";
+import { projectPollCard, projectPollListLine, projectPollSidebar } from "./ui/polls.js";
 import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from "./lemma-parse.js";
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
@@ -382,6 +395,9 @@ let myName: string = localStorage.getItem("qos-name") ?? "";
 type LogEntry = { who: string; cmd: string; arg: string; summary: string };
 const sessionLog: LogEntry[] = [];
 let dyncapState: DynCapState | null = null;            // seed + anchor + per-room seqs
+// Incremented when the identity is replaced (/login). Inbound handlers capture
+// it with their room context and discard results that resume after a change.
+let identityEpoch = 0;
 let signQueue: Promise<void> = Promise.resolve();      // serializes outbound signing
 
 // Per-room types.
@@ -544,8 +560,9 @@ interface RoomContext {
   // RhoQu `on channel(x) { … }` handlers — fired when channel-msg envelopes
   // arrive on a matching channel name. Persisted in-memory only.
   rhoquHandlers: RhoQuOnHandler[];
-  // Polls: pollId -> Poll (persisted); live card DOM nodes (in-memory only).
-  pollStore: Map<string, Poll>;
+  // Polls: the room's poll owner (persisted as one versioned record) and live
+  // card DOM nodes (in-memory view state only).
+  pollStore: PollStore;
   pollCards: Map<string, HTMLElement>;
   // The current group estimate (persisted per room under qos-estimate-<room>)
   // and its live card DOM node. One round at a time, like the probe window.
@@ -574,7 +591,7 @@ interface RoomContext {
 }
 
 function createRoom(roomId: string): RoomContext {
-  return {
+  const ctx: RoomContext = {
     roomId,
     qpeer: null,
     posixNet: null,
@@ -612,7 +629,7 @@ function createRoom(roomId: string): RoomContext {
     channelSubscriptions: new Set(),
     pendingPersistRequests: new Map(),
     rhoquHandlers: [],
-    pollStore: new Map(),
+    pollStore: null as unknown as PollStore,
     pollCards: new Map(),
     estimateRound: loadEstimateRound(roomId),
     estimateCards: new Map(),
@@ -627,6 +644,12 @@ function createRoom(roomId: string): RoomContext {
     hasUnread: false,
     hasJoinedOnce: false,
   };
+  ctx.pollStore = new PollStore({
+    roomId,
+    storage: localStorage,
+    onEffects: (effects, commit, event) => applyPollEffects(ctx, effects, commit, event),
+  });
+  return ctx;
 }
 
 const rooms = new Map<string, RoomContext>();   // roomId → context (all joined rooms)
@@ -702,7 +725,7 @@ let ignoredForSync: Set<string> = new Set();
 let channelSubscriptions: Set<string> = new Set();
 let pendingPersistRequests: Map<string, PersistRequest> = new Map();
 let rhoquHandlers: RhoQuOnHandler[] = [];
-let pollStore: Map<string, Poll> = new Map();
+let pollStore!: PollStore;
 let pollCards: Map<string, HTMLElement> = new Map();
 let estimateRound: EstimateRound | null = null;
 let estimateCards: Map<string, HTMLElement> = new Map();
@@ -864,54 +887,39 @@ function allocateTwists(name: string): Uint8Array {
 
 function saveLemmas(): void {
   const data = Object.fromEntries([...lemmaStore.entries()].map(([k, v]) => [k, v]));
-  localStorage.setItem(`qos-lemmas-${activeRoom.roomId}`, JSON.stringify(data));
+  saveCollection(localStorage, lemmasRecordSpec(activeRoom.roomId), data as Record<string, unknown>);
 }
 
 function loadLemmas(): void {
-  const raw = localStorage.getItem(`qos-lemmas-${activeRoom.roomId}`);
-  if (!raw) return;
-  try {
-    const data = JSON.parse(raw) as Record<string, LemmaEntry>;
-    for (const [name, entry] of Object.entries(data)) lemmaStore.set(name, entry);
+  const loaded = loadCollection(localStorage, lemmasRecordSpec(activeRoom.roomId), () => ({} as Record<string, unknown>));
+  if (loaded.status === "ok") {
+    for (const [name, entry] of Object.entries(loaded.value)) lemmaStore.set(name, entry as LemmaEntry);
     renderLemmas();
-  } catch { /* ignore corrupt data */ }
+  } else if (loaded.status !== "empty") {
+    console.warn(`[lemmas] record not loaded: ${loaded.status} — ${loaded.reason}`);
+  }
 }
 
 function saveLibrary(): void {
-  localStorage.setItem(`qos-library-${activeRoom.roomId}`,
-    JSON.stringify(Object.fromEntries(libraryStore.entries())));
-  // What we hold is per-room and per-browser: the entry is public, the bytes
-  // are not, and a peer that cleared its storage should say so rather than
-  // claim to still have them.
-  localStorage.setItem(`qos-library-held-${activeRoom.roomId}`, JSON.stringify([...heldFiles]));
-  // When a holder was last seen is what separates "offline" from "gone", and
-  // it only means anything across sessions.
-  localStorage.setItem(`qos-library-seen-${activeRoom.roomId}`,
-    JSON.stringify(Object.fromEntries(holderSeen)));
+  const bundle: LibraryBundle = {
+    entries: Object.fromEntries(libraryStore.entries()),
+    held: [...heldFiles],
+    seen: Object.fromEntries(holderSeen),
+  };
+  saveLibraryBundle(localStorage, activeRoom.roomId, bundle);
 }
 
 function loadLibrary(): void {
-  const raw = localStorage.getItem(`qos-library-${activeRoom.roomId}`);
-  if (raw) {
-    try {
-      for (const [hash, e] of Object.entries(JSON.parse(raw) as Record<string, LibraryEntry>)) {
-        const entry = entryFromWire(e);
-        if (entry && !isRetracted("library", hash)) libraryStore.set(hash, entry);
-      }
-    } catch { /* ignore corrupt data */ }
-  }
-  const held = localStorage.getItem(`qos-library-held-${activeRoom.roomId}`);
-  if (held) {
-    try { for (const h of JSON.parse(held) as string[]) heldFiles.add(h); }
-    catch { /* ignore corrupt data */ }
-  }
-  const seen = localStorage.getItem(`qos-library-seen-${activeRoom.roomId}`);
-  if (seen) {
-    try {
-      for (const [h, t] of Object.entries(JSON.parse(seen) as Record<string, number>)) {
-        if (typeof t === "number") holderSeen.set(h, t);
-      }
-    } catch { /* ignore corrupt data */ }
+  const loaded = loadLibraryBundle(localStorage, activeRoom.roomId);
+  if (loaded.status === "ok") {
+    for (const [hash, e] of Object.entries(loaded.value.entries)) {
+      const entry = entryFromWire(e);
+      if (entry && !isRetracted("library", hash)) libraryStore.set(hash, entry);
+    }
+    for (const h of loaded.value.held) heldFiles.add(h);
+    for (const [h, t] of Object.entries(loaded.value.seen)) holderSeen.set(h, t);
+  } else if (loaded.status !== "empty") {
+    console.warn(`[library] record not loaded: ${loaded.status} — ${loaded.reason}`);
   }
   // What this browser holds is a claim about a disk, so ask the disk. Storage
   // can be cleared without the room being told, and claiming to hold bytes we
@@ -988,22 +996,16 @@ function addLibraryEntry(raw: unknown): LibraryEntry | null {
   return entry;
 }
 
-function savePolls(): void {
-  localStorage.setItem(`qos-polls-${activeRoom.roomId}`,
-    JSON.stringify(Object.fromEntries(pollStore.entries())));
-}
-
-
 function saveGroups(): void {
-  localStorage.setItem(`qos-groups-${activeRoom.roomId}`,
-    JSON.stringify(Object.fromEntries(groupStore.entries())));
+  saveCollection(localStorage, groupsRecordSpec(activeRoom.roomId), Object.fromEntries(groupStore.entries()) as Record<string, unknown>);
 }
 
 function loadGroups(): void {
-  const raw = localStorage.getItem(`qos-groups-${activeRoom.roomId}`);
-  if (!raw) return;
+  const loaded = loadCollection(localStorage, groupsRecordSpec(activeRoom.roomId), () => ({} as Record<string, unknown>));
+  if (loaded.status === "empty") return;
+  if (loaded.status !== "ok") { console.warn(`[groups] record not loaded: ${loaded.status} — ${loaded.reason}`); return; }
   try {
-    const data = JSON.parse(raw) as Record<string, Group>;
+    const data = loaded.value as Record<string, Group>;
     for (const [id, g] of Object.entries(data)) groupStore.set(id, g);
     // Ensure every group has a transcript card marker so it replays on reload —
     // groups created before card-replay shipped won't have one yet. Appended to
@@ -1093,49 +1095,52 @@ function loadMacros(): void {
 /** The lookup `macro-lang` expands against — this browser's macros, by name. */
 const macroLookup = (name: string): MacroDef | undefined => macroStore.get(String(name).toLowerCase());
 
-function loadPolls(): void {
-  const raw = localStorage.getItem(`qos-polls-${activeRoom.roomId}`);
-  if (!raw) return;
-  try {
-    const data = JSON.parse(raw) as Record<string, Poll>;
-    for (const [id, p] of Object.entries(data)) pollStore.set(id, p);
-    renderPolls();
-  } catch { /* ignore corrupt data */ }
-}
-
 // Retraction tombstones — "<kind>:<id>" of removed gossiped items.
 function tombKey(kind: string, id: string): string { return `${kind}:${id}`; }
 function isRetracted(kind: string, id: string): boolean { return retracted.has(tombKey(kind, id)); }
 function markRetracted(kind: string, id: string): void { retracted.add(tombKey(kind, id)); saveRetracted(); }
 function saveRetracted(): void {
-  localStorage.setItem(`qos-retracted-${activeRoom.roomId}`, JSON.stringify([...retracted]));
+  saveCollection(localStorage, retractedRecordSpec(activeRoom.roomId), [...retracted].map(String));
 }
 function loadRetracted(): void {
-  const raw = localStorage.getItem(`qos-retracted-${activeRoom.roomId}`);
-  if (!raw) return;
-  try {
-    const arr = JSON.parse(raw);
-    if (Array.isArray(arr)) for (const k of arr) retracted.add(String(k));
-  } catch { /* ignore corrupt data */ }
+  const loaded = loadCollection(localStorage, retractedRecordSpec(activeRoom.roomId), () => [] as string[]);
+  if (loaded.status === "ok") for (const k of loaded.value) retracted.add(String(k));
+  else if (loaded.status !== "empty") console.warn(`[retracted] record not loaded: ${loaded.status} — ${loaded.reason}`);
 }
 
+/** Snapshot the note/obligation collections for the atomic ledger record. */
+function noteLedgerSnapshot(): NoteLedgerState {
+  return {
+    currencies: Object.fromEntries(currencyTokens),
+    notes: Object.fromEntries(noteStore),
+    receipts: Object.fromEntries(receiptStore),
+    redemptions: Object.fromEntries(redemptionsHonored),
+    knownCurrencies: Object.fromEntries(knownCurrencies),
+    seriesTerms: Object.fromEntries(seriesTerms),
+    acceptedTerms: Object.fromEntries(acceptedTerms),
+    lockedNotes: Object.fromEntries(lockedNotes),
+  };
+}
+
+// One atomic record write for the note/obligation invariant bundle
+// (`qos-note-ledger-<room>`), replacing the old eight-key sequence.
 function saveNotes(): void {
-  const room = activeRoom.roomId;
-  localStorage.setItem(`qos-currencies-${room}`,       JSON.stringify(Object.fromEntries(currencyTokens)));
-  localStorage.setItem(`qos-notes-${room}`,            JSON.stringify(Object.fromEntries(noteStore)));
-  localStorage.setItem(`qos-receipts-${room}`,         JSON.stringify(Object.fromEntries(receiptStore)));
-  localStorage.setItem(`qos-redemptions-${room}`,      JSON.stringify(Object.fromEntries(redemptionsHonored)));
-  localStorage.setItem(`qos-known-currencies-${room}`, JSON.stringify(Object.fromEntries(knownCurrencies)));
-  localStorage.setItem(`qos-series-terms-${room}`,     JSON.stringify(Object.fromEntries(seriesTerms)));
-  localStorage.setItem(`qos-accepted-terms-${room}`,   JSON.stringify(Object.fromEntries(acceptedTerms)));
-  localStorage.setItem(`qos-locked-notes-${room}`,     JSON.stringify(Object.fromEntries(lockedNotes)));
-  localStorage.setItem(`qos-ignored-sync-${room}`,     JSON.stringify(Array.from(ignoredForSync)));
-  localStorage.setItem(`qos-channel-subs-${room}`,     JSON.stringify(Array.from(channelSubscriptions)));
+  saveNoteLedger(localStorage, activeRoom.roomId, noteLedgerSnapshot());
+}
+
+// Probe state and channel subscriptions are separate cells with their own keys,
+// not part of the note ledger's atomic unit.
+function saveIgnoredSync(): void {
+  saveCollection(localStorage, ignoredSyncRecordSpec(activeRoom.roomId), Array.from(ignoredForSync));
+}
+
+function saveChannelSubs(): void {
+  saveCollection(localStorage, channelSubsRecordSpec(activeRoom.roomId), Array.from(channelSubscriptions));
 }
 
 function saveDyncap(): void {
   if (dyncapState) localStorage.setItem("qos-dyncap-state", serializeState(dyncapState));
-  localStorage.setItem(`qos-dyncap-chains-${activeRoom.roomId}`, serializeChain(dyncapChains));
+  saveCollection(localStorage, dyncapChainsRecordSpec(activeRoom.roomId), JSON.parse(serializeChain(dyncapChains)));
 }
 
 async function loadDyncap(): Promise<void> {
@@ -1372,72 +1377,45 @@ function closeProbeWindow(): void {
     }
   }
 
+  if (losers.size > 0) saveIgnoredSync();
   if (applied > 0) {
     saveLemmas();
     saveNotes();
     renderLemmas();
     renderNotes();
-  } else {
-    saveNotes();   // persist ignoredForSync even if no winners changed local state
   }
 }
 
 function loadNotes(): void {
   const room = activeRoom.roomId;
-  const tryLoad = <T>(key: string, set: (k: string, v: T) => void) => {
-    const raw = localStorage.getItem(key);
-    if (!raw) return;
-    try {
-      const data = JSON.parse(raw) as Record<string, T>;
-      for (const [k, v] of Object.entries(data)) set(k, v);
-    } catch { /* ignore */ }
-  };
-  tryLoad<string>          (`qos-currencies-${room}`,       (k, v) => currencyTokens.set(k, v));
-  tryLoad<NoteEntry>       (`qos-notes-${room}`,            (k, v) => noteStore.set(k, v));
-  tryLoad<ReceiptEntry>    (`qos-receipts-${room}`,         (k, v) => receiptStore.set(k, v));
-  tryLoad<RedemptionRecord>(`qos-redemptions-${room}`,      (k, v) => redemptionsHonored.set(k, v));
-  tryLoad<KnownCurrency>   (`qos-known-currencies-${room}`, (k, v) => knownCurrencies.set(k, v));
-  tryLoad<SeriesTerms>     (`qos-series-terms-${room}`,     (k, v) => seriesTerms.set(k, v));
-  tryLoad<AcceptedTerms>   (`qos-accepted-terms-${room}`,   (k, v) => acceptedTerms.set(k, v));
+  const loaded = loadNoteLedger(localStorage, room);
+  if (loaded.status === "ok" || loaded.status === "empty") {
+    const state = loaded.state;
+    for (const [k, v] of Object.entries(state.currencies)) currencyTokens.set(k, v);
+    for (const [k, v] of Object.entries(state.notes)) noteStore.set(k, v as NoteEntry);
+    for (const [k, v] of Object.entries(state.receipts)) receiptStore.set(k, v as ReceiptEntry);
+    for (const [k, v] of Object.entries(state.redemptions)) redemptionsHonored.set(k, v as RedemptionRecord);
+    for (const [k, v] of Object.entries(state.knownCurrencies)) knownCurrencies.set(k, v as KnownCurrency);
+    for (const [k, v] of Object.entries(state.seriesTerms)) seriesTerms.set(k, v as SeriesTerms);
+    for (const [k, v] of Object.entries(state.acceptedTerms)) acceptedTerms.set(k, v as AcceptedTerms);
+    for (const [k, v] of Object.entries(state.lockedNotes)) lockedNotes.set(k, v as LockedNote);
+  } else {
+    // Quarantined/newer/unavailable: surfaces stay empty but the failure is visible.
+    console.warn(`[notes] ledger for room ${shortId(room)} not loaded: ${loaded.status} — ${loaded.reason}`);
+  }
   // Dyncap chain state (per-room)
-  const dynChainRaw = localStorage.getItem(`qos-dyncap-chains-${room}`);
-  if (dynChainRaw) {
-    for (const [k, v] of deserializeChain(dynChainRaw)) dyncapChains.set(k, v);
+  const chainsLoaded = loadCollection(localStorage, dyncapChainsRecordSpec(room), () => ({} as Record<string, unknown>));
+  if (chainsLoaded.status === "ok") {
+    for (const [k, v] of deserializeChain(JSON.stringify(chainsLoaded.value))) dyncapChains.set(k, v);
+  } else if (chainsLoaded.status !== "empty") {
+    console.warn(`[dyncap] chain record not loaded: ${chainsLoaded.status} — ${chainsLoaded.reason}`);
   }
   // Ignored-for-sync peers (per-room): peers whose snapshots lost a vote.
-  const ignoredRaw = localStorage.getItem(`qos-ignored-sync-${room}`);
-  if (ignoredRaw) {
-    try {
-      const list = JSON.parse(ignoredRaw) as string[];
-      if (Array.isArray(list)) for (const p of list) ignoredForSync.add(p);
-    } catch { /* ignore */ }
-  }
+  const ignored = loadCollection(localStorage, ignoredSyncRecordSpec(room), () => [] as string[]);
+  if (ignored.status === "ok") for (const p of ignored.value) ignoredForSync.add(p);
   // Channel subscriptions (per-room).
-  const chanRaw = localStorage.getItem(`qos-channel-subs-${room}`);
-  if (chanRaw) {
-    try {
-      const list = JSON.parse(chanRaw) as string[];
-      if (Array.isArray(list)) for (const n of list) channelSubscriptions.add(n);
-    } catch { /* ignore */ }
-  }
-  // Locked notes from a previous session are orphans: their proposal state
-  // lived in memory only and is gone after reload. Release each back to the
-  // wallet so the user doesn't lose value across a refresh.
-  const lockedRaw = localStorage.getItem(`qos-locked-notes-${room}`);
-  if (lockedRaw) {
-    try {
-      const data = JSON.parse(lockedRaw) as Record<string, LockedNote>;
-      for (const lock of Object.values(data)) {
-        noteStore.set(lock.token, {
-          token: lock.token,
-          currency: lock.currency,
-          denomination: lock.denomination,
-          receivedFrom: lock.receivedFrom,
-        });
-      }
-      localStorage.removeItem(`qos-locked-notes-${room}`);
-    } catch { /* */ }
-  }
+  const chan = loadCollection(localStorage, channelSubsRecordSpec(room), () => [] as string[]);
+  if (chan.status === "ok") for (const n of chan.value) channelSubscriptions.add(n);
   // Migration: seed knownCurrencies from currencies I issue if the registry is empty.
   if (knownCurrencies.size === 0 && currencyTokens.size > 0) {
     const me = myName || "you";
@@ -2056,7 +2034,6 @@ function loadRoomState(ctx: RoomContext): void {
   renderLibrary();
   loadWiki();
   loadNotes();
-  loadPolls();
   loadGroups();
   loadRetracted();
   if (previousActive) setActiveRoom(previousActive);
@@ -4412,7 +4389,7 @@ function handleCommand(raw: string): string[] {
         } else {
           sys(`polls (${pollStore.size}):`);
           for (const p of [...pollStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
-            sys(`  ${p.status === "open" ? "●" : "✓"} ${p.id}  "${p.question}"  [${p.method}]  ${p.options.length} options · ${Object.keys(p.ballots).length} ballots`);
+            sys(`  ${projectPollListLine(p)}`);
           }
         }
         break;
@@ -4468,8 +4445,8 @@ function handleCommand(raw: string): string[] {
         if (sub === "remove" || sub === "delete") { forgetPoll(poll); break; }
         if (sub === "lock") { lockNominations(poll); sys(`nominations locked for "${poll.question}"`); break; }
         if (sub === "close") {
-          closePoll(poll);
-          if (poll.status === "closed" && poll.result) sys(`closed "${poll.question}" — ${summarizeWinners(poll, poll.result)}`);
+          const closed = closePoll(poll);
+          if (closed.status === "closed" && closed.result) sys(`closed "${closed.question}" — ${summarizeWinners(closed, closed.result)}`);
           break;
         }
         const counts = liveCounts(poll);
@@ -4688,7 +4665,7 @@ function handleCommand(raw: string): string[] {
       if (gsub === "locker") {
         const want = grest.trim();
         if (!want) {
-          sys(g.locker ? `${g.name} uses the locker at ${g.locker}`
+          sys(g.locker ? `${g.name} uses the locker at ${g.locker}  (local annotation — not verified on chain)`
                        : `${g.name} has no locker recorded. An admin: /gov locker rho:id:…  (/rholang locker install mints one)`);
           break;
         }
@@ -4705,7 +4682,7 @@ function handleCommand(raw: string): string[] {
         // browser with someone's key, and only they can say where it landed.
         const want = grest.trim();
         if (!want) {
-          sys(g.uri ? `${g.name} on chain: ${g.uri}   (/rholang read ${g.uri})`
+          sys(g.uri ? `${g.name} on chain (local annotation): ${g.uri}   (/rholang read ${g.uri})`
                     : `${g.name} has no on-chain record. Deploy one, then: /gov uri rho:id:…`);
           break;
         }
@@ -6652,7 +6629,7 @@ function handleCommand(raw: string): string[] {
       } else if (sub === "clear") {
         const n = ignoredForSync.size;
         ignoredForSync.clear();
-        saveNotes();
+        saveIgnoredSync();
         sys(`cleared ${n} ignored-for-sync entries`);
       } else {
         sys(`unknown subcommand: /probe ${sub}`);
@@ -7068,13 +7045,13 @@ function handleCommand(raw: string): string[] {
         if (!name) { sys("usage: /channel listen <name>"); break; }
         if (channelSubscriptions.has(name)) { sys(`already listening on '${name}'`); break; }
         channelSubscriptions.add(name);
-        saveNotes();
+        saveChannelSubs();
         sys(`· listening on channel '${name}'`);
       } else if (sub === "unlisten") {
         if (!name) { sys("usage: /channel unlisten <name>"); break; }
         if (!channelSubscriptions.has(name)) { sys(`not listening on '${name}'`); break; }
         channelSubscriptions.delete(name);
-        saveNotes();
+        saveChannelSubs();
         sys(`· unlistened from channel '${name}'`);
       } else if (sub === "send") {
         const text = cParts.slice(2).join(" ");
@@ -7487,6 +7464,7 @@ function handleCommand(raw: string): string[] {
         const restored = await deserializeState(parsed.state, activeRoom.roomId);
         if (!restored) { addMessage("", "recovery string is corrupt (bad seed)", "system"); return; }
         dyncapState = restored;
+        identityEpoch++;
         for (const ctx of rooms.values()) scheduleIdeation(ctx);
         qosCommands.clear();   // old controllers hold the previous identity
         goalStore = null; goalStoreAnchor = "";   // personal goals are identity-scoped
@@ -8094,7 +8072,7 @@ function handleCommand(raw: string): string[] {
           if (cfg.locker) sys(`locker ${cfg.locker}`);
           else {
             const fromGroup = lockerFromGroups();
-            sys(fromGroup ? `no locker of your own — using ${fromGroup.group}'s: ${fromGroup.uri}`
+            sys(fromGroup ? `no locker of your own — using ${fromGroup.group}'s (local annotation): ${fromGroup.uri}`
                           : "no locker set");
           }
           sys("  /rholang locker <uri>    — point at one somebody installed");
@@ -8123,7 +8101,7 @@ function handleCommand(raw: string): string[] {
             sys("  a group can carry one for its members: /gov locker rho:id:…");
             break;
           }
-          if (!cfg.locker && groupLocker) sys(`using ${groupLocker.group}'s locker  ${groupLocker.uri}`);
+          if (!cfg.locker && groupLocker) sys(`using ${groupLocker.group}'s locker (local annotation)  ${groupLocker.uri}`);
           if (!cfg.key)    { sys("no key — /rholang key generate first"); break; }
           const a = rest.split(/\s+/).filter(Boolean);
           let program: string | null = null;
@@ -8464,6 +8442,8 @@ async function connect(): Promise<void> {
     },
     async onMessage(from, data) {
       const prev = activeRoom; setActiveRoom(ctx);
+      const scopeEpoch = identityEpoch;
+      const scopeCurrent = (): boolean => rooms.get(ctx.roomId) === ctx && identityEpoch === scopeEpoch;
       try {
       // Hearing from a peer is proof it is present. A peer reached only over
       // the flood relay (no direct channel — common for an agent that is a
@@ -8489,7 +8469,7 @@ async function connect(): Promise<void> {
         if (d.kind === "presence") return;
         if (d.kind === "agent-ctl-reply") { onAgentCtlReply(from, d); return; }
         if (d.kind === "name") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           const nm = String(d.name ?? "");
           if (status.startsWith("  · refused")) {
             // A display name is cosmetic — anyone can `/name` anything, and the
@@ -8554,7 +8534,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "lemma") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) {
             addMessage(from, `/lemma ${String(d.name ?? "")}`, "peer", peerLabel(from));
             addMessage("", status, "system");
@@ -8630,7 +8610,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "note-declare") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) {
             addMessage(from, `/note declare ${String(d.currency ?? "")}`, "peer", peerLabel(from));
             addMessage("", status, "system");
@@ -8751,7 +8731,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "note-series") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const seriesKey    = String(d.seriesKey ?? "");
           const baseCurrency = String(d.baseCurrency ?? "");
@@ -8865,7 +8845,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "state-discrepancy") {
-          await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           const storeName = String(d.storeName ?? "");
           const key       = String(d.key       ?? "");
           const obsRaw    = d.observations;
@@ -9127,7 +9107,7 @@ async function connect(): Promise<void> {
         if (d.kind === "wiki-page" || d.kind === "sync-wiki") {
           // Signed only: who may write a key is decided by the sender's anchor.
           if (!d.dyncap) return;
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const raws = d.kind === "wiki-page" ? [d.entry] : (Array.isArray(d.entries) ? d.entries as unknown[] : []);
           receiveWikiEntries(from, raws, d.kind === "wiki-page");
@@ -9135,7 +9115,7 @@ async function connect(): Promise<void> {
         }
         if (d.kind === "wiki-propose" || d.kind === "wiki-vote" || d.kind === "wiki-proposal-status" || d.kind === "sync-wiki-proposals") {
           if (!d.dyncap) return;
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           receiveWikiProposalEnvelope(from, d);
           return;
@@ -9184,104 +9164,87 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "poll-open") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const id = String(d.id ?? "");
-          if (!id || pollStore.has(id)) return;                    // idempotent
-          if (isRetracted("poll", id)) return;                     // tombstoned — don't heal back
+          if (!id || ctx.pollStore.has(id)) return;                    // idempotent
+          if (isRetracted("poll", id)) return;                         // tombstoned — don't heal back
           const options: PollOption[] = [];
           if (Array.isArray(d.options)) {
             for (const o of d.options as unknown[]) {
-              if (o && typeof o === "object") {
-                const r = o as Record<string, unknown>;
-                const text = String(r.text ?? "").trim();
-                if (!text) continue;
-                options.push({ id: String(r.id ?? optionId(text)), text, by: String(r.by ?? "?"), at: typeof r.at === "number" ? r.at : Date.now() });
-              }
+              const opt = coercePollOption(o);
+              if (opt) options.push(opt);
             }
           }
-          const poll: Poll = {
-            id, question: String(d.question ?? ""), options,
+          dispatchPoll({
+            type: "open", source: "remote", id,
+            question: String(d.question ?? ""),
             method: d.method === "ranked" ? "ranked" : "approval",
-            creator: from, creatorLabel: String(d.creatorLabel ?? peerLabel(from)),
+            options,
+            creator: from,
+            creatorLabel: String(d.creatorLabel ?? peerLabel(from)),
             createdAt: typeof d.createdAt === "number" ? d.createdAt : Date.now(),
-            status: "open", ballots: {},
-          };
-          flushBufferedOptions(poll);                              // out-of-order options
-          flushBufferedBallots(poll);                              // out-of-order ballots
-          pollStore.set(id, poll);
-          savePolls();
-          renderPolls();
-          addPollCard(poll);
+          }, { id: dyncapEventId(d) }, ctx);
           return;
         }
         if (d.kind === "poll-option") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const pollId = String(d.pollId ?? "");
           if (isRetracted("poll", pollId)) return;                     // tombstoned
-          const text = String(d.text ?? "").trim();
-          if (!text) return;
-          const opt: PollOption = {
-            id: String(d.id ?? optionId(text)), text,
+          const opt = coercePollOption({
+            id: d.id, text: d.text,
             by: String(d.by ?? peerLabel(from)),
             at: typeof d.at === "number" ? d.at : Date.now(),
-          };
-          const poll = pollStore.get(pollId);
-          if (!poll) { bufferOption(pollId, opt); return; }            // arrived before poll-open
-          if (poll.nominationsLocked || poll.status === "closed") return;
-          if (!mergeOption(poll, opt)) return;                         // duplicate
-          savePolls();
-          refreshPollCard(poll);
-          renderPolls();
+          });
+          if (!opt) return;
+          dispatchPoll({ type: "option", source: "remote", pollId, opt }, { id: dyncapEventId(d) }, ctx);
           return;
         }
         if (d.kind === "poll-lock") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
-          const poll = pollStore.get(String(d.pollId ?? ""));
-          if (!poll || from !== poll.creator) return;
-          poll.nominationsLocked = true;
-          savePolls();
-          refreshPollCard(poll);
+          const pollId = String(d.pollId ?? "");
+          dispatchPoll({ type: "lock", source: "remote", pollId, actor: from }, { id: dyncapEventId(d) }, ctx);
           return;
         }
         if (d.kind === "poll-ballot") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const pollId = String(d.pollId ?? "");
           if (isRetracted("poll", pollId)) return;                     // tombstoned
-          const choices = Array.isArray(d.choices)
-            ? (d.choices as unknown[]).map(String).filter((x) => x.length > 0) : [];
-          const poll = pollStore.get(pollId);
+          const choices = Array.isArray(d.choices) ? normalizeChoices(d.choices) : [];
           const admission = membershipReceipt(d.admission);
-          if (!poll) { bufferBallot(pollId, from, choices, admission); return; }
-          if (poll.status === "closed") return;
-          const linked = groupPoll(poll);
-          if (linked && (!linked.group.members[from] || linked.group.members[from].admission !== admission)) return;
-          setPollBallot(poll, from, choices, admission);
-          savePolls();
-          refreshPollCard(poll);
-          renderPolls();
+          const poll = ctx.pollStore.get(pollId);
+          if (poll) {
+            if (poll.status === "closed") return;
+            const linked = groupPoll(poll);
+            if (linked && (!linked.group.members[from] || linked.group.members[from].admission !== admission)) return;
+          }
+          const seq = dyncapSeq(d);
+          dispatchPoll({
+            type: "ballot", source: "remote", pollId, peer: from, choices,
+            ...(admission ? { admission } : {}),
+            ...(seq === undefined ? {} : { seq }),
+          }, { id: dyncapEventId(d) }, ctx);
           return;
         }
         if (d.kind === "poll-close") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
-          const poll = pollStore.get(String(d.pollId ?? ""));
+          const pollId = String(d.pollId ?? "");
+          const poll = ctx.pollStore.get(pollId);
           if (!poll || poll.status === "closed") return;               // idempotent
           if (from !== poll.creator) return;                           // only creator closes
-          poll.status = "closed";
-          poll.groupWeights = syncedGroupWeights(d.groupWeights) ?? currentGroupWeights(poll);
-          poll.result = tally(poll, poll.groupWeights);
-          savePolls();
-          refreshPollCard(poll);
-          renderPolls();
-          postPollClosedMessage(poll);
+          const weights = syncedGroupWeights(d.groupWeights) ?? currentGroupWeights(poll);
+          dispatchPoll({
+            type: "close", source: "remote", pollId, actor: from,
+            ...(weights !== undefined ? { groupWeights: weights } : {}),
+          }, { id: dyncapEventId(d) }, ctx);
           return;
         }
         if (d.kind === "estimate-open") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const id = String(d.id ?? "");
           if (!id || ctx.estimateRound?.id === id) return;             // idempotent
@@ -9309,7 +9272,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "estimate-value") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const id = String(d.id ?? "");
           const v = Number(d.value);
@@ -9327,7 +9290,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "estimate-close") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const id = String(d.id ?? "");
           const round = ctx.estimateRound;
@@ -9340,31 +9303,39 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "sync-chat") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           if (ignoredForSync.has(from)) return;
           mergeChatFromPeer(from, d.lines);
           return;
         }
         if (d.kind === "sync-polls") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           if (!Array.isArray(d.polls)) return;
+          const envelopeId = dyncapEventId(d);
           let added = 0, updated = 0;
           for (const raw of d.polls as unknown[]) {
-            const r = mergePollFromSync(raw);
-            if (r === "added") { added++; const p = pollStore.get(String((raw as Record<string, unknown>).id)); if (p) { addPollCard(p); if (p.status === "closed") postPollClosedMessage(p); } }
-            else if (r === "updated") { updated++; const p = pollStore.get(String((raw as Record<string, unknown>).id)); if (p) refreshPollCard(p); }
+            const rawId = raw && typeof raw === "object"
+              ? String((raw as Record<string, unknown>).id ?? "") : "";
+            if (!rawId || isRetracted("poll", rawId)) continue;
+            const existing = ctx.pollStore.get(rawId);
+            const fallbackWeights = existing ? currentGroupWeights(existing) : undefined;
+            const commit = dispatchPoll({
+              type: "sync", source: "sync", raw,
+              ...(fallbackWeights !== undefined ? { fallbackWeights } : {}),
+            }, { id: envelopeId ? `${envelopeId}:sync:${rawId}` : undefined }, ctx);
+            const outcome = commit.outcome as { status?: string } | undefined;
+            if (commit.changed && outcome?.status === "added") added++;
+            else if (commit.changed && outcome?.status === "updated") updated++;
           }
           if (added > 0 || updated > 0) {
-            savePolls();
-            renderPolls();
             if (added > 0) addMessage("", `  · synced ${added} poll${added === 1 ? "" : "s"} from ${peerLabel(from)}`, "system");
           }
           return;
         }
         if (d.kind === "retract") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const what = String(d.what ?? "");
           const id = String(d.id ?? "");
@@ -9383,11 +9354,10 @@ async function connect(): Promise<void> {
             return;
           }
           if (what === "poll") {
-            const poll = pollStore.get(id);
+            const poll = ctx.pollStore.get(id);
             if (!poll || from !== poll.creator) return;   // only the creator can retract a poll for everyone
             markRetracted("poll", id);
             removePollLocal(poll);
-            renderPolls();
             addMessage("", `🗳 poll retracted by ${peerLabel(from)} — “${poll.question}”`, "system");
           } else if (what === "lemma") {
             const name = canonLemma(id);
@@ -9427,7 +9397,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "macro-define") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const def = macroFromWire(d, from);
           if (!def) return;
@@ -9449,7 +9419,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "sync-macros") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           if (ignoredForSync.has(from)) return;
           const raws = Array.isArray(d.macros) ? d.macros : [];
@@ -9509,7 +9479,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "group-open") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const id = String(d.id ?? "");
           if (!id || groupStore.has(id) || isRetracted("group", id)) return;
@@ -9539,7 +9509,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "group-member") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           if (!g || g.membership || !isAdmin(g, from, dyncapChains.get(from)?.anchor)) return;
@@ -9550,7 +9520,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "group-meta") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           if (!g || !isAdmin(g, from, dyncapChains.get(from)?.anchor)) return;    // only admins set group currencies
@@ -9566,7 +9536,7 @@ async function connect(): Promise<void> {
         // Self-signed only: nobody publishes somebody else's chain identity,
         // and a wrong one would silently misdirect a delegation.
         if (d.kind === "gov-chain") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const who = String(d.member ?? from);
@@ -9579,7 +9549,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "gov-delegate") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const delegator = String(d.delegator ?? from);
@@ -9601,7 +9571,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "gov-trust") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const rater = String(d.rater ?? from);
@@ -9618,7 +9588,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "gov-censure") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const censurer = String(d.censurer ?? from);
@@ -9637,7 +9607,7 @@ async function connect(): Promise<void> {
           // group so they can recover it in a new browser. Self-signed: the
           // publisher's verified anchor must equal the vault's anchor. FWW by
           // handle; only the same anchor may overwrite (with a newer `at`).
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const fromAnchor = (d.dyncap as DyncapField | undefined)?.anchor;
@@ -9655,7 +9625,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "group-issue") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           if (!g || !isMember(g, from)) return;
@@ -9672,7 +9642,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "group-vote") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           if (!g || !isMember(g, from)) return;
@@ -9682,7 +9652,7 @@ async function connect(): Promise<void> {
         }
         if (d.kind === "group-msg") {
           // Per-group inbox: a member's message, surfaced only to fellow members.
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const text = String(d.text ?? "");
@@ -9691,7 +9661,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "sync-gov") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           if (!Array.isArray(d.groups)) return;
           let changed = 0;
@@ -9727,7 +9697,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "library-entry") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const entry = addLibraryEntry(d.entry);
           if (entry) {
@@ -9741,13 +9711,13 @@ async function connect(): Promise<void> {
         // signature would prove only who sent bytes that are checked anyway.
         if (String(d.kind ?? "").startsWith("lib-")) { libraryFetch.inbound(from, d); return; }
         if (d.kind === "library-have") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           noteHolder(from, d.hashes);
           return;
         }
         if (d.kind === "sync-library") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const list = Array.isArray(d.entries) ? d.entries : [];
           let added = 0;
@@ -9757,7 +9727,7 @@ async function connect(): Promise<void> {
         }
         if (d.kind === "goal-share") {
           if (!d.dyncap || typeof d.dyncap !== "object") return;   // share is signed by construction
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = d.goal as Record<string, unknown> | undefined;
           const text = g && typeof g.text === "string" ? g.text.trim() : "";
@@ -10207,12 +10177,8 @@ function renderMarkdown(src: string): string {
 }
 
 function loadChat(roomId: string): ChatLine[] {
-  try {
-    const raw = localStorage.getItem(`qos-chat-${roomId}`);
-    if (!raw) return [];
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr : [];
-  } catch { return []; }
+  const loaded = loadCollection(localStorage, chatRecordSpec(roomId), () => [] as unknown[]);
+  return loaded.status === "ok" ? (loaded.value as ChatLine[]) : [];
 }
 
 function saveChat(room: RoomContext): void {
@@ -10221,7 +10187,7 @@ function saveChat(room: RoomContext): void {
     // localStorage quota). A media line reloads as a labelled placeholder.
     const slim = room.chatLog.slice(-200).map((l) =>
       l.media ? { ...l, media: { ...l.media, url: "" } } : l);
-    localStorage.setItem(`qos-chat-${room.roomId}`, JSON.stringify(slim));
+    saveCollection(localStorage, chatRecordSpec(room.roomId), slim as unknown[]);
   } catch { /* storage quota — drop silently */ }
 }
 
@@ -10574,34 +10540,6 @@ function initUx(): void {
 // deterministic joiner-local tally
 // ---------------------------------------------------------------------------
 
-const RANK_CIRCLED = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨"];
-
-// Out-of-order: ballots / options that arrive before their poll-open are buffered.
-const pollBallotBuffer = new Map<string, Array<{ peer: string; choices: string[]; admission?: string }>>();
-function bufferBallot(pollId: string, peer: string, choices: string[], admission?: string): void {
-  const arr = pollBallotBuffer.get(pollId) ?? [];
-  arr.push({ peer, choices, admission });
-  pollBallotBuffer.set(pollId, arr);
-}
-function flushBufferedBallots(poll: Poll): void {
-  const arr = pollBallotBuffer.get(poll.id);
-  if (!arr) return;
-  for (const { peer, choices, admission } of arr) setPollBallot(poll, peer, choices, admission);
-  pollBallotBuffer.delete(poll.id);
-}
-const pollOptionBuffer = new Map<string, PollOption[]>();
-function bufferOption(pollId: string, opt: PollOption): void {
-  const arr = pollOptionBuffer.get(pollId) ?? [];
-  arr.push(opt);
-  pollOptionBuffer.set(pollId, arr);
-}
-function flushBufferedOptions(poll: Poll): void {
-  const arr = pollOptionBuffer.get(poll.id);
-  if (!arr) return;
-  for (const o of arr) mergeOption(poll, o);
-  pollOptionBuffer.delete(poll.id);
-}
-
 function myPeerId(): string { return qpeer?.peerId ?? "self"; }
 
 function defaultOpenPoll(): Poll | null {
@@ -10613,99 +10551,6 @@ function defaultOpenPoll(): Poll | null {
 }
 function findPoll(id?: string): Poll | null {
   return id ? (pollStore.get(id) ?? null) : defaultOpenPoll();
-}
-
-// Add/merge an option idempotently (dedupe by content id; keep earliest add-time).
-function mergeOption(poll: Poll, opt: PollOption): boolean {
-  const existing = poll.options.find((o) => o.id === opt.id);
-  if (existing) { if (opt.at < existing.at) existing.at = opt.at; return false; }
-  poll.options.push(opt);
-  return true;
-}
-
-// Sanitize one inbound option object (sync / wire) into a PollOption, or null.
-function coercePollOption(o: unknown): PollOption | null {
-  if (!o || typeof o !== "object") return null;
-  const r = o as Record<string, unknown>;
-  const text = String(r.text ?? "").trim();
-  if (!text) return null;
-  return {
-    id: String(r.id ?? optionId(text)),
-    text,
-    by: String(r.by ?? "?"),
-    at: typeof r.at === "number" ? r.at : 0,
-  };
-}
-
-// Merge a whole poll received in a join handshake (sync-polls) into the store.
-// New poll -> adopt verbatim (options, ballots, status, result, lock). Known
-// poll -> union options (by id), adopt ballots only for peers we have none for
-// (live poll-ballot envelopes reconcile re-votes), OR the lock flag, and adopt
-// a closed result if the sender has closed it and we have not. Returns whether
-// the poll was newly added, merely updated, or unchanged.
-function mergePollFromSync(raw: unknown): "added" | "updated" | "none" {
-  if (!raw || typeof raw !== "object") return "none";
-  const r = raw as Record<string, unknown>;
-  const id = String(r.id ?? "");
-  if (!id) return "none";
-  if (isRetracted("poll", id)) return "none";                    // tombstoned — don't heal back
-  const inOpts = Array.isArray(r.options)
-    ? (r.options as unknown[]).map(coercePollOption).filter((o): o is PollOption => o !== null)
-    : [];
-  const inBallots: Record<string, string[]> =
-    r.ballots && typeof r.ballots === "object"
-      ? Object.fromEntries(
-          Object.entries(r.ballots as Record<string, unknown>).map(([peer, ch]) => [
-            peer,
-            Array.isArray(ch) ? (ch as unknown[]).map(String).filter((x) => x.length > 0) : [],
-          ]),
-        )
-      : {};
-  const inClosed = r.status === "closed";
-  const admissions = r.ballotAdmissions && typeof r.ballotAdmissions === "object"
-    ? r.ballotAdmissions as Record<string, unknown> : {};
-  const weights = inClosed ? syncedGroupWeights(r.groupWeights) : undefined;
-
-  const existing = pollStore.get(id);
-  if (!existing) {
-    const poll: Poll = {
-      id,
-      question: String(r.question ?? ""),
-      options: inOpts,
-      method: r.method === "ranked" ? "ranked" : "approval",
-      creator: String(r.creator ?? ""),
-      creatorLabel: String(r.creatorLabel ?? "?"),
-      createdAt: typeof r.createdAt === "number" ? r.createdAt : 0,
-      status: inClosed ? "closed" : "open",
-      nominationsLocked: r.nominationsLocked === true,
-      ballots: inBallots,
-      ballotAdmissions: Object.fromEntries(Object.keys(inBallots)
-        .map(peer => [peer, membershipReceipt(admissions[peer])]).filter(([, receipt]) => receipt)),
-      groupWeights: weights,
-    };
-    flushBufferedOptions(poll);
-    flushBufferedBallots(poll);
-    if (inClosed) poll.result = tally(poll, weights);
-    pollStore.set(id, poll);
-    return "added";
-  }
-
-  let changed = false;
-  for (const opt of inOpts) if (mergeOption(existing, opt)) changed = true;
-  for (const [peer, ch] of Object.entries(inBallots)) {
-    if (!Object.hasOwn(existing.ballots, peer)) {
-      setPollBallot(existing, peer, ch, membershipReceipt(admissions[peer]));
-      changed = true;
-    }
-  }
-  if (r.nominationsLocked === true && !existing.nominationsLocked) { existing.nominationsLocked = true; changed = true; }
-  if (inClosed && existing.status !== "closed") {
-    existing.status = "closed";
-    existing.groupWeights = weights ?? currentGroupWeights(existing);
-    existing.result = tally(existing, existing.groupWeights);
-    changed = true;
-  }
-  return changed ? "updated" : "none";
 }
 
 // Merge a Group received in a join handshake (sync-gov): adopt an unknown group
@@ -10945,9 +10790,9 @@ const estimateKey = (roomId: string): string => `qos-estimate-${roomId}`;
 /** The per-room estimate round survived a reload? (Values are a Map on the wire.) */
 function loadEstimateRound(roomId: string): EstimateRound | null {
   try {
-    const raw = localStorage.getItem(estimateKey(roomId));
-    if (!raw) return null;
-    const o = JSON.parse(raw) as Record<string, unknown>;
+    const loaded = loadCollection(localStorage, estimateRecordSpec(roomId), () => ({} as Record<string, unknown>));
+    if (loaded.status === "empty" || loaded.status !== "ok") return null;
+    const o = loaded.value;
     if (typeof o.id !== "string" || typeof o.question !== "string" || typeof o.creator !== "string") return null;
     const values = new Map<string, number>();
     if (Array.isArray(o.values)) {
@@ -10973,11 +10818,11 @@ function loadEstimateRound(roomId: string): EstimateRound | null {
 function saveEstimateRound(room: RoomContext): void {
   try {
     const r = room.estimateRound;
-    if (!r) { localStorage.removeItem(estimateKey(room.roomId)); return; }
-    localStorage.setItem(estimateKey(room.roomId), JSON.stringify({
+    if (!r) { removeCollection(localStorage, estimateKey(room.roomId)); return; }
+    saveCollection(localStorage, estimateRecordSpec(room.roomId), {
       id: r.id, question: r.question, creator: r.creator, open: r.open, tally: r.tally,
       values: [...r.values.entries()],
-    }));
+    } as Record<string, unknown>);
   } catch { /* storage refused: the round lasts for this session */ }
 }
 
@@ -11468,38 +11313,89 @@ function handleEstimate(arg: string, sys: (t: string) => void): void {
   signedBroadcast({ kind: "estimate-value", id: estimateRound.id, value: v });
 }
 
+function dyncapSeq(d: Record<string, unknown>): number | undefined {
+  const dc = d.dyncap as { seq?: unknown } | undefined;
+  return dc && typeof dc.seq === "number" && Number.isFinite(dc.seq) ? dc.seq : undefined;
+}
+
+function dyncapEventId(d: Record<string, unknown>): string | undefined {
+  const dc = d.dyncap as { anchor?: unknown; seq?: unknown } | undefined;
+  if (!dc || typeof dc.anchor !== "string" || typeof dc.seq !== "number" || !Number.isFinite(dc.seq)) return undefined;
+  return `dyncap:${dc.anchor}:${dc.seq}`;
+}
+
+/** Submit one poll event to this room's owner; persistence failures are visible. */
+function dispatchPoll(event: PollEvent, opts: { id?: string } = {}, ctx: RoomContext = activeRoom): Commit<PollDomainState> {
+  const commit = ctx.pollStore.dispatch(event, opts);
+  if (!commit.changed && (commit.reason?.startsWith("persist-failed") || commit.reason?.startsWith("decider-error"))) {
+    addMessage("", `⚠ poll change not saved: ${commit.reason}`, "system");
+  }
+  return commit;
+}
+
+/** Apply the poll owner's declared effects after a commit, scoped to its room. */
+function applyPollEffects(
+  ctx: RoomContext,
+  effects: readonly EffectRequest[],
+  _commit: Commit<PollDomainState>,
+  _event: PollEvent,
+): void {
+  const previous = activeRoom;
+  const switched = previous !== ctx;
+  if (switched) setActiveRoom(ctx);
+  try {
+    for (const fx of effects) {
+      if (fx.kind === "broadcast") {
+        signedBroadcast(fx.payload as Record<string, unknown>);
+      } else if (fx.kind === "card-added") {
+        const pollId = (fx.payload as { pollId?: string } | undefined)?.pollId ?? "";
+        const poll = ctx.pollStore.get(pollId);
+        if (poll) addPollCard(poll);
+      } else if (fx.kind === "repaint") {
+        const pollId = (fx.payload as { pollId?: string } | undefined)?.pollId;
+        renderPolls();
+        if (pollId) {
+          const poll = ctx.pollStore.get(pollId);
+          if (poll) refreshPollCard(poll);
+        }
+      } else if (fx.kind === "closed-message") {
+        const pollId = (fx.payload as { pollId?: string } | undefined)?.pollId ?? "";
+        const poll = ctx.pollStore.get(pollId);
+        if (poll) postPollClosedMessage(poll);
+      }
+    }
+  } finally {
+    if (switched) setActiveRoom(previous);
+  }
+}
+
 function addOption(poll: Poll, text: string): void {
   const t = text.trim();
   if (!t) return;
-  if (poll.status !== "open" || poll.nominationsLocked) { addMessage("", "nominations are closed for this poll", "system"); return; }
+  const current = pollStore.get(poll.id) ?? poll;
+  if (current.status !== "open" || current.nominationsLocked) { addMessage("", "nominations are closed for this poll", "system"); return; }
   const opt: PollOption = { id: optionId(t), text: t, by: myName || shortId(myPeerId()), at: Date.now() };
-  if (!mergeOption(poll, opt)) return;          // duplicate — already present
-  savePolls();
-  refreshPollCard(poll);
-  renderPolls();
-  signedBroadcast({ kind: "poll-option", pollId: poll.id, id: opt.id, text: opt.text, by: opt.by, at: opt.at });
+  dispatchPoll({ type: "option", source: "local", pollId: current.id, opt });
 }
 
 function castVote(poll: Poll, choices: string[]): void {
-  if (poll.status !== "open") return;
+  const current = pollStore.get(poll.id) ?? poll;
+  if (current.status !== "open") return;
   const peer = myPeerId();
-  const linked = groupPoll(poll);
+  const linked = groupPoll(current);
   const member = linked?.group.members[peer];
   if (linked && !member) { addMessage("", "Only current group members can vote here.", "system"); return; }
   const admission = member?.admission;
-  setPollBallot(poll, peer, choices, admission);
-  savePolls();
-  refreshPollCard(poll);
-  renderPolls();
-  signedBroadcast({ kind: "poll-ballot", pollId: poll.id, choices, ...(admission ? { admission } : {}) });
+  dispatchPoll({
+    type: "ballot", source: "local", pollId: current.id, peer, choices,
+    ...(admission ? { admission } : {}),
+  });
 }
 
 function lockNominations(poll: Poll): void {
-  if (poll.creator !== myPeerId() || poll.nominationsLocked) return;
-  poll.nominationsLocked = true;
-  savePolls();
-  refreshPollCard(poll);
-  signedBroadcast({ kind: "poll-lock", pollId: poll.id });
+  const current = pollStore.get(poll.id) ?? poll;
+  if (current.creator !== myPeerId() || current.nominationsLocked) return;
+  dispatchPoll({ type: "lock", source: "local", pollId: current.id, actor: myPeerId() });
 }
 
 // Append a permanent, human-readable result line to the transcript so the
@@ -11510,25 +11406,24 @@ function postPollClosedMessage(poll: Poll): void {
   addMessage("", `🗳 poll closed — “${poll.question}” · ${summarizeWinners(poll, result)} (${result.totalBallots} vote${result.totalBallots === 1 ? "" : "s"})`, "system");
 }
 
-function closePoll(poll: Poll): void {
-  if (poll.status !== "open") return;
-  if (poll.creator !== myPeerId()) { addMessage("", "only the poll creator can close it", "system"); return; }
-  poll.status = "closed";
-  poll.groupWeights = currentGroupWeights(poll);
-  poll.result = tally(poll, poll.groupWeights);
-  savePolls();
-  refreshPollCard(poll);
-  renderPolls();
-  postPollClosedMessage(poll);
-  signedBroadcast({ kind: "poll-close", pollId: poll.id, ...(poll.groupWeights ? { groupWeights: poll.groupWeights } : {}) });
+function closePoll(poll: Poll): Poll {
+  const current = pollStore.get(poll.id) ?? poll;
+  if (current.status !== "open") return current;
+  if (current.creator !== myPeerId()) { addMessage("", "only the poll creator can close it", "system"); return current; }
+  const weights = currentGroupWeights(current);
+  dispatchPoll({
+    type: "close", source: "local", pollId: current.id, actor: myPeerId(),
+    ...(weights !== undefined ? { groupWeights: weights } : {}),
+  });
+  return pollStore.get(current.id) ?? current;
 }
 
 // Drop a poll from local state and replace its live card with a "removed" note.
 // The chat marker line is left in place; on reload renderPollCardInto sees the
 // missing-but-tombstoned poll and shows the same placeholder.
 function removePollLocal(poll: Poll): void {
-  pollStore.delete(poll.id);
-  savePolls();
+  const commit = dispatchPoll({ type: "remove", source: "local", pollId: poll.id });
+  if (!commit.changed) return;
   const node = pollCards.get(poll.id);
   if (node && node.isConnected && isUiActive()) {
     const ph = document.createElement("span");
@@ -11537,7 +11432,6 @@ function removePollLocal(poll: Poll): void {
     node.replaceWith(ph);
   }
   pollCards.delete(poll.id);
-  renderPolls();
 }
 
 // Forget a poll. The creator broadcasts a retraction everyone honors (so it
@@ -11588,66 +11482,59 @@ function forgetNote(token: string): void {
 }
 
 function createPoll(question: string, optionTexts: string[], method: PollMethod): Poll {
-  const id = `poll-${myPeerId().slice(-4)}-${Date.now().toString(36)}`;
+  const now = Date.now();
+  const id = `poll-${myPeerId().slice(-4)}-${now.toString(36)}`;
   const by = myName || shortId(myPeerId());
-  const options: PollOption[] = optionTexts.map((t, k) => ({ id: optionId(t), text: t, by, at: Date.now() + k }));
+  const options: PollOption[] = optionTexts.map((t, k) => ({ id: optionId(t), text: t, by, at: now + k }));
   const poll: Poll = {
     id, question, options, method,
     creator: myPeerId(), creatorLabel: by,
-    createdAt: Date.now(), status: "open", ballots: {},
+    createdAt: now, status: "open", ballots: {},
   };
-  pollStore.set(id, poll);
-  savePolls();
-  renderPolls();
-  addPollCard(poll);
-  signedBroadcast({
-    kind: "poll-open", id, question, method, options,
+  dispatchPoll({
+    type: "open", source: "local", id, question, method, options,
     creator: poll.creator, creatorLabel: poll.creatorLabel, createdAt: poll.createdAt,
   });
-  return poll;
+  return pollStore.get(id) ?? poll;
 }
 
 function buildPollCard(poll: Poll): HTMLElement {
+  const view = projectPollCard(poll, {
+    viewerPeerId: myPeerId(),
+    decisionRecorded: (name) => lemmaStore.has(name),
+  });
   const card = document.createElement("div");
   card.className = "poll-card";
   card.dataset.poll = poll.id;
+  if (view.kind !== "card") return card;
 
   const q = document.createElement("div");
   q.className = "poll-q";
-  q.textContent = poll.question + " ";
-  const badge = document.createElement("span");
-  badge.className = "poll-badge";
-  badge.textContent = poll.method === "ranked" ? "ranked-choice" : "approval";
-  q.appendChild(badge);
-  if (poll.status === "closed") {
-    const cl = document.createElement("span"); cl.className = "poll-badge"; cl.textContent = "closed"; q.appendChild(cl);
-  } else if (!poll.nominationsLocked) {
-    const op = document.createElement("span"); op.className = "poll-badge"; op.textContent = "open for ideas"; q.appendChild(op);
+  q.textContent = view.question + " ";
+  for (const badgeText of view.badges) {
+    const badge = document.createElement("span");
+    badge.className = "poll-badge";
+    badge.textContent = badgeText;
+    q.appendChild(badge);
   }
   card.appendChild(q);
 
-  const opts = sortedOptions(poll);
-  const counts = liveCounts(poll);
-  const maxCount = Math.max(1, ...Object.values(counts));
   const mine = poll.ballots[myPeerId()] ?? [];
-  const result = poll.status === "closed" ? (poll.result ?? tally(poll)) : null;
-
-  for (const opt of opts) {
+  for (const opt of view.options) {
     const row = document.createElement("div");
     row.className = "poll-opt";
-    if (result && result.winners.includes(opt.id)) row.classList.add("winner");
-    if (mine.includes(opt.id)) row.classList.add("voted");
+    if (opt.winner) row.classList.add("winner");
+    if (opt.voted) row.classList.add("voted");
 
     const bar = document.createElement("div");
     bar.className = "poll-bar";
-    bar.style.width = `${Math.round(((counts[opt.id] ?? 0) / maxCount) * 100)}%`;
+    bar.style.width = `${Math.round(opt.fraction * 100)}%`;
     row.appendChild(bar);
 
-    if (poll.method === "ranked") {
+    if (view.method === "ranked") {
       const rk = document.createElement("span");
       rk.className = "poll-rank";
-      const pos = mine.indexOf(opt.id);
-      rk.textContent = pos >= 0 ? (RANK_CIRCLED[pos] ?? `#${pos + 1}`) : "";
+      rk.textContent = opt.rankLabel;
       row.appendChild(rk);
     }
 
@@ -11659,17 +11546,14 @@ function buildPollCard(poll: Poll): HTMLElement {
 
     const count = document.createElement("span");
     count.className = "poll-count";
-    count.textContent = String(counts[opt.id] ?? 0);
+    count.textContent = String(opt.count);
     row.appendChild(count);
 
-    if (poll.status === "open") {
+    if (opt.voteLabel !== null) {
       const btn = document.createElement("button");
-      const isMine = mine.includes(opt.id);
-      btn.textContent = poll.method === "approval"
-        ? (isMine ? "✓ approved" : "approve")
-        : (isMine ? "ranked" : "rank");
+      btn.textContent = opt.voteLabel;
       btn.addEventListener("click", () => {
-        const next = isMine ? mine.filter((x) => x !== opt.id) : [...mine, opt.id];
+        const next = opt.voted ? mine.filter((x) => x !== opt.id) : [...mine, opt.id];
         castVote(poll, next);
       });
       row.appendChild(btn);
@@ -11677,8 +11561,7 @@ function buildPollCard(poll: Poll): HTMLElement {
     card.appendChild(row);
   }
 
-  // "add an option" row — open nominations
-  if (poll.status === "open" && !poll.nominationsLocked) {
+  if (view.canAddOption) {
     const addRow = document.createElement("div");
     addRow.className = "poll-add";
     const input = document.createElement("input");
@@ -11695,57 +11578,39 @@ function buildPollCard(poll: Poll): HTMLElement {
 
   const foot = document.createElement("div");
   foot.className = "poll-you";
-  if (poll.status === "closed" && result) {
-    foot.textContent = summarizeWinners(poll, result);
-  } else if (mine.length > 0) {
-    foot.textContent = "you voted: " +
-      mine.map((id) => poll.options.find((o) => o.id === id)?.text ?? id).join(poll.method === "ranked" ? " > " : ", ");
-  } else if (opts.length > 0) {
-    foot.textContent = poll.method === "ranked"
-      ? "click options in your order of preference"
-      : "click every option you'd be happy with";
-  } else {
-    foot.textContent = "no options yet — add the first one above";
-  }
+  foot.textContent = view.footer;
   card.appendChild(foot);
 
-  if (poll.status === "closed" && result && result.method === "ranked" && result.rounds.length > 1) {
+  if (view.roundsText !== null) {
     const rd = document.createElement("div");
     rd.className = "poll-rounds";
-    rd.textContent = result.rounds.map((r, k) => {
-      const line = opts.map((o) => (r.counts[o.id] < 0 ? `${o.text}:✗` : `${o.text}:${r.counts[o.id] ?? 0}`)).join("  ");
-      return `round ${k + 1}: ${line}${r.eliminated ? `  — out: ${poll.options.find((o) => o.id === r.eliminated)?.text ?? ""}` : ""}`;
-    }).join("\n");
+    rd.textContent = view.roundsText;
     card.appendChild(rd);
   }
 
   const ctrls = document.createElement("div");
   ctrls.style.marginTop = "0.4rem";
-  if (poll.status === "open") {
-    if (poll.method === "ranked" && mine.length > 0) {
-      const clear = document.createElement("button");
-      clear.className = "poll-ctlbtn"; clear.textContent = "clear ranking";
-      clear.addEventListener("click", () => castVote(poll, []));
-      ctrls.appendChild(clear);
-    }
-    if (poll.creator === myPeerId() && !poll.nominationsLocked && opts.length > 0) {
-      const lk = document.createElement("button");
-      lk.className = "poll-ctlbtn"; lk.textContent = "lock nominations";
-      lk.addEventListener("click", () => lockNominations(poll));
-      ctrls.appendChild(lk);
-    }
-    if (poll.creator === myPeerId()) {
-      const cl = document.createElement("button");
-      cl.className = "poll-ctlbtn poll-close"; cl.textContent = "close poll";
-      cl.addEventListener("click", () => closePoll(poll));
-      ctrls.appendChild(cl);
-    }
+  if (view.canClearRanking) {
+    const clear = document.createElement("button");
+    clear.className = "poll-ctlbtn"; clear.textContent = "clear ranking";
+    clear.addEventListener("click", () => castVote(poll, []));
+    ctrls.appendChild(clear);
   }
-  // A closed poll can become the room's decision of record — the click-through
-  // version of /decide, deterministic from the poll so every peer agrees.
-  if (poll.status === "closed") {
-    const d = decisionFor(poll);
-    if (lemmaStore.has(d.name)) {
+  if (view.canLockNominations) {
+    const lk = document.createElement("button");
+    lk.className = "poll-ctlbtn"; lk.textContent = "lock nominations";
+    lk.addEventListener("click", () => lockNominations(poll));
+    ctrls.appendChild(lk);
+  }
+  if (view.canClose) {
+    const cl = document.createElement("button");
+    cl.className = "poll-ctlbtn poll-close"; cl.textContent = "close poll";
+    cl.addEventListener("click", () => closePoll(poll));
+    ctrls.appendChild(cl);
+  }
+  if (view.decision) {
+    const decision = view.decision;
+    if (decision.recorded) {
       const done = document.createElement("span");
       done.className = "poll-you";
       done.textContent = "✓ recorded as a decision";
@@ -11755,18 +11620,14 @@ function buildPollCard(poll: Poll): HTMLElement {
       rec.className = "poll-ctlbtn";
       rec.textContent = "✓ Record this decision";
       rec.title = "Record the outcome as a room decision — everyone sees it in Decisions";
-      rec.addEventListener("click", () => { recordDecision(d.text, d.name); refreshPollCard(poll); });
+      rec.addEventListener("click", () => { recordDecision(decision.text, decision.name); refreshPollCard(poll); });
       ctrls.appendChild(rec);
     }
   }
-  // Remove is always available: the creator retracts it for everyone, anyone
-  // else hides it from their own view.
   const rm = document.createElement("button");
   rm.className = "poll-ctlbtn poll-remove";
-  rm.textContent = poll.creator === myPeerId() ? "remove" : "hide";
-  rm.title = poll.creator === myPeerId()
-    ? "retract this poll for everyone"
-    : "hide this poll from your view";
+  rm.textContent = view.removeLabel;
+  rm.title = poll.creator === myPeerId() ? "retract this poll for everyone" : "hide this poll from your view";
   rm.addEventListener("click", () => forgetPoll(poll));
   ctrls.appendChild(rm);
   card.appendChild(ctrls);
@@ -11776,9 +11637,12 @@ function buildPollCard(poll: Poll): HTMLElement {
 function renderPollCardInto(host: HTMLElement, pollId: string): void {
   const poll = pollStore.get(pollId);
   if (!poll) {
+    const missing = projectPollCard(undefined, {
+      viewerPeerId: myPeerId(), decisionRecorded: () => false, retracted: isRetracted("poll", pollId),
+    });
     const ph = document.createElement("span");
     ph.className = "poll-you";
-    ph.textContent = isRetracted("poll", pollId) ? "🗳 poll removed" : "🗳 poll unavailable";
+    ph.textContent = missing.kind === "missing" ? missing.text : "🗳 poll unavailable";
     host.appendChild(ph);
     return;
   }
@@ -11796,7 +11660,8 @@ function refreshPollCard(poll: Poll): void {
   const active = document.activeElement;
   const editing = active instanceof HTMLInputElement && node.contains(active) && active.classList.contains("poll-add-input");
   const draft = editing ? active.value : null;
-  const fresh = buildPollCard(poll);
+  const current = pollStore.get(poll.id) ?? poll;
+  const fresh = buildPollCard(current);
   node.replaceWith(fresh);
   pollCards.set(poll.id, fresh);
   if (draft !== null) {
@@ -11817,33 +11682,37 @@ function refreshPollCard(poll: Poll): void {
 // Merger rules (how a fork is promoted to canonical) are Gate 2.
 // ---------------------------------------------------------------------------
 
+function wikiBundleSnapshot(): WikiBundle {
+  return {
+    pages: Object.fromEntries(wikiStore.entries()),
+    proposals: [...wikiProposals.values()],
+  };
+}
+
 function saveWiki(): void {
   try {
-    localStorage.setItem(`qos-wiki-${activeRoom.roomId}`, JSON.stringify(Object.fromEntries(wikiStore.entries())));
+    saveWikiBundle(localStorage, activeRoom.roomId, wikiBundleSnapshot());
   } catch { addMessage("", "  ⚠ wiki: this browser refused to save the room's pages (storage full?)", "system"); }
 }
 
 function saveWikiProposals(): void {
   try {
-    localStorage.setItem(`qos-wiki-proposals-${activeRoom.roomId}`, JSON.stringify([...wikiProposals.values()]));
+    saveWikiBundle(localStorage, activeRoom.roomId, wikiBundleSnapshot());
   } catch { addMessage("", "  ⚠ wiki: this browser refused to save the room's proposals (storage full?)", "system"); }
 }
 
 function loadWiki(): void {
-  try {
-    for (const v of JSON.parse(localStorage.getItem(`qos-wiki-proposals-${activeRoom.roomId}`) || "[]") as unknown[]) {
-      const p = wiki.proposalFromWire(v, true);
-      if (p) wikiProposals.set(p.id, p);
-    }
-  } catch { /* ignore corrupt data */ }
-  const raw = localStorage.getItem(`qos-wiki-${activeRoom.roomId}`);
-  if (!raw) return;
-  try {
-    for (const v of Object.values(JSON.parse(raw) as Record<string, unknown>)) {
-      const e = wiki.entryFromWire(v);
-      if (e) wikiStore.set(e.key, e);
-    }
-  } catch { /* ignore corrupt data */ }
+  const loaded = loadWikiBundle(localStorage, activeRoom.roomId);
+  if (loaded.status === "empty") return;
+  if (loaded.status !== "ok") { console.warn(`[wiki] record not loaded: ${loaded.status} — ${loaded.reason}`); return; }
+  for (const v of loaded.value.proposals) {
+    const p = wiki.proposalFromWire(v, true);
+    if (p) wikiProposals.set(p.id, p);
+  }
+  for (const v of Object.values(loaded.value.pages)) {
+    const e = wiki.entryFromWire(v);
+    if (e) wikiStore.set(e.key, e);
+  }
 }
 
 /** This browser's own wiki scope (`<name>.<anchor8>`), or null before the identity exists. */
@@ -12635,18 +12504,20 @@ function renderPolls(): void {
   if (!isUiActive()) return;
   pollCountEl.textContent = String(pollStore.size);
   pollListEl.innerHTML = "";
-  for (const poll of [...pollStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
+  for (const row of projectPollSidebar(pollStore.values(), myPeerId())) {
     const li = document.createElement("li");
-    const nb = Object.keys(poll.ballots).length;
     li.className = "row-item list-row";
     const label = document.createElement("span");
-    label.textContent = `${poll.status === "open" ? "●" : "✓"} ${poll.question.slice(0, 24)} (${poll.options.length}◦ ${nb}✓)`;
+    label.textContent = row.label;
     label.style.cursor = "pointer";
     label.style.flex = "1";
-    label.addEventListener("click", () => { msgInput.value = `/poll vote ${poll.id} `; msgInput.focus(); });
-    li.title = `${poll.method} · ${poll.options.map((o) => o.text).join(", ") || "no options yet"}`;
+    label.addEventListener("click", () => { msgInput.value = `/poll vote ${row.id} `; msgInput.focus(); });
+    li.title = row.title;
     li.appendChild(label);
-    appendRemoveBtn(li, poll.creator === myPeerId() ? "retract this poll for everyone" : "hide this poll from your view", () => forgetPoll(poll));
+    appendRemoveBtn(li, row.removeTitle, () => {
+      const poll = pollStore.get(row.id);
+      if (poll) forgetPoll(poll);
+    });
     pollListEl.appendChild(li);
   }
 }
@@ -12689,13 +12560,6 @@ function groupPoll(poll: Poll): { group: Group; issue: Issue } | undefined {
 function currentGroupWeights(poll: Poll): Record<string, number> | undefined {
   const linked = groupPoll(poll);
   return linked ? govWeights(linked.group, linked.issue, poll) : undefined;
-}
-
-function setPollBallot(poll: Poll, peer: string, choices: string[], admission?: string): void {
-  if (["__proto__", "constructor", "prototype"].includes(peer)) return;
-  poll.ballots[peer] = choices;
-  if (admission) (poll.ballotAdmissions ??= {})[peer] = admission;
-  else if (poll.ballotAdmissions) delete poll.ballotAdmissions[peer];
 }
 
 function syncedGroupWeights(value: unknown): Record<string, number> | undefined {
@@ -13087,7 +12951,7 @@ function buildGroupCard(g: Group): HTMLElement {
   if (g.uri) {
     const u = document.createElement("div");
     u.className = "poll-you";
-    u.textContent = `📇 on chain: ${g.uri}`;
+    u.textContent = `📇 on chain (local annotation): ${g.uri}`;
     u.title = "click to read the record back from the node";
     u.style.cursor = "pointer";
     u.addEventListener("click", () => { prefill(`/rholang read ${g.uri}`); });
@@ -13421,7 +13285,6 @@ async function init(): Promise<void> {
   loadLibrary();
   renderLibrary();
   loadNotes();
-  loadPolls();
   loadGroups();
   loadMacros();
 
@@ -13444,6 +13307,7 @@ async function init(): Promise<void> {
   renderLemmas();
   renderLibrary();
   renderNotes();
+  renderPolls();
 
   // The tab-add button opens the add-room menu: mint a fresh room or join one.
   tabAddBtn.addEventListener("click", (e) => {

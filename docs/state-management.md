@@ -384,15 +384,27 @@ replacement evidence â€” a check, a test, or an inspection covering the change â
 in its resolution field.
 
 The baseline in `packages/browser/spec/baseline.json` holds reviewed findings of the
-decidable checks (purity, storage keys, mirrors, alias ban in migrated areas). The
-audit fails on any new finding and on any stale baseline entry, and always reports
-known findings as suppressed rather than resolved.
+decidable checks (purity, storage keys, mirrors, state manifest, alias ban in
+migrated areas). The audit fails on any new finding and on any stale baseline entry,
+and always reports known findings as suppressed rather than resolved. The
+state-management test suite (`packages/browser/test/state/`) holds the executable
+conformance scenarios; the manifest (`packages/browser/spec/manifest.ts`) declares
+each migrated owner, record and UI surface with locators to its projection and
+scenarios.
 
 ## What this does not claim
 
-- **No runtime refactor is included.** The registry describes the target and records
-  the current code's gaps; it does not change `app.ts`, the daemons, signaling, or the
-  chain clients.
+- **No wholesale conformance claim from a partial migration.** The state kernel,
+  record/job/scope/wire/view primitives, the poll domain, notes ledger, versioned
+  room-collection records, signing authority, chain observations, durable
+  browser/Node outboxes, commit-log room memory, mirror parity vectors, and UI
+  surface projections are implemented and tested
+  (`packages/browser/src/state/`, `packages/browser/src/ui/`,
+  `packages/browser/test/state/`), with their declarations in
+  `packages/browser/spec/manifest.ts`. Remaining app handlers and renderers,
+  per-browser preference writers, the CLI nonce ledger, and module-level room
+  aliases remain at the gap records above, and those gaps are still observed
+  violations.
 - **No general linearizability or durability guarantee for browser storage.**
   localStorage, IndexedDB, and OPFS can be cleared or refused by the browser; clauses
   ask that invariants and loss modes be stated, not that storage become reliable.

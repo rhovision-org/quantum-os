@@ -30,7 +30,7 @@ const bundle = await build({
 const spec = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64")
 );
-const { CLAUSES, CONFORMANCE, GAPS, SCOPE, CHECKS } = spec;
+const { CLAUSES, CONFORMANCE, GAPS, SCOPE, CHECKS, MANIFEST } = spec;
 
 // --- small helpers ---------------------------------------------------------
 
@@ -306,6 +306,70 @@ export function mirrorFindingsForScope(scopeConfig, exists = fileExists, read = 
   return findings;
 }
 
+export function manifestFindingsFor(manifest, scopeConfig, exists = fileExists, read = readRel) {
+  const findings = [];
+  const push = (rule, detail) => findings.push({ key: `state-manifest|${rule}|${detail}`, detail });
+  if (!manifest || typeof manifest !== "object") {
+    push("malformed", "manifest missing");
+    return findings;
+  }
+  const owners = Array.isArray(manifest.stateOwners) ? manifest.stateOwners : [];
+  const records = Array.isArray(manifest.records) ? manifest.records : [];
+  const surfaces = Array.isArray(manifest.surfaces) ? manifest.surfaces : [];
+  const ownerIds = new Set();
+  const recordKinds = new Set();
+  const surfaceIds = new Set();
+  const validClasses = ["authoritative-domain", "persisted-replica", "transport-session", "derived", "ephemeral-ui", "async-job"];
+  const validScopes = ["per-room", "per-browser", "per-daemon", "signaling", "chain"];
+
+  for (const rec of records) {
+    if (!rec || typeof rec !== "object") { push("malformed-record", String(rec)); continue; }
+    if (!rec.kind || recordKinds.has(rec.kind)) push("record-kind", `missing or duplicate kind ${rec.kind ?? "(empty)"}`);
+    recordKinds.add(rec.kind);
+    if (!Number.isSafeInteger(rec.version) || rec.version < 1) push("record-version", `${rec.kind}: bad version ${rec.version}`);
+    if (typeof rec.atomicUnit !== "string" || !rec.atomicUnit.trim()) push("record-atomic-unit", `${rec.kind}: missing atomicUnit`);
+    if (!rec.ownerFile || !exists(rec.ownerFile)) push("record-owner", `${rec.kind}: missing ownerFile ${rec.ownerFile ?? ""}`);
+    const keySpec = (scopeConfig.storageKeys ?? []).find((k) => k.pattern === rec.keyPattern);
+    if (!keySpec) push("record-key-pattern", `${rec.kind}: keyPattern ${rec.keyPattern ?? ""} is not registered`);
+    else if (rec.ownerFile && !(keySpec.owners ?? []).includes(rec.ownerFile)) {
+      push("record-key-owner", `${rec.kind}: owner ${rec.ownerFile} is not an owner of ${rec.keyPattern}`);
+    }
+    const loc = locatorStatus(rec.locator, exists, read);
+    if (!loc.ok) push("record-locator", `${rec.kind}: ${loc.reason}`);
+  }
+
+  for (const surf of surfaces) {
+    if (!surf || typeof surf !== "object") { push("malformed-surface", String(surf)); continue; }
+    if (!surf.id || surfaceIds.has(surf.id)) push("surface-id", `missing or duplicate surface id ${surf.id ?? "(empty)"}`);
+    surfaceIds.add(surf.id);
+    if (!surf.ownerFile || !exists(surf.ownerFile)) push("surface-owner", `${surf.id}: missing ownerFile ${surf.ownerFile ?? ""}`);
+    const proj = locatorStatus(surf.projection, exists, read);
+    if (!proj.ok) push("surface-projection", `${surf.id}: ${proj.reason}`);
+    const scenarios = Array.isArray(surf.scenarios) ? surf.scenarios : [];
+    if (scenarios.length === 0) push("surface-scenarios", `${surf.id}: no scenarios`);
+    for (const [i, loc] of scenarios.entries()) {
+      const st = locatorStatus(loc, exists, read);
+      if (!st.ok) push("surface-scenario-locator", `${surf.id}[${i}]: ${st.reason}`);
+      else if (!loc.file.startsWith("packages/browser/test/")) {
+        push("surface-scenario-scope", `${surf.id}[${i}]: ${loc.file} is not a test locator`);
+      }
+    }
+  }
+
+  for (const owner of owners) {
+    if (!owner || typeof owner !== "object") { push("malformed-owner", String(owner)); continue; }
+    if (!owner.id || ownerIds.has(owner.id)) push("owner-id", `missing or duplicate owner id ${owner.id ?? "(empty)"}`);
+    ownerIds.add(owner.id);
+    if (!owner.file || !exists(owner.file)) push("owner-file", `${owner.id}: missing file ${owner.file ?? ""}`);
+    if (!owner.cell) push("owner-cell", `${owner.id}: missing cell`);
+    if (!validScopes.includes(owner.scope)) push("owner-scope", `${owner.id}: bad scope ${owner.scope}`);
+    if (!validClasses.includes(owner.stateClass)) push("owner-class", `${owner.id}: bad stateClass ${owner.stateClass}`);
+    for (const k of owner.records ?? []) if (!recordKinds.has(k)) push("owner-record-ref", `${owner.id}: unknown record ${k}`);
+    for (const s of owner.surfaces ?? []) if (!surfaceIds.has(s)) push("owner-surface-ref", `${owner.id}: unknown surface ${s}`);
+  }
+  return findings;
+}
+
 export function aliasFindingsForSource(relFile, src, config) {
   const findings = [];
   const masked = sanitize(src, { stripStrings: true });
@@ -373,6 +437,35 @@ function runSelfTests() {
     (p) => p === "c.ts" || p === "p.mjs" || p === "t.mjs",
     (p) => (p === "t.mjs" ? "TOKEN TOKEN" : "x")).length === 1);
 
+  // state manifest
+  const fakeManifest = {
+    stateOwners: [{ id: "x", file: "o.ts", cell: "x", scope: "per-room",
+      stateClass: "authoritative-domain", records: ["k"], surfaces: ["s"] }],
+    records: [{ kind: "k", keyPattern: "qos-x-*", version: 1, atomicUnit: "unit", ownerFile: "o.ts",
+      locator: { file: "d.ts", contains: "SPEC" } }],
+    surfaces: [{ id: "s", ownerFile: "o.ts", projection: { file: "d.ts", contains: "PROJ" },
+      scenarios: [{ file: "packages/browser/test/state/t.test.mjs", contains: "SCEN" }] }],
+  };
+  const manifestFiles = {
+    "o.ts": "", "d.ts": "SPEC PROJ", "packages/browser/test/state/t.test.mjs": "SCEN",
+  };
+  const mExists = (p) => Object.hasOwn(manifestFiles, p);
+  const mRead = (p) => manifestFiles[p];
+  const mScope = { storageKeys: [{ pattern: "qos-x-*", owners: ["o.ts"] }] };
+  check("manifest clean", manifestFindingsFor(fakeManifest, mScope, mExists, mRead).length === 0);
+  check("manifest missing owner", manifestFindingsFor(
+    { ...fakeManifest, stateOwners: [{ ...fakeManifest.stateOwners[0], file: "missing.ts" }] },
+    mScope, mExists, mRead).length === 1);
+  check("manifest unregistered record key", manifestFindingsFor(
+    { ...fakeManifest, records: [{ ...fakeManifest.records[0], keyPattern: "qos-other-*" }] },
+    mScope, mExists, mRead).length === 1);
+  check("manifest missing scenario", manifestFindingsFor(
+    { ...fakeManifest, surfaces: [{ ...fakeManifest.surfaces[0], scenarios: [] }] },
+    mScope, mExists, mRead).length === 1);
+  check("manifest duplicate owner", manifestFindingsFor(
+    { ...fakeManifest, stateOwners: [fakeManifest.stateOwners[0], fakeManifest.stateOwners[0]] },
+    mScope, mExists, mRead).length === 1);
+
   // alias ban
   const aliasCfg = { patterns: ["^\\s*let\\s+activeRoom\\b", "^\\s*function\\s+setActiveRoom\\b"] };
   check("alias clean", aliasFindingsForSource("a.ts", "const activeRoom = 1;", aliasCfg).length === 0);
@@ -420,6 +513,13 @@ function runSourceChecks() {
   {
     const findings = mirrorFindingsForScope(SCOPE);
     results.set("mirrors", fileCheck("mirrors", findings, SCOPE.mirrors.length, "pair(s)"));
+  }
+
+  // state-manifest
+  {
+    const findings = manifestFindingsFor(MANIFEST, SCOPE);
+    const total = (MANIFEST.stateOwners?.length ?? 0) + (MANIFEST.records?.length ?? 0) + (MANIFEST.surfaces?.length ?? 0);
+    results.set("state-manifest", fileCheck("state-manifest", findings, total, "manifest entry(ies)"));
   }
 
   // alias-ban

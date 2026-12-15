@@ -25,6 +25,8 @@ export interface Poll {
   nominationsLocked?: boolean;         // creator may lock to stop new options
   ballots: Record<string, string[]>;   // peerId -> option ids (approval set / ranked order)
   ballotAdmissions?: Record<string, string>;   // group seat at the time of each ballot
+  /** dyncap sequence of the accepted ballot per peer — ordering metadata, not arrival order. */
+  ballotSeqs?: Record<string, number>;
   groupWeights?: Record<string, number>;       // group's weights frozen at closure
   result?: PollResult;
 }

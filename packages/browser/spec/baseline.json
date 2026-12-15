@@ -1,10 +1,6 @@
 {
   "purity": [],
   "storage-keys": [
-    "storage-keys|packages/browser/src/app.ts|unresolved-key|estimateKey(room.roomId)|if (!r) { localStorage.removeItem(estimateKey(room.roomId)); return; }",
-    "storage-keys|packages/browser/src/app.ts|unresolved-key|estimateKey(room.roomId)|localStorage.setItem(estimateKey(room.roomId), JSON.stringify({",
-    "storage-keys|packages/browser/src/app.ts|unresolved-key|estimateKey(roomId)|const raw = localStorage.getItem(estimateKey(roomId));",
-    "storage-keys|packages/browser/src/app.ts|unresolved-key|key|const raw = localStorage.getItem(key);",
     "storage-keys|packages/browser/src/app.ts|unresolved-key|k|const data = JSON.parse(localStorage.getItem(k) || \"{}\") as Record<string, MacroDef>;",
     "storage-keys|packages/browser/src/app.ts|unresolved-key|k|if (hard && k === \"qos-dyncap-state\") localStorage.removeItem(k);",
     "storage-keys|packages/browser/src/app.ts|unresolved-key|k|if (k.startsWith(\"qos-peer-lease:\") || k.startsWith(\"qos-dyncap-chains-\")) localStorage.removeItem(k);",
@@ -14,18 +10,11 @@
     "storage-keys|packages/browser/src/rholang-editor.ts|unresolved-key|key|try { localStorage.setItem(key, text); } catch { /* nothing to do about it */ }",
     "storage-keys|packages/browser/src/rholang-editor.ts|unresolved-key|key|try { return localStorage.getItem(key) ?? \"\"; } catch { return \"\"; }"
   ],
-  "mirrors": [
-    "mirrors|packages/browser/src/chat-view.ts|scripts/qos-cli/chat-history.mjs|no parity test",
-    "mirrors|packages/browser/src/dyncap.ts|scripts/qos-cli/dyncap.mjs|no parity test",
-    "mirrors|packages/browser/src/gov.ts|scripts/qos-cli/gov.mjs|no parity test",
-    "mirrors|packages/browser/src/peer.ts|scripts/qos-cli/qospeer.mjs|no parity test",
-    "mirrors|packages/browser/src/polls.ts|scripts/qos-cli/game-log.mjs|no parity test",
-    "mirrors|packages/browser/src/rholang.ts|scripts/qos-cli/rholang-client.mjs|no parity test",
-    "mirrors|packages/browser/src/zfa.ts|scripts/qos-cli/zfa.mjs|no parity test"
-  ],
+  "mirrors": [],
   "alias-ban": [
     "alias-ban|packages/browser/src/app.ts|^\\s*function\\s+setActiveRoom\\b|function setActiveRoom(ctx: RoomContext): void {",
     "alias-ban|packages/browser/src/app.ts|^\\s*let\\s+activeRoom\\b|let activeRoom!: RoomContext;",
     "alias-ban|packages/browser/src/app.ts|^\\s*let\\s+uiActiveRoom\\b|let uiActiveRoom!: RoomContext;"
-  ]
+  ],
+  "state-manifest": []
 }
