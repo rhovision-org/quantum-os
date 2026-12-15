@@ -12,12 +12,25 @@ evidence yet. No trial has produced a result we would act on.
 
 ## Keep a Decide together pre-registration
 
-Open **Decide together**, enter the question and submit it. Before the browser
-opens the round, enter a testable prediction (up to 512 UTF-8 bytes). Cancel
-to stop. On the opener’s card, choose **export pre-registration** and keep
-the JSON before clearing site data or starting many more rounds. The room
-retains at most 16 rounds. Share the file after independent answers, since
-it discloses the prediction and a room-specific public key.
+Ordinary **Decide together** rounds open without a forecast prompt. For a
+trial, use Other → Group → Forecast preference, or
+`/ideate forecast off|ask|required`. The explicit choice is remembered locally
+with this room's preset. In ask mode, leaving the prediction blank or cancelling
+opens without a forecast. In required mode, cancelling or leaving it blank
+stops the opening. A supplied prediction must still pass the original validation
+(up to 512 UTF-8 bytes) and private persistence checks.
+
+An invite may carry a forecast suggestion for its room. The recipient must
+accept it before it changes their local preference. Neither an invite nor this
+preference is a signed, group-binding rule: it affects only rounds that this
+browser opens. The signed opening format is unchanged, and peers do not reject
+an opening merely because their preferences differ. A group-wide requirement
+would need a separately authorized and versioned shared-policy mechanism.
+
+After opening with a prediction, choose **export pre-registration** on the
+opener's card. Keep the JSON before clearing site data or starting many more
+rounds. The room retains at most 16 rounds. Share the file after independent
+answers, since it discloses the prediction and a room-specific public key.
 
 Participants receive the normal signed question with a random-looking nonce.
 The nonce commits to a salted prediction and the local start time. Keep the

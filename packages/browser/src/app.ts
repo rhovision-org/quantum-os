@@ -81,7 +81,9 @@ import { qucalcSearch, qucalcSolve,
          type SearchDone as QucalcSearchDone } from "./qucalc-search.js";
 import * as wiki from "./wiki";
 import { checkRoomName, slugify, findRoomBySlug, parseRoomHash, buildRoomHash,
-         nameFromInvite, tierFromInvite, presetFromInvite, INVITE_PRESET_PARAM, type RoomPreset, ROOM_NAME_MAX } from "./room-names.js";
+         nameFromInvite, tierFromInvite, presetFromInvite, INVITE_PRESET_PARAM, INVITE_FORECAST_PARAM,
+         forecastFromInvite, parseForecastMode, readRoomPreset, chooseOpeningForecast,
+         type ForecastMode, type RoomPresetChoice, type RoomPreset, ROOM_NAME_MAX } from "./room-names.js";
 
 // ---------------------------------------------------------------------------
 // Room ID from URL hash: #/slug?room=cap:..., #room=cap:... (legacy), or a
@@ -169,15 +171,36 @@ function saveRoomTierSuggestions(): void {
 // Rooms an invite (or a started round) marked as "Decide together". Their
 // invite links carry preset=decide, and a joiner is shown how the flow works.
 const ROOM_PRESETS_KEY = "qos-room-presets";
-const roomPresets: Map<string, RoomPreset> = (() => {
+const roomPresets: Map<string, RoomPresetChoice> = (() => {
+  const out = new Map<string, RoomPresetChoice>();
   try {
     const obj = JSON.parse(localStorage.getItem(ROOM_PRESETS_KEY) || "{}");
-    if (obj && typeof obj === "object") {
-      return new Map(Object.entries(obj).filter(([, v]) => v === "decide") as [string, RoomPreset][]);
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      for (const [id, raw] of Object.entries(obj)) {
+        const choice = readRoomPreset(raw);
+        if (choice) out.set(id, choice);
+      }
     }
   } catch { /* corrupt store: start empty */ }
-  return new Map<string, RoomPreset>();
+  return out;
 })();
+
+function saveRoomPresets(): boolean {
+  try {
+    localStorage.setItem(ROOM_PRESETS_KEY, JSON.stringify(Object.fromEntries(roomPresets)));
+    return true;
+  } catch { return false; }
+}
+
+function forecastModeFor(roomId: string): ForecastMode {
+  return roomPresets.get(roomId)?.forecast ?? "off";
+}
+
+/** A local opener preference; not a signed rule or a peer admission gate. */
+function setRoomForecast(roomId: string, forecast: ForecastMode): boolean {
+  roomPresets.set(roomId, { preset: "decide", forecast });
+  return saveRoomPresets();
+}
 
 const DECIDE_WELCOME = "🤝 This room is set up to decide together. Click 🤝 Decide together below to pose a question: "
   + "everyone writes an idea privately, then all the ideas are revealed at once. Pick one and click propose (or ✋ Propose) "
@@ -185,10 +208,9 @@ const DECIDE_WELCOME = "🤝 This room is set up to decide together. Click 🤝 
 
 /** Mark a room as Decide together; true the first time. */
 function setRoomPreset(roomId: string, preset: RoomPreset): boolean {
-  if (roomPresets.get(roomId) === preset) return false;
-  roomPresets.set(roomId, preset);
-  try { localStorage.setItem(ROOM_PRESETS_KEY, JSON.stringify(Object.fromEntries(roomPresets))); }
-  catch { /* storage refused: the preset lasts for this session */ }
+  if (roomPresets.get(roomId)?.preset === preset) return false;
+  roomPresets.set(roomId, { preset });
+  saveRoomPresets();
   return true;
 }
 
@@ -200,7 +222,15 @@ function adoptInvitePreset(roomId: string, href: string): string | null {
     roomTierSuggestions.set(roomId, "simple");
     saveRoomTierSuggestions();
   }
-  return setRoomPreset(roomId, preset) ? DECIDE_WELCOME : null;
+  const first = setRoomPreset(roomId, preset);
+  const suggested = forecastFromInvite(href, roomId);
+  let note = first ? DECIDE_WELCOME : "";
+  if (suggested && suggested !== forecastModeFor(roomId) &&
+      confirm(`This invite suggests forecast mode "${suggested}" for rounds you open. Use this local preference for this room? It does not change anyone else's choices.`)) {
+    const saved = setRoomForecast(roomId, suggested);
+    note += ` Forecast preference: ${suggested}${saved ? "." : " (this session only)."}`;
+  }
+  return note.trim() || null;
 }
 
 function suggestedTierFor(roomId: string): Tier | null {
@@ -305,7 +335,10 @@ function roomHash(roomId: string, withCap: boolean, suggestTier: Tier | null = n
     params.set("room", roomId);
     if (suggestTier) params.set("tier", suggestTier);
     const preset = suggestTier ? roomPresets.get(roomId) : undefined;
-    if (preset) params.set(INVITE_PRESET_PARAM, preset);
+    if (preset) {
+      params.set(INVITE_PRESET_PARAM, preset.preset);
+      if (preset.forecast) params.set(INVITE_FORECAST_PARAM, preset.forecast);
+    }
   }
   return buildRoomHash(name ? slugify(name) : null, params);
 }
@@ -2221,19 +2254,22 @@ function renameRoom(roomId: string, name: string): void {
  * is then rewritten to the room's own form (which hides the cap again).
  */
 function onRoomHashChange(): void {
+  // Switching the room rewrites the address; retain the actual incoming invite.
+  const incomingHref = window.location.href;
   const { slug, params } = parseRoomHash(window.location.hash);
   const cap = params.get("room");
   if (cap && cap.startsWith("cap:room:")) {
-    const note = adoptInviteName(cap, nameFromInvite(window.location.href));
+    const note = adoptInviteName(cap, nameFromInvite(incomingHref));
     if (!validateCapability(cap)) addMessage("", `⚠ room cap is not ZFA-closed (a legacy token?) — joining anyway: ${cap}`, "system");
     openRoomTab(cap);
-    const suggested = tierFromInvite(window.location.href);
+    const suggested = tierFromInvite(incomingHref);
     if (suggested) {
       roomTierSuggestions.set(cap, suggested);
       saveRoomTierSuggestions();
     }
     if (note) addMessage("", note, "system");
-    const welcome = adoptInvitePreset(cap, window.location.href);
+    const welcome = adoptInvitePreset(cap, incomingHref);
+    updateShareLink();
     if (welcome) addMessage("", welcome, "system");
   } else if (slug) {
     const target = findRoomBySlug(slug, roomNames);
@@ -4391,16 +4427,35 @@ function handleCommand(raw: string): string[] {
       if (!dyncapState) { sys("Room identity is still loading."); break; }
       const ctx = activeRoom;
       const out = decideSay(sys);
+      if (/^forecast(?:\s|$)/.test(arg.trim())) {
+        const raw = arg.trim().split(/\s+/).slice(1).join(" ");
+        const mode = parseForecastMode(raw);
+        if (!raw) {
+          sys(`Forecast preference for rounds you open: ${forecastModeFor(ctx.roomId)}. Use /ideate forecast off | ask | required to change it.`);
+        } else if (!mode) {
+          sys("Choose forecast mode off, ask or required.");
+        } else {
+          const saved = setRoomForecast(ctx.roomId, mode);
+          updateShareLink();
+          sys(`Forecast preference for this room: ${mode}${saved ? "." : " (this session only; storage refused)."} It does not bind other participants.`);
+        }
+        break;
+      }
+      const opening = /^open(?:\s|$)/.test(arg.trim());
       let prediction: string | undefined;
-      if (/^open\s+/.test(arg.trim())) {
-        const answer = prompt("What do you predict will happen? Saved in this browser before the round opens. Share the export after independent answers. Cancel to stop.");
-        if (answer === null) break;
-        prediction = answer;
+      if (opening) {
+        const mode = forecastModeFor(ctx.roomId);
+        const choice = chooseOpeningForecast(mode, () => prompt(
+          "What do you predict will happen? Saved privately before opening. " +
+          (mode === "required" ? "A nonblank prediction is required by your selected preference. Cancel to stop." :
+            "Optional: leave blank or cancel to open without a prediction.")));
+        if (!choice.open) { sys("Round not opened: your selected forecast mode requires a prediction."); break; }
+        prediction = choice.prediction;
       }
       ctx.ideation.handle(arg, dyncapState.seed,
         record => {
-          // Advancing an older deadline must not hide a refused trial start.
-          if (prediction === undefined || record.data.kind === "open") out.published = true;
+          // Advancing an older deadline must not hide any refused opening.
+          if (!opening || record.data.kind === "open") out.published = true;
           ctx.qpeer?.broadcast({ kind: "ideation-record", record });
         },
         (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say, Date.now(), prediction);
