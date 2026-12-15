@@ -62,6 +62,7 @@ import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
 import { ideationScope } from "./sealed-ideation.js";
 import { openLinkedConsent, hasDecisionLink, readDecisionLink, buildLinkedDecisionEvidence } from "./trial-decision-link.js";
+import { prepareTrialPublication, submitTrialPublication, savedTrialPublication } from "./trial-publication.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot,
          MEMBERSHIP_RECEIPT, membershipScope, membershipSigner, mergeMembership, mergeMembershipSnapshot,
@@ -11605,6 +11606,48 @@ async function openTrialFunding(): Promise<void> {
   }
 }
 
+let trialPublicationBusy=false;
+async function publishTrialDecision(id:string):Promise<void>{
+  if(trialPublicationBusy||!isUiActive()||experience.tier!=="simple")return;
+  const room=activeRoom;
+  const here=()=>activeRoom===room&&isUiActive()&&experience.tier==="simple";
+  const tell=(line:string)=>{if(here())addMessage("",line,"system");};
+  trialPublicationBusy=true;
+  try{
+    const saved=savedTrialPublication(room.consent.scope,id);
+    if(saved){
+      tell("Saved publication attempt: "+saved.sig+". Read-back not yet qualified. Do not resend.");
+      return;
+    }
+    const link=readDecisionLink(room.consent.scope,id,localStorage);
+    if(!link)throw Error("Source link missing");
+    const registration=room.ideation.registration(link.records[0].data.id);
+    const include=registration!==null&&await confirmDialog("Include verified forecast?",
+      "Publication is public. Include the private forecast disclosure? Cancel omits it.","Include forecast");
+    if(!here())return;
+    const evidence=buildLinkedDecisionEvidence(room.consent,id,localStorage,include?JSON.parse(registration!):null);
+    const cfg=loadNodeConfig();
+    const preview=await prepareTrialPublication(evidence,cfg);
+    if(!here())return;
+    const ok=await confirmDialog("Publish this public trial record?",
+      "Only proceed if the group agrees to public disclosure. Revealed ideas, objection reasons and room signatures will be public, not just the selected decision.\n"+
+      "Node: "+preview.nodeUrl+"\nGenesis: "+preview.genesis+"\nChannel/2: "+preview.channelUri+
+      "\nPublisher: "+preview.wallet+"\nRecord hash: "+preview.recordHash+
+      "\nMaximum precharge: "+preview.phloLimit*preview.phloPrice+" dust"+
+      "\nExact record:\n"+JSON.stringify(evidence,null,2),"Sign and publish");
+    if(!ok||!here())return;
+    const receipt=await submitTrialPublication(preview,evidence,cfg,()=>{
+      if(!here())return false;
+      const latest=loadNodeConfig();
+      return latest.key===cfg.key&&latest.channels===cfg.channels&&latest.phloLimit===cfg.phloLimit&&
+        latest.phloPrice===cfg.phloPrice&&
+        buildLinkedDecisionEvidence(room.consent,id,localStorage,evidence.forecast).recordHash===evidence.recordHash;
+    });
+    tell("Deploy accepted: "+receipt.sig+". Not yet verified on chain. Do not resend.");
+  }catch(e){tell("Publication unavailable: "+String(e)+". No automatic retry.");}
+  finally{trialPublicationBusy=false;if(here())refreshDecideCards();}
+}
+
 function buildConsentCard(id: string): HTMLElement | null {
   const v = dyncapState ? activeRoom.consent.view(id, dyncapState.seed) : null;
   if (!v) return null;
@@ -11657,8 +11700,14 @@ function buildConsentCard(id: string): HTMLElement | null {
     // The original proposer holds the persisted source link. Do not infer it
     // for an old, manually opened or remotely received consent round.
     try {
-      if (hasDecisionLink(activeRoom.consent.scope,id,localStorage))
+      if (hasDecisionLink(activeRoom.consent.scope,id,localStorage)) {
         ctrls.appendChild(decideButton("export decision evidence",()=>{void exportLinkedDecision(id);}));
+        if(experience.tier==="simple"){
+          const publish=decideButton("publish / recover decision",()=>{void publishTrialDecision(id);});
+          publish.disabled=trialPublicationBusy;
+          ctrls.appendChild(publish);
+        }
+      }
     } catch { /* an unreadable link is not a publication candidate */ }
   }
   if (v.status === "safe enough to try") {

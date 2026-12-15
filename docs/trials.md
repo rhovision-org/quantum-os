@@ -67,6 +67,35 @@ its forecast selection UI and branch integration remain separate. On-chain
 publication, native read-back, independent finality and hosted trial
 qualification remain open.
 
+## A3 signed publication candidate
+
+The Simple consent card offers **publish / recover decision** to the proposer
+holding the linked evidence. This candidate uses the existing RhoGov
+Channel/2 contract, not a synthetic Issue/4 vote or charter ratification.
+The browser requires an existing local key and explicitly configured
+Playground Channel/2 URI. It does not install a contract, choose a registry
+URI silently or change the configured node. The fixed target is the
+Playground, with D-1 chain identity and deploy admission checks.
+
+One deploy opens a round-specific public channel, posts the exact canonical
+evidence once, then closes the channel. An existing channel refuses a new
+attempt; intermediate failure may leave partial state and requires inspection.
+The proposed trial post bound is 12,000 encoded UTF-8 bytes; larger records
+must be exported, never silently truncated. The maximum precharge uses the
+configured phlo limit/price and is shown before the user confirms public
+disclosure of revealed ideas, objections and signatures. Forecast disclosure
+remains optional. No UI action implies group permission for public disclosure.
+
+The browser signs the full term and destination context using D-1, and
+persists the signed attempt before the sole deploy POST. The journal scope
+is the consent round, not the wallet, chain or optional forecast variant.
+A lost response is not permission to resend. A submission receipt is not
+proof of execution, content read-back or finality. Native qualification,
+actual contract identity, cost calibration, recovery/read-back, and the
+hosted Playground configuration remain open. The Channel/2 route is a
+candidate integration choice for review, not an approved change to the
+RhoGov decision/charter policy or an A3 completion claim.
+
 ## The mission
 
 > *"The aim is humanity acting with collective intelligence rather than collective stupidity."*

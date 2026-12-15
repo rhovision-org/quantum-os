@@ -4,6 +4,7 @@ import {build} from "esbuild";
 import {fileURLToPath} from "node:url";
 const bundle=await build({stdin:{
   contents:`export * from "./src/trial-decision-link.ts";
+    export * from "./src/trial-publication.ts";
     export * from "./src/room-consent.ts";
     export * from "./src/room-signatures.ts";
     export * from "./src/sealed-ideation.ts";
@@ -11,7 +12,7 @@ const bundle=await build({stdin:{
   resolveDir:fileURLToPath(new URL("../",import.meta.url)),loader:"ts"},
   bundle:true,format:"esm",platform:"node",write:false});
 const {RoomConsent,IdeationCommand,ideationScope,roomSigner,openLinkedConsent,
-  buildLinkedDecisionEvidence,verifyLinkedDecisionEvidence,readDecisionLink,digest}=await import(
+  buildLinkedDecisionEvidence,verifyLinkedDecisionEvidence,readDecisionLink,digest,prepareTrialPublication,submitTrialPublication,savedTrialPublication}=await import(
   "data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const room="fixture-private-room-cap";
 const seed=n=>new Uint8Array(32).fill(n);
@@ -105,4 +106,108 @@ test("a legacy consent or a substituted source cannot be exported as linked",()=
   const old=c.open("Legacy",10,alice,()=>{},clock+40000);
   c.handle("close "+old.id,alice,()=>{},()=>{},clock+50000);
   assert.throws(()=>buildLinkedDecisionEvidence(c,old.id,s),/linked/);
+});
+
+const pubConfig={url:"https://example.invalid",shard:"",channels:"rho:id:fixture",
+  key:"01".repeat(32),phloLimit:2000000,phloPrice:1};
+function publicationFixture(e,store){
+  const original=globalThis.fetch,genesis="ab".repeat(32);
+  let mode="ok",posts=0,tail=Promise.resolve(),submitted=null;
+  const locks={request:(_key,cb)=>{const next=tail.then(cb);tail=next.catch(()=>{});return next;}};
+  globalThis.fetch=async(url,opts={})=>{
+    const u=new URL(url);
+    assert.equal(u.origin,"https://playground.rhobot.net");
+    const current=mode==="reset"?"cd".repeat(32):genesis;
+    switch(u.pathname){
+      case "/api/status":return Response.json({networkId:"playground",shardId:"/playground",
+        latestBlockNumber:10,acceptsDeploys:mode!=="closed",devMode:true});
+      case "/api/v1/shards":return Response.json({primaryShard:"/playground",shards:[
+        {shardId:"/playground",genesisHash:current}]});
+      case "/api/blocks/0/0":return Response.json([{blockNumber:0,blockHash:current}]);
+      case "/api/explore-deploy":{
+        assert.equal(opts.method,"POST");
+        assert.equal(opts.redirect,"error");
+        const term=JSON.parse(opts.body);
+        const id=term.match(/"(1111[1-9A-HJ-NP-Za-km-z]+\/qos-decision-[a-f0-9]{64})"/)?.[1];
+        assert.ok(id);
+        assert.match(term,/"info"/);
+        return Response.json({expr:[mode==="exists"?["info",{id}]:["gov-error","no such channel",id]]});
+      }
+      case "/api/deploy":{
+        posts++;
+        assert.equal(opts.method,"POST");assert.equal(opts.redirect,"error");
+        submitted=JSON.parse(opts.body);
+        const saved=savedTrialPublication(e.consent.scope,e.consent.roundId,store);
+        assert.equal(saved.sig,submitted.signature);
+        assert.deepEqual(saved.data,submitted.data);
+        assert.equal(submitted.sigAlgorithm,"secp256k1");
+        assert.match(submitted.data.term,/"open"/);
+        assert.match(submitted.data.term,/"post"/);
+        assert.match(submitted.data.term,/"close"/);
+        assert.match(submitted.data.term,/"decision-recorded"/);
+        assert.match(submitted.data.term,/open refused/);
+        assert.ok(!JSON.stringify(submitted).includes(pubConfig.key));
+        if(mode==="lost")throw Error("lost response");
+        return Response.json(mode==="bad-reply"?"accepted":"Success! DeployId is: "+submitted.signature);
+      }
+      default:throw Error(u.pathname);
+    }
+  };
+  return {locks,mode:v=>{mode=v;},posts:()=>posts,submitted:()=>submitted,restore:()=>{globalThis.fetch=original;}};
+}
+test("signed publication persists exact evidence and signature before sole POST",async()=>{
+  const s=store(),src=source(s,undefined),{c,id}=closure(s,src),e=buildLinkedDecisionEvidence(c,id,s);
+  const f=publicationFixture(e,s);
+  try{
+    const t=await prepareTrialPublication(e,pubConfig);
+    assert.equal(f.posts(),0);
+    assert.equal(t.recordHash,e.recordHash);
+    const r=await submitTrialPublication(t,e,pubConfig,()=>true,s,f.locks);
+    assert.equal(f.posts(),1);
+    assert.deepEqual(savedTrialPublication(c.scope,id,s),r);
+    assert.equal(r.data.validAfterBlockNumber,9);
+    assert.equal(r.data.phloLimit,pubConfig.phloLimit);
+    assert.ok(!JSON.stringify(r).includes(pubConfig.key));
+    await assert.rejects(submitTrialPublication(t,e,pubConfig,()=>true,s,f.locks),/do not resend/);
+    assert.equal(f.posts(),1);
+    const key="qos-trial-publication/1:"+c.scope+":"+id;
+    const altered=structuredClone(r);altered.target.phloLimit++;
+    s.setItem(key,JSON.stringify(altered));
+    assert.throws(()=>savedTrialPublication(c.scope,id,s));
+  }finally{f.restore();}
+});
+test("target changes, existing channel, absent lock and persistence failure refuse publication",async()=>{
+  const s=store(),src=source(s,undefined),{c,id}=closure(s,src),e=buildLinkedDecisionEvidence(c,id,s);
+  const f=publicationFixture(e,s);
+  try{
+    const t=await prepareTrialPublication(e,pubConfig);
+    f.mode("exists");
+    await assert.rejects(prepareTrialPublication(e,pubConfig),/absence not established/);
+    f.mode("reset");
+    await assert.rejects(submitTrialPublication(t,e,pubConfig,()=>true,s,f.locks),/target changed/);
+    f.mode("closed");
+    await assert.rejects(submitTrialPublication(t,e,pubConfig,()=>true,s,f.locks));
+    f.mode("ok");
+    await assert.rejects(submitTrialPublication(t,e,pubConfig,()=>false,s,f.locks),/changed/);
+    await assert.rejects(submitTrialPublication(t,e,pubConfig,()=>true,s,{}),/Web Locks/);
+    await assert.rejects(submitTrialPublication(t,e,pubConfig,()=>true,{getItem:()=>null,setItem:()=>{}},f.locks),/not persisted/);
+    assert.equal(f.posts(),0);
+  }finally{f.restore();}
+});
+test("lost publication response retains signed attempt; concurrent requests never resend",async()=>{
+  for(const mode of ["lost","bad-reply","ok"]){
+    const s=store(),src=source(s,undefined),{c,id}=closure(s,src),e=buildLinkedDecisionEvidence(c,id,s);
+    const f=publicationFixture(e,s);
+    try{
+      const t=await prepareTrialPublication(e,pubConfig);
+      f.mode(mode);
+      const results=await Promise.allSettled([0,1].map(()=>submitTrialPublication(t,e,pubConfig,()=>true,s,f.locks)));
+      assert.equal(results.filter(x=>x.status==="fulfilled").length,mode==="ok"?1:0);
+      assert.equal(f.posts(),1);
+      assert.ok(savedTrialPublication(c.scope,id,s));
+      const altered={...pubConfig,key:"02".repeat(32)};
+      await assert.rejects(submitTrialPublication(t,e,altered,()=>true,s,f.locks),/do not resend/);
+      assert.equal(f.posts(),1);
+    }finally{f.restore();}
+  }
 });
