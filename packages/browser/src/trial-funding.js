@@ -1,7 +1,7 @@
 // Initial test-REV funding for the Simple trial (#420 A3).
 // No automatic funding, no private keys, and no implicit retry.
 import { revAddressFromPublicKey } from "./charter-chain.js";
-import { readCharterPublicationIdentity } from "./charter-deploy.js";
+import { readCharterPublicationIdentity, readCharterSigningIdentity } from "./charter-deploy.js";
 
 export const TRIAL_NODE = "https://playground.rhobot.net";
 const NETWORK = "playground", SHARD = "/playground";
@@ -29,6 +29,17 @@ async function preview(publicKey) {
 }
 
 export const prepareTrialFunding = preview;
+
+/** Read-only target resolution: admission may be closed during recovery. */
+export async function prepareTrialFundingInspection(publicKey) {
+  const wallet = revAddressFromPublicKey(publicKey);
+  const identity = await readCharterSigningIdentity(TRIAL_NODE);
+  if (identity.networkId !== NETWORK || identity.shardId !== SHARD)
+    throw new Error("Unexpected trial chain; no funding status read");
+  return Object.freeze({nodeUrl:TRIAL_NODE,networkId:NETWORK,shardId:SHARD,
+    genesis:identity.genesis,wallet});
+}
+
 function scope(t) {
   if (t?.nodeUrl !== TRIAL_NODE || t.networkId !== NETWORK || t.shardId !== SHARD ||
       !HASH.test(t.genesis || "") || typeof t.wallet !== "string" || !t.wallet)
@@ -97,4 +108,62 @@ export async function requestInitialTrialFunding(target, publicKey, confirm,
       return receipt;
     } catch { return unknown; }
   });
+}
+
+/** Recover node-reported processing status only. No journal mutation, no
+ * resend, no claim of delivery, current balance or independent finality. */
+export async function inspectTrialFunding(target, publicKey, storage = globalThis.localStorage) {
+  const expected = Object.freeze({...target});
+  const current = await prepareTrialFundingInspection(publicKey);
+  if (!sameTarget(expected,current)) throw new Error("Funding target changed; inspect the original chain");
+  const receipt = readTrialFunding(expected,storage);
+  if (!receipt) return {state:"not-requested"};
+  if (!receipt.deployId) return {state:"unknown",receipt};
+  let observation = "unknown", blockHash = null;
+  try {
+    const r = await fetch(TRIAL_NODE + "/api/v1/deploy-status/" + encodeURIComponent(receipt.deployId), {
+      cache:"no-store",redirect:"error",signal:AbortSignal.timeout(7000)
+    });
+    if (r.ok) {
+      const j = await r.json();
+      const success = j?.ProcessedWithSuccess;
+      const failure = j?.ProcessedWithError;
+      if (success && !failure && HASH.test(success.block?.blockHash || "")) {
+        observation = "reported-processed"; blockHash = success.block.blockHash;
+      } else if (failure && !success && typeof failure.deployError === "string" && failure.deployError) {
+        observation = "reported-failed";
+      }
+    }
+  } catch { /* read unavailable, not a new funding opportunity */ }
+  const after = await prepareTrialFundingInspection(publicKey);
+  if (!sameTarget(expected,after)) throw new Error("Funding target changed during inspection");
+  return {state:observation,receipt,blockHash};
+}
+
+export async function inspectTrialBalance(target, publicKey) {
+  const expected = Object.freeze({...target});
+  const before = await prepareTrialFundingInspection(publicKey);
+  if (!sameTarget(expected,before)) throw new Error("Funding target changed before balance read");
+  let dust = null;
+  const term = 'new return, revVault(`rho:rchain:revVault`), ret in {\n'
+    + '  revVault!("getBalance", ' + JSON.stringify(before.wallet) + ', *ret) |\n'
+    + '  for (@b <- ret) { return!(b) }\n}';
+  try {
+    // Explore is unsigned and read-only despite its HTTP POST method.
+    const r = await fetch(TRIAL_NODE + "/api/explore-deploy", {
+      method:"POST",redirect:"error",signal:AbortSignal.timeout(7000),
+      headers:{"content-type":"application/json"},body:JSON.stringify(term)
+    });
+    if (r.ok) {
+      const j = await r.json();
+      if (Array.isArray(j?.expr) && j.expr.length === 1) {
+        const e = j.expr[0];
+        const n = typeof e === "number" ? e : e?.ExprInt?.data;
+        if (Number.isSafeInteger(n) && n >= 0) dust = n;
+      }
+    }
+  } catch { /* unavailable is not a zero balance */ }
+  const after = await prepareTrialFundingInspection(publicKey);
+  if (!sameTarget(expected,after)) throw new Error("Funding target changed during balance read");
+  return {dust,observation:"node-reported-balance"};
 }

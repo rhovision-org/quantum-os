@@ -47,6 +47,7 @@ import { signCharterAuthorization, verifyCharterAuthorizations, charterProposalI
          charterPreviewTarget, assertCharterPreviewTarget } from "./charter-chain.js";
 import { opening, archiveCharter, resolveCharter } from "./charter-policy.js";
 import { readCharterPublicationIdentity, savedCharterReceipt, submitDurableCharter } from "./charter-deploy.js";
+import { prepareTrialFunding, prepareTrialFundingInspection, requestInitialTrialFunding, readTrialFunding, inspectTrialFunding, inspectTrialBalance } from "./trial-funding.js";
 import { readCharterStatusByHash, readRhoGovGroup, submitCharter, readCharterOpeningReceipt } from "./charter-rhogov.js";
 
 import { resolveExperience, saveExperience, applyExperienceToDocument,
@@ -77,7 +78,7 @@ import { openRholangEditor } from "./rholang-editor.js";
 import { expandBareMacro, expandMacroProgram, lintRholang, macroMode,
          listMacros as listRholangMacros } from "./rholang-pipeline.js";
 import { loadConfig as loadNodeConfig, saveConfig as saveNodeConfig, describeConfig as describeNodeConfig,
-         generateKey as generateDeployKey, revAddressOf, nodeStatus, evalTerm, deployTerm,
+         generateKey as generateDeployKey, compressedPublicKeyOf, revAddressOf, nodeStatus, evalTerm, deployTerm,
          readResultsFresh, readName, deployFate, wrapProgram, powerboxNames, powerboxSpec,
          registryUriOf, powerboxUsed, DEFAULT_CONFIG as DEFAULT_NODE_CONFIG,
          readResult, readResultRecord, syncResultNonce, deployAnswer, deployVerdict,
@@ -11516,6 +11517,65 @@ const CONSENT_STATUS_TEXT: Record<string, string> = {
   "contested": "Peers hold conflicting records for this proposal.",
 };
 
+// Funding is browser-local, not a room vote or a signed decision record.
+let trialFundingBusy = false;
+async function openTrialFunding(): Promise<void> {
+  if (trialFundingBusy || !isUiActive() || experience.tier !== "simple") return;
+  const room = activeRoom;
+  const stillHere = () => activeRoom === room && isUiActive() && experience.tier === "simple";
+  const tell = (line: string) => { if (stillHere()) addMessage("", line, "system"); };
+  trialFundingBusy = true;
+  try {
+    let key = loadNodeConfig().key;
+    if (!key) {
+      if (!(await confirmDialog("Create a browser wallet?",
+        "A local deploy key is needed to request test REV. It stays in this browser. No funds or decision will be sent by creating it.",
+        "Create wallet")) || !stillHere()) return;
+      if (!navigator.locks?.request) throw new Error("Web Locks unavailable; no wallet created");
+      key = await navigator.locks.request("qos-trial-wallet-creation/1", () => {
+        if (!stillHere()) throw new Error("Room changed; wallet creation cancelled");
+        const cfg = loadNodeConfig();
+        if (cfg.key) return cfg.key;
+        const created = generateDeployKey();
+        saveNodeConfig({...cfg,key:created});
+        if (loadNodeConfig().key !== created) throw new Error("Wallet could not be saved");
+        return created;
+      });
+    }
+    const pub = compressedPublicKeyOf(key);
+    const sameWallet = () => stillHere() && loadNodeConfig().key === key;
+    const target = await prepareTrialFundingInspection(pub);
+    if (!sameWallet()) return;
+    const receipt = readTrialFunding(target);
+    if (receipt) {
+      const observed = await inspectTrialFunding(target,pub);
+      const balance = await inspectTrialBalance(target,pub);
+      if (!sameWallet()) return;
+      tell("Test REV status — " + observed.state + ". " +
+        (receipt.deployId ? "Deploy ID: " + receipt.deployId + ". " : "No deploy ID was recovered. ") +
+        (balance.dust === null ? "Balance unavailable. " : "Node-reported balance: " + balance.dust + " dust. ") +
+        "Neither observation proves faucet delivery or finality. No second request was sent.");
+      return;
+    }
+    const preview = await prepareTrialFunding(pub);
+    if (!sameWallet()) return;
+    const accepted = await confirmDialog("Request Playground test REV?",
+      "Network: " + preview.networkId + "\nShard: " + preview.shardId +
+      "\nGenesis: " + preview.genesis + "\nWallet: " + preview.wallet +
+      "\nOne initial request only. Playground-only test REV, not mainnet funds. A response does not prove delivery.",
+      "Request test REV");
+    if (!accepted || !sameWallet()) return;
+    const result = await requestInitialTrialFunding(preview,pub,() => sameWallet());
+    tell("Test REV request — " + result.state + ". " +
+      "Use the same button to check status. No decision has been published.");
+  } catch (e) {
+    tell("Test REV unavailable: " + String(e) + ". No automatic retry.");
+  } finally {
+    trialFundingBusy = false;
+    if (stillHere()) refreshDecideCards();
+  }
+}
+
 function buildConsentCard(id: string): HTMLElement | null {
   const v = dyncapState ? activeRoom.consent.view(id, dyncapState.seed) : null;
   if (!v) return null;
@@ -11566,6 +11626,11 @@ function buildConsentCard(id: string): HTMLElement | null {
   if (v.canClose) ctrls.appendChild(decideButton("close and record", () => runDecide(`/consent close ${id}`), "poll-close"));
   if (v.status === "safe enough to try") {
     ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+    if (experience.tier === "simple") {
+      const fund = decideButton("Test REV / funding status", () => { void openTrialFunding(); });
+      fund.disabled = trialFundingBusy;
+      ctrls.appendChild(fund);
+    }
   }
   if (ctrls.childElementCount) card.appendChild(ctrls);
   return card;

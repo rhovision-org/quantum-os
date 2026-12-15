@@ -10,6 +10,25 @@
 does and does not give us, which of our tools a trial can test, and how to take part. Nothing here is
 evidence yet. No trial has produced a result we would act on.
 
+## A3 funding candidate (Simple tier)
+
+On a completed consent card, **Test REV / funding status** opens the initial funding
+path. If no deploy key is saved, the browser asks to create one locally and
+checks that it persisted. The browser reuses an existing deploy key without
+replacing it or changing the configured node. It previews the fixed Playground
+destination, shard, genesis and recipient before an explicit confirmation.
+A request is journaled before the faucet POST; another click recovers the
+existing attempt for that browser, wallet and genesis rather than resending.
+Recovery checks identity even if deploy admission is closed and reports
+node-observed processing and balance separately; unavailable is not zero.
+Neither observation proves attribution of funds to the faucet or finality.
+
+This is a candidate funding control, not A3 publication. It requires consistent
+D-1 genesis metadata and explicit admission for a new request. If those are
+missing, the UI refuses rather than using a legacy fallback. No automatic public
+faucet request or decision deploy takes place. Native faucet delivery, hosted
+browser verification, actual decision publication and finality remain open.
+
 ## The mission
 
 > *"The aim is humanity acting with collective intelligence rather than collective stupidity."*
