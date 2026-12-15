@@ -156,6 +156,101 @@ if (council) {
     await read("unchanged options", C.readProgram(ISSUE, "optionsOf", [q(verb)]),
       ([options]) => JSON.stringify(options) === '["yes"]');
   }
+  // Candidate round policies. The legacy arity must preserve frozen/final
+  // semantics; explicit opt-in never changes the ordinary ballot interface.
+  await read("versioned consent policy capability", C.readProgram(ISSUE, "consentPolicySupported"), v => v[0] === true);
+  const policyGid = "consent-policy-test";
+  await write("create policy group", alice, C.createGroupProgram(GROUP, policyGid, "Policy", "open"), has("created"));
+  await write("join policy group", bob, C.joinGroupProgram(GROUP, policyGid, "Bob"), has("joined"));
+  const consent = (id, op, args) => self(ISSUE, "consent", [id, op, args]);
+  const outcome = (tag, id, detail) => v => v.some(r => Array.isArray(r) && r[0] === tag && r[1] === id && (detail === undefined || r[2] === detail));
+  const frozen = "policy.frozen";
+  await write("open legacy policy issue", alice, C.openIssueProgram(ISSUE, frozen, policyGid, "Frozen", "approval", ["yes"], [A]), has("opened"));
+  await write("legacy consent start", alice, consent(frozen, "start", [0, 40]), outcome("consent-started", frozen));
+  await read("legacy policy remains frozen and final", C.readProgram(ISSUE, "issueOf", [q(frozen)]),
+    ([i]) => i?.consent?.policy?.version === "consent-policy/1" &&
+      i.consent.policy.rollPolicy === "frozen" && i.consent.policy.reobject === false &&
+      JSON.stringify(i.consent.openingRoll) === JSON.stringify(i.consent.roll));
+  await write("frozen enrollment refused", alice, consent(frozen, "enroll", [B]), has("gov-error"));
+  await write("legacy first objection", alice, consent(frozen, "object", ["first"]), outcome("consent-response", frozen, A));
+  await write("legacy resolution", alice, consent(frozen, "resolve", ["resolved"]), outcome("consent-response", frozen, A));
+  await write("legacy reobjection refused", alice, consent(frozen, "object", ["again"]), has("gov-error"));
+  await read("legacy history and roll unchanged by refusal", C.readProgram(ISSUE, "issueOf", [q(frozen)]),
+    ([i]) => i?.consent?.history?.map(x => x.kind).join(",") === "object,resolve" &&
+      Object.keys(i.consent.roll).length === 1 && i.consent.roll[A] === true &&
+      i.consent.rollHistory.length === 0 && i.consent.responseReserve === 0);
+
+  const open = "policy.open";
+  const policy = {version:"consent-policy/1", rollPolicy:"open", reobject:true};
+  await write("open explicit policy issue", alice, C.openIssueProgram(ISSUE, open, policyGid, "Open", "approval", ["yes"], [A]), has("opened"));
+  await write("unknown policy version refused", alice, consent(open, "start", [0, 60, {...policy, version:"unknown"}]), has("gov-error"));
+  await write("unknown roll policy refused", alice, consent(open, "start", [0, 60, {...policy, rollPolicy:"other"}]), has("gov-error"));
+  await write("nonboolean reobject refused", alice, consent(open, "start", [0, 60, {...policy, reobject:"true"}]), has("gov-error"));
+  await write("unknown policy field refused", alice, consent(open, "start", [0, 60, {...policy, extra:true}]), has("gov-error"));
+  await write("non-opener policy start refused", bob, consent(open, "start", [0, 60, policy]), has("gov-error"));
+  await read("invalid starts leave no round", C.readProgram(ISSUE, "issueOf", [q(open)]),
+    ([i]) => i?.status === "open" && !i.consent);
+  await write("open roll explicit consent start", alice, consent(open, "start", [0, 60, policy]), outcome("consent-started", open));
+  await write("policy rewrite refused", alice, consent(open, "start", [0, 60, {...policy, reobject:false}]), has("gov-error"));
+  await write("self enrollment refused", bob, consent(open, "enroll", [B]), has("gov-error"));
+  await write("unadmitted signer refused", bob, consent(open, "object", ["too early"]), has("gov-error"));
+  await write("opener admits signer", alice, consent(open, "enroll", [B]), outcome("consent-enrolled", open, B));
+  await write("duplicate admission refused", alice, consent(open, "enroll", [B]), has("gov-error"));
+  await write("ordinary roll rewrite refused", alice, self(ISSUE, "setRoll", [open, {[B]:true}]), has("gov-error"));
+  await read("opening provenance and admission evidence", C.readProgram(ISSUE, "issueOf", [q(open)]), ([i]) => {
+    const r = i?.consent;
+    return r?.policy?.rollPolicy === "open" && r.policy.reobject === true &&
+      Object.keys(r.openingRoll).length === 1 && r.openingRoll[A] === true &&
+      Object.keys(r.roll).length === 2 && r.roll[B] === true &&
+      Object.keys(i.voters).length === 1 && i.voters[A] === true &&
+      r.rollHistory.length === 1 && r.rollHistory[0].author === A &&
+      r.rollHistory[0].member === B && r.rollHistory[0].kind === "enroll" &&
+      r.rollHistory[0].seq === 1 && Number.isSafeInteger(r.rollHistory[0].height) &&
+      r.responseReserve === 6 && r.history.length === 0;
+  });
+  await write("admitted signer abstains", bob, consent(open, "abstain", [""]), outcome("consent-response", open, B));
+  await write("admitted signer objects after abstention", bob, consent(open, "object", ["first concern"]), outcome("consent-response", open, B));
+  await write("admitted signer resolves", bob, consent(open, "resolve", ["first resolved"]), outcome("consent-response", open, B));
+  await write("explicit reobjection accepted", bob, consent(open, "object", ["new concern"]), outcome("consent-response", open, B));
+  await write("standing objection cannot be overwritten", bob, consent(open, "object", ["overwrite"]), has("gov-error"));
+  await write("original signer retains right to object", alice, consent(open, "object", ["original concern"]), outcome("consent-response", open, A));
+  await write("original signer withdraws", alice, consent(open, "withdraw", ["withdrawn"]), outcome("consent-response", open, A));
+  const beforeFinish = await read("append-only response and roll histories with reserved closure capacity",
+    C.readProgram(ISSUE, "issueOf", [q(open)]), ([i]) => {
+      const r = i?.consent;
+      return r?.history?.map(x => x.kind).join(",") === "abstain,object,resolve,object,object,withdraw" &&
+        r.history[1].reason === "first concern" && r.history[3].reason === "new concern" &&
+        r.history.slice(0,4).every(x => x.author === B) && r.history.slice(4).every(x => x.author === A) &&
+        Object.keys(r.standing).length === 1 && r.standing[B] === "new concern" &&
+        r.rollHistory.length === 1 && r.responseReserve === 1;
+    });
+  const target = beforeFinish?.[0]?.consent?.until;
+  if (Number.isSafeInteger(target)) {
+    const started = Date.now();
+    let highest = -1, lastProgress = started;
+    while (Date.now() - started < 180_000) {
+      const status = await (await fetch(NODE + "/api/status")).json();
+      const h = status.latestBlockNumber;
+      if (Number.isSafeInteger(h) && h >= target) break;
+      if (Number.isSafeInteger(h) && h > highest) { highest = h; lastProgress = Date.now(); }
+      if (Date.now() - lastProgress > 20_000) break;
+      await sleep(1000);
+    }
+    await write("finish open roll at actual deadline", bob, consent(open, "finish", []),
+      outcome("consent-finished", open, "objection-outstanding"));
+    await read("effective counts and preserved objection at close", C.readProgram(ISSUE, "issueOf", [q(open)]), ([i]) => {
+      const r = i?.consent;
+      return i?.status === "closed" && r?.closed === true && r.responded === 2 && r.eligible === 2 &&
+        r.outcome === "objection-outstanding" && r.standing[B] === "new concern" &&
+        JSON.stringify(r.openingRoll) === JSON.stringify(beforeFinish[0].consent.openingRoll) &&
+        JSON.stringify(r.rollHistory) === JSON.stringify(beforeFinish[0].consent.rollHistory) &&
+        JSON.stringify(r.history) === JSON.stringify(beforeFinish[0].consent.history);
+    });
+    await write("closed round refuses resolution", bob, consent(open, "resolve", ["late"]), has("gov-error"));
+  } else {
+    fail++; console.log("FAIL missing valid consent deadline");
+  }
+
   const token = "b".repeat(32);
   await write("open decision", alice, C.openIssueProgram(ISSUE, "grant", gid, "Decision", "approval", ["yes"], [A, B]), has("opened"));
   await write("record action", alice, self(ISSUE, "propose", ["grant", {phase:"decided", actions:["review"]}]), has("proposed"));
