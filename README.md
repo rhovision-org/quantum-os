@@ -24,6 +24,8 @@ Peer-to-peer QuantumOS running in the browser. ZFA kernel in Rust/WASM, WebRTC d
 
 **Case studies:** **[Multi-Stakeholder Governance →](GovernanceCaseStudy.md)** · **[Collaborative Learning →](CollaborativeLearningCaseStudy.md)** · **[Specialist Closure Room →](SpecialistRoomCaseStudy.md)** · **[Framework Self-Inquiry (draft) →](SelfInquiryCaseStudy.md)**
 
+**Engineering assurance:** [Historical engineering reports](docs/engineering-reports/README.md) — implementation evidence, resource qualification, review boundaries and trial readiness.
+
 ## Choose your path
 
 | You are… | Start here | Then |
