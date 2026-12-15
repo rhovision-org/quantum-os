@@ -22,6 +22,13 @@ Parent: [Governance.md](../Governance.md). The detailed audit is
    needs no configuration. A preset is saved per room or per user only when
    someone changes it.
 
+Three things are kept apart. A **personal preference** remembered by one
+browser may *suggest* a setting. A **room preset** is what a room offers by
+default. The **policy committed by an authorized opening** is what binds a
+round. A preference never changes a committed policy. Each round records the
+policy it ran under, with its version, and an unknown or incompatible value is
+refused, never silently replaced by a default.
+
 ## Cooperative work norms
 
 These are taken from the team's *Guiding Cooperative Work Norms*. The last three
@@ -49,8 +56,12 @@ were added on 2026-12-15.
 
 ## Open decisions
 
-To concur, tick your box (A = Aria, P = Pat, J = Jim) by editing this file or
-commenting on the PR. A choice is settled once two members concur.
+To concur, tick your box (A = Aria, P = Patrick, J = Jim) by editing this file or
+commenting on the PR. A choice in this register is settled once two members'
+concurrences are recorded. A box nobody ticks is not a concurrence.
+
+Open: whether the team norm that an unanswered request can settle a decision
+also applies to this register. Aria proposes it does not.
 
 | Decision | Choice | A | P | J |
 | --- | --- | --- | --- | --- |
@@ -79,9 +90,10 @@ commenting on the PR. A choice is settled once two members concur.
 
 Each fix above has the same shape: an optional settings map whose defaults keep
 simple rooms simple. The settings a round used are written into its record, so
-anyone can see which rules applied.
+anyone can see which rules applied. **Every default below is proposed** until
+the matching decision above records two concurrences.
 
-| Setting | Default | Where it lives | Replaces |
+| Setting | Proposed default | Where it lives | Replaces |
 | --- | --- | --- | --- |
 | `freezeArgs` | off (snapshot only) | consent `start` argument; Council preset | the permanent board lock in #436 |
 | `forecast` | off | room preset, carried in the invite link | the forced prompt in #432 |
@@ -89,6 +101,20 @@ anyone can see which rules applied.
 | `rollPolicy` | open, additions logged | consent `start` argument | the roll frozen at start in #435 |
 | `reobject` | false | consent `start` argument | final objections in #435 |
 | `windowBlocks` | chosen by the opener, under a large ceiling | consent and sealed `start` | the 100-block cap |
+
+Boundaries each setting must keep:
+
+- **`freezeArgs` off (snapshot only).** The snapshot is a committed native
+  digest of the board at start. An argument added after it is marked as late,
+  measured against that digest. When freezing is on, the lock states its
+  release condition, such as the consent round closing.
+- **`charterRule`.** A majority ballot and reasoned consent need different
+  evidence. A zero-objection consent outcome is never inferred from missing
+  approval ballots. Each rule names its denominator, its eligible and
+  participation counts, and its evidence model.
+- **`rollPolicy` open.** The opening's provenance, effective membership and
+  authority are kept separately. A departed member's history gives them no
+  execution rights, and leaving never erases an outstanding objection.
 
 The integrity layer stays exactly as built. That covers signer-derived identity,
 sealed commit hashes, the append-only consent history, opt-in Issue/5 and
