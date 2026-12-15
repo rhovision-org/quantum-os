@@ -276,6 +276,9 @@ jobs:
       - name: Success charter test
         run: node packages/browser/test/success-charter.test.mjs
 
+      - name: Signed trial decision link
+        run: node --test packages/browser/test/trial-decision-link.test.mjs
+
       - name: Simple trial funding boundary
         run: node --test packages/browser/test/trial-funding.test.mjs
 

@@ -60,6 +60,8 @@ import { IdeationCommand } from "./ideation-command.js";
 import { missingCards, submitDraft } from "./decide-cards.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
+import { ideationScope } from "./sealed-ideation.js";
+import { openLinkedConsent, hasDecisionLink, readDecisionLink, buildLinkedDecisionEvidence } from "./trial-decision-link.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot,
          MEMBERSHIP_RECEIPT, membershipScope, membershipSigner, mergeMembership, mergeMembershipSnapshot,
@@ -11405,14 +11407,41 @@ function decideInputRow(cardKey: string, placeholder: string, label: string, onS
  * Open an objection round on a revealed idea, signing exactly its text. Not
  * routed through `/consent open`, whose `|` would split the idea from a window.
  */
-function proposeIdea(idea: string): void {
+function proposeIdea(sourceId: string, idea: string): void {
   if (!dyncapState) { addMessage("", "Room identity is still loading.", "system"); return; }
   const ctx = activeRoom;
-  const { id, message } = ctx.consent.open(idea, 300, dyncapState.seed,
-    record => ctx.qpeer?.broadcast({ kind: "consent-record", record }));
-  if (!id || experience.tier === "expert") addMessage("", message, "system");
-  syncDecideCards();
-  refreshDecideCards();
+  try {
+    const { id, message } = openLinkedConsent(ctx.consent, ideationScope(ctx.roomId),
+      ctx.ideation.records(), sourceId, idea, 300, dyncapState.seed, localStorage,
+      record => ctx.qpeer?.broadcast({ kind: "consent-record", record }));
+    if (!id || experience.tier === "expert") addMessage("", message, "system");
+    syncDecideCards();
+    refreshDecideCards();
+  } catch(e) { addMessage("", "Proposal link unavailable: " + String(e), "system"); }
+}
+
+async function exportLinkedDecision(id: string): Promise<void> {
+  const ctx=activeRoom;
+  try {
+    const link=readDecisionLink(ctx.consent.scope,id,localStorage);
+    if(!link) throw Error("The original proposer browser has the source link");
+    const registration=ctx.ideation.registration(link.records[0].data.id);
+    const include=registration!==null && await confirmDialog("Include the verified prediction?",
+      "The file will contain the question, revealed ideas, signed consent records and objections. Include the private forecast disclosure too?",
+      "Include forecast");
+    if(activeRoom!==ctx || !isUiActive()) return;
+    const evidence=buildLinkedDecisionEvidence(ctx.consent,id,localStorage,
+      include ? JSON.parse(registration!) : null);
+    if(!await confirmDialog("Export decision evidence?",
+      "This file contains the revealed ideas and objection reasons. Share it only with the intended readers.",
+      "Download")) return;
+    if(activeRoom!==ctx || !isUiActive())return;
+    const current=buildLinkedDecisionEvidence(ctx.consent,id,localStorage,evidence.forecast);
+    if(current.recordHash!==evidence.recordHash) throw Error("Decision evidence changed");
+    const url=URL.createObjectURL(new Blob([JSON.stringify(current,null,2)],{type:"application/json"}));
+    const a=document.createElement("a");a.href=url;a.download="decision-"+id+".json";
+    a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  } catch(e) { if(activeRoom===ctx && isUiActive()) addMessage("", "Decision export unavailable: "+String(e),"system"); }
 }
 
 function runDecide(line: string): void {
@@ -11487,7 +11516,7 @@ function buildIdeationCard(id: string): HTMLElement | null {
       span.textContent = idea;
       li.appendChild(span);
       if (v.phase === "closed") {
-        li.appendChild(decideButton("propose", () => proposeIdea(idea)));
+        li.appendChild(decideButton("propose", () => proposeIdea(id, idea)));
       }
       list.appendChild(li);
     }
@@ -11624,6 +11653,14 @@ function buildConsentCard(id: string): HTMLElement | null {
   if (v.canRespond) ctrls.appendChild(decideButton("stand aside", () => runDecide(`/consent abstain ${id}`)));
   if (v.canWithdraw) ctrls.appendChild(decideButton("withdraw my objection", () => runDecide(`/consent withdraw ${id}`)));
   if (v.canClose) ctrls.appendChild(decideButton("close and record", () => runDecide(`/consent close ${id}`), "poll-close"));
+  if (v.status === "safe enough to try" || v.status === "objection outstanding") {
+    // The original proposer holds the persisted source link. Do not infer it
+    // for an old, manually opened or remotely received consent round.
+    try {
+      if (hasDecisionLink(activeRoom.consent.scope,id,localStorage))
+        ctrls.appendChild(decideButton("export decision evidence",()=>{void exportLinkedDecision(id);}));
+    } catch { /* an unreadable link is not a publication candidate */ }
+  }
   if (v.status === "safe enough to try") {
     ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
     if (experience.tier === "simple") {

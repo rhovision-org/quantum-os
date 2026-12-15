@@ -269,12 +269,14 @@ export class RoomConsent {
    * this; the idea card's propose button calls it with the revealed idea.
    */
   open(proposal: string, seconds: number, seed: Uint8Array, publish: (r: RoomRecord<ConsentEvent>) => void,
-    now = Date.now()): { id: string | null; message: string } {
+    now = Date.now(), linkedNonce?: string): { id: string | null; message: string } {
     if (!text(proposal, 768) || !Number.isInteger(seconds) || seconds < 10 || seconds > 86_400) {
       return { id: null, message: "Enter a proposal and a window from 10 to 86,400 seconds." };
     }
     const signer = roomSigner(seed, this.scope);
-    const nonce = randomHex(16);
+    if (linkedNonce !== undefined && !NONCE.test(linkedNonce))
+      return { id: null, message: "Invalid decision-link commitment." };
+    const nonce = linkedNonce ?? randomHex(16);
     const id = consentId(this.scope, signer.author, nonce);
     const record = signer.sign({ kind: "open", id, nonce, proposal, at: now, deadline: now + seconds * 1000 } as ConsentEvent);
     if (!this.receive(record, false, now)) return { id: null, message: "This room has reached its active consent round limit." };

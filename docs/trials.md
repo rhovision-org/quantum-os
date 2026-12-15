@@ -46,6 +46,27 @@ question or a forecast. Neither is inferred from nearby chat or round order.
 Question/prediction linkage and the RhoGov publication/read-back adapter remain
 separate work; a charter vote is not substituted for an ordinary room closure.
 
+## A3 linked decision evidence candidate
+
+Proposing an exact revealed idea from a closed ideation card now binds the
+signed opening, lock and closing snapshot into the consent opening nonce.
+The link is saved before broadcasting. The existing 128-bit nonce format
+and consent message schema are unchanged. Manual or old proposals remain
+valid consent records but cannot masquerade as linked decisions. The proposer
+can export the linked closure and question as a JSON file after confirmation.
+A forecast is optional: an available A4 registration can be disclosed by
+explicit choice and is verified against the exact signed ideation opening.
+Null means no disclosure, not proof that a prediction was never made.
+
+The link is the consent opener's commitment to a particular source view.
+It does not independently establish equivalence of the domain-separated
+room scopes, common human identity, group membership or universal agreement.
+The source link is browser-local; a recipient needs the exported artifact
+for portable verification. The A4 registration engine is reused from #432;
+its forecast selection UI and branch integration remain separate. On-chain
+publication, native read-back, independent finality and hosted trial
+qualification remain open.
+
 ## The mission
 
 > *"The aim is humanity acting with collective intelligence rather than collective stupidity."*
