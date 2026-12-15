@@ -12,6 +12,7 @@ Detail pages hang off this one:
 | Page | Covers |
 |---|---|
 | [state-management.md](state-management.md) | **target specification** — state classes, ownership, purity, persistence, convergence, async jobs, projection, and component boundaries across browser, daemons, signaling, and chain |
+| [participation.md](participation.md) | **core participation modules + stories at every Experience level** — design justification, normative requirements, and real-browser UX traceability |
 | [connection.md](connection.md) | signaling trust model, room capacity, the bounded-degree overlay, leased peer ids, `/ice`, the default TURN relay, reconnect fixes |
 | [rholang.md](rholang.md) | the `$`/`+` macro language, the `%` capability-macro registry, the `/rholang` chain client |
 | [commands.md](commands.md) | every slash command |

@@ -56,6 +56,23 @@ export const MANIFEST: SpecManifest = {
         "qos.library-ledger", "qos.wiki-ledger",
       ],
     },
+    {
+      id: "settings-preferences",
+      file: "packages/browser/src/state/owners/settings-preferences.ts",
+      cell: "settings-preferences",
+      scope: "per-browser",
+      stateClass: "persisted-replica",
+      records: ["qos.experience", "qos.appearance"],
+      surfaces: ["settings"],
+    },
+    {
+      id: "settings-view",
+      file: "packages/browser/src/state/domains/settings.ts",
+      cell: "settings-view",
+      scope: "per-browser",
+      stateClass: "ephemeral-ui",
+      surfaces: ["settings"],
+    },
   ],
   records: [
     {
@@ -100,6 +117,28 @@ export const MANIFEST: SpecManifest = {
       locator: {
         file: "packages/browser/src/transport/outbox.ts",
         contains: "export function outboxRecordSpec(",
+      },
+    },
+    {
+      kind: "qos.experience",
+      keyPattern: "qos-experience",
+      version: 1,
+      atomicUnit: "experience preference: tier, advanced pack overrides and show-all-commands for one browser",
+      ownerFile: "packages/browser/src/state/owners/settings-preferences.ts",
+      locator: {
+        file: "packages/browser/src/state/persist/settings-records.ts",
+        contains: "export function experiencePreferenceSpec(",
+      },
+    },
+    {
+      kind: "qos.appearance",
+      keyPattern: "qos-appearance",
+      version: 1,
+      atomicUnit: "appearance preference: style, follow-experience flag and colour scheme for one browser",
+      ownerFile: "packages/browser/src/state/owners/settings-preferences.ts",
+      locator: {
+        file: "packages/browser/src/state/persist/settings-records.ts",
+        contains: "export function appearancePreferenceSpec(",
       },
     },
     ...[
@@ -166,7 +205,6 @@ export const MANIFEST: SpecManifest = {
       ["issue-card", "export function projectIssueCard("],
       ["call-bar", "export function projectCallBar("],
       ["editor", "export function projectEditor("],
-      ["settings", "export function projectSettings("],
       ["palette", "export function projectPalette("],
     ].map(([id, literal]) => ({
       id,
@@ -177,5 +215,16 @@ export const MANIFEST: SpecManifest = {
         { file: `${STATE_TEST}/surfaces.test.mjs`, contains: "appearance styles/schemes affect only style hooks; tiers affect only declared visibility" },
       ],
     })),
+    {
+      id: "settings",
+      ownerFile: "packages/browser/src/ui/surfaces.ts",
+      projection: { file: "packages/browser/src/ui/surfaces.ts", contains: "export function projectSettings(" },
+      scenarios: [
+        { file: `${STATE_TEST}/surfaces.test.mjs`, contains: "every registered surface projects empty, populated, loading, and failed snapshots" },
+        { file: "packages/browser/test/ux/settings-presentation.spec.mjs", contains: "PART-SET simple:" },
+        { file: "packages/browser/test/ux/settings-presentation.spec.mjs", contains: "PART-SET advanced:" },
+        { file: "packages/browser/test/ux/settings-presentation.spec.mjs", contains: "PART-SET expert:" },
+      ],
+    },
   ],
 };

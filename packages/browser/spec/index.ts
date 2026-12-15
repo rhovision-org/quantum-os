@@ -7,3 +7,4 @@ export { GAPS } from "./gaps.js";
 export { SCOPE } from "./scopes.js";
 export { CHECKS } from "./checks.js";
 export { MANIFEST } from "./manifest.js";
+export { PARTICIPATION } from "./participation.js";

@@ -55,11 +55,12 @@ import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAge
          parseGrantArgs, parseRevokeArgs, parseForkArgs, OWNER_TOKEN_RE, FORK_TOKEN_RE } from "./agent-invite.js";
 import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
-import { resolveExperience, saveExperience, applyExperienceToDocument,
+import { applyExperienceToDocument,
          parseTier, tierLabel, commandVisible, featureVisible,
          type ExperienceState, type Tier } from "./tiers.js";
-import { resolveAppearance, saveAppearance, applyAppearanceToDocument,
+import { applyAppearanceToDocument,
          type AppearanceState } from "./appearance.js";
+import { SettingsPreferences, type SettingsCommitResult } from "./state/owners/settings-preferences.js";
 import { mountSettings, type SettingsHandle } from "./settings.js";
 import { IdeationCommand } from "./ideation-command.js";
 import { missingCards, submitDraft } from "./decide-cards.js";
@@ -145,6 +146,13 @@ function setRoomName(roomId: string, name: string | null): void {
   saveRoomNames();
 }
 
+/** Give a room that arrived without a name a sensible, unique local label. */
+function ensureRoomNamed(roomId: string): void {
+  if (roomNames.has(roomId)) return;
+  const check = checkRoomName("My room", roomNames, roomId);
+  setRoomName(roomId, check.ok ? check.name : (check.suggestion ?? "My room"));
+}
+
 // ---------------------------------------------------------------------------
 // Experience tiers (tiers.ts) — Simple / Advanced / Expert.
 //
@@ -153,9 +161,13 @@ function setRoomName(roomId: string, name: string | null): void {
 // is about to make it. A tier is presentation only; commands are never gated.
 // ---------------------------------------------------------------------------
 
-let experience: ExperienceState = resolveExperience();
+const settingsPrefs = new SettingsPreferences();
+const initialExperience = settingsPrefs.loadExperience();
+const initialAppearance = settingsPrefs.loadAppearance();
+let experience: ExperienceState = initialExperience.experience;
 // Appearance is a separate, orthogonal presentation layer (appearance.ts).
-let appearance: AppearanceState = resolveAppearance();
+let appearance: AppearanceState = initialAppearance.appearance;
+let settingsPrefsLoadError: string | null = initialExperience.error ?? initialAppearance.error ?? null;
 let settings: SettingsHandle | null = null;
 
 const ROOM_TIERS_KEY = "qos-room-tiers";
@@ -221,14 +233,13 @@ function suggestedTierFor(roomId: string): Tier | null {
 }
 
 /**
- * Apply an experience everywhere: persist it, paint the DOM, tell the palette,
- * refresh the empty-room welcome, and set the call layout. The current state is
- * the module-level `experience`; `persist` is false during the one-time legacy
- * chooser, whose dismissal/choice writes the choice.
+ * Apply an experience everywhere: paint the DOM immediately, tell the palette,
+ * refresh the empty-room welcome, and set the call layout, then commit through
+ * the settings owner (versioned record + cross-tab rule). `persist` is false
+ * during the one-time legacy chooser, whose dismissal/choice writes the choice.
  */
-function applyExperience(exp: ExperienceState, persist = true): void {
+function applyExperience(exp: ExperienceState, persist = true): Promise<SettingsCommitResult> | void {
   experience = exp;
-  if (persist) saveExperience(exp);
   applyExperienceToDocument(exp);
   // A tier change updates the effective style only while Follow is on; the
   // user's explicit style/scheme are never mutated here.
@@ -238,16 +249,15 @@ function applyExperience(exp: ExperienceState, persist = true): void {
   calls?.setView(exp.tier === "simple" ? "speaker" : "grid");
   paintPending();
   palette?.refresh();
-  settings?.refresh();
   refreshWelcome();
+  if (persist) return settingsPrefs.commitExperience(exp);
 }
 
-/** Apply and persist an appearance choice; the tier is only the follow source. */
-function applyAppearance(a: AppearanceState, persist = true): void {
+/** Apply an appearance choice immediately, then commit through the owner. */
+function applyAppearance(a: AppearanceState, persist = true): Promise<SettingsCommitResult> | void {
   appearance = a;
-  if (persist) saveAppearance(a);
   applyAppearanceToDocument(a, experience.tier);
-  settings?.refresh();
+  if (persist) return settingsPrefs.commitAppearance(a);
 }
 
 /** What a tab, a list line or a message calls a room. */
@@ -355,6 +365,11 @@ const myIdEl          = document.getElementById("my-id")!;
 const roomIdEl        = document.getElementById("room-id")!;
 const appVersionEl    = document.getElementById("app-version");
 const DEFAULT_SIGNAL  = "wss://quantum-os-signaling.onrender.com";
+/** `?signal=` configures the relay for this visit, including rooms created later. */
+const BOOT_SIGNAL: string | null = (() => {
+  try { return new URLSearchParams(window.location.search).get("signal")?.trim() || null; }
+  catch { return null; }
+})();
 const signalUrlEl     = document.getElementById("signal-url") as HTMLInputElement;
 const stunUrlEl       = document.getElementById("stun-url") as HTMLInputElement;
 const connectBtn      = document.getElementById("connect-btn") as HTMLButtonElement;
@@ -640,7 +655,7 @@ function createRoom(roomId: string): RoomContext {
     groupPeerKeys: new Map(),
     retracted: new Set(),
     chatLog: loadChat(roomId),
-    signalingUrl: DEFAULT_SIGNAL,
+    signalingUrl: BOOT_SIGNAL ?? DEFAULT_SIGNAL,
     hasUnread: false,
     hasJoinedOnce: false,
   };
@@ -1956,6 +1971,7 @@ function applyActiveRoomToUI(): void {
 function openRoomTab(roomId: string): void {
   // Idempotent: if already joined, just switch.
   if (rooms.has(roomId)) { switchToRoom(roomId); return; }
+  ensureRoomNamed(roomId);
   const ctx = createRoom(roomId);
   rooms.set(roomId, ctx);
   // Load per-room persisted state from localStorage into the new context.
@@ -2048,17 +2064,106 @@ function extractRoomCap(input: string): string | null {
   return m ? m[1] : null;
 }
 
-function promptJoinRoom(): void {
-  const input = prompt("Join room — paste a cap:room:… token or a share URL");
-  if (!input) return;
+/** Join a room from a pasted invite URL or raw cap:room:… token. */
+function joinRoomFromInput(input: string): boolean {
   const roomId = extractRoomCap(input);
-  if (!roomId) { alert("Couldn't find a cap:room:… token in that input"); return; }
+  if (!roomId) return false;
   // Same reasoning as /room join: a legacy (pre-Pauli-closure) cap is still a
   // real room — the public room is one — so warn rather than refuse.
   if (!validateCapability(roomId)) addMessage("", `⚠ room cap is not ZFA-closed (a legacy token?) — joining anyway: ${roomId}`, "system");
   const note = adoptInviteName(roomId, nameFromInvite(input));
+  const suggested = tierFromInvite(input);
+  if (suggested) {
+    roomTierSuggestions.set(roomId, suggested);
+    saveRoomTierSuggestions();
+  }
   openRoomTab(roomId);
   if (note) addMessage("", note, "system");
+  const welcome = adoptInvitePreset(roomId, input);
+  if (welcome) addMessage("", welcome, "system");
+  return true;
+}
+
+/**
+ * Ask for a room invite link in the styled dialog (no native prompt/alert).
+ * Works at every tier: the link is the whole invitation.
+ */
+function joinRoomDialog(): Promise<void> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "room-name-overlay";
+    const card = document.createElement("div");
+    card.className = "room-name-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-label", "Join a room");
+    const title = document.createElement("div");
+    title.className = "room-name-title";
+    title.textContent = "Join a room";
+    const label = document.createElement("label");
+    label.className = "room-name-label";
+    label.textContent = "Room link or capability";
+    label.htmlFor = "join-room-input";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.id = "join-room-input";
+    input.className = "room-name-input";
+    input.placeholder = "paste an invite link or cap:room:… token";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    const err = document.createElement("div");
+    err.className = "room-name-error";
+    err.setAttribute("role", "alert");
+    const row = document.createElement("div");
+    row.className = "room-name-row";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "room-name-cancel";
+    cancel.textContent = "Cancel";
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "room-name-ok";
+    ok.textContent = "Join room";
+    row.append(cancel, ok);
+    card.append(title, label, input, err, row);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+
+    const refresh = (forceError = false): boolean => {
+      const roomId = extractRoomCap(input.value);
+      ok.disabled = !roomId;
+      err.textContent = forceError && !roomId
+        ? "Paste an invite link that contains room=cap:room:…, or the cap:room:… token itself."
+        : "";
+      return !!roomId;
+    };
+
+    let done = false;
+    const close = (): void => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      resolve();
+    };
+    const submit = (): void => {
+      const value = input.value;
+      if (!refresh(true)) { input.focus(); return; }
+      close();
+      joinRoomFromInput(value);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      else if (e.key === "Enter") { e.preventDefault(); submit(); }
+    };
+    document.addEventListener("keydown", onKey, true);
+    input.addEventListener("input", () => refresh());
+    cancel.addEventListener("click", close);
+    ok.addEventListener("click", submit);
+    overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+    refresh();
+    setTimeout(() => { input.focus(); }, 0);
+  });
 }
 
 /**
@@ -10097,20 +10202,97 @@ function updateShareLink(): void {
 // Simple and Advanced show one invite button in place of the share row's raw
 // link, copy and reveal controls. It copies the same URL the copy button does.
 const inviteBtn = document.getElementById("invite-btn") as HTMLButtonElement | null;
-inviteBtn?.addEventListener("click", () => {
-  const label = inviteBtn.textContent;
-  navigator.clipboard.writeText(roomUrl()).then(() => {
-    inviteBtn.textContent = "✓ Link copied — send it to someone";
-    setTimeout(() => { inviteBtn.textContent = label; }, 2000);
-  });
-});
 
-copyBtn.addEventListener("click", () => {
-  navigator.clipboard.writeText(roomUrl()).then(() => {
-    copyBtn.textContent = "copied!";
-    setTimeout(() => { copyBtn.textContent = "copy"; }, 1500);
-  });
-});
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* fall through to the selection fallback */ }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const exec = (document as Document & { execCommand?: (cmd: string) => boolean }).execCommand;
+    const ok = typeof exec === "function" ? exec.call(document, "copy") : false;
+    ta.remove();
+    return ok;
+  } catch { return false; }
+}
+
+function showInviteFallback(url: string): void {
+  const overlay = document.createElement("div");
+  overlay.className = "room-name-overlay";
+  const card = document.createElement("div");
+  card.className = "room-name-card";
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-modal", "true");
+  card.setAttribute("aria-label", "Invite link");
+  const title = document.createElement("div");
+  title.className = "room-name-title";
+  title.textContent = "Copy this invite link";
+  const label = document.createElement("label");
+  label.className = "room-name-label";
+  label.textContent = "Clipboard was unavailable — select and copy the link";
+  label.htmlFor = "invite-fallback-link";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.id = "invite-fallback-link";
+  input.className = "room-name-input";
+  input.readOnly = true;
+  input.value = url;
+  const row = document.createElement("div");
+  row.className = "room-name-row";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "room-name-ok";
+  closeBtn.textContent = "Close";
+  row.append(closeBtn);
+  card.append(title, label, input, row);
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+  const close = (): void => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+  };
+  document.addEventListener("keydown", onKey, true);
+  closeBtn.addEventListener("click", close);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  setTimeout(() => { input.focus(); input.select(); }, 0);
+}
+
+async function copyInviteLink(button: HTMLButtonElement | null, copiedLabel = "✓ Link copied — send it to someone"): Promise<boolean> {
+  const url = roomUrl();
+  const ok = await writeClipboard(url);
+  if (!ok) {
+    showInviteFallback(url);
+    return false;
+  }
+  if (button) {
+    if (!button.dataset.copyLabel) button.dataset.copyLabel = button.textContent ?? "";
+    button.textContent = copiedLabel;
+    const timer = setTimeout(() => {
+      if (button.isConnected) button.textContent = button.dataset.copyLabel ?? "";
+    }, 2000);
+    // Keep only the latest timer per button.
+    const prior = (button as HTMLButtonElement & { _copyTimer?: ReturnType<typeof setTimeout> })._copyTimer;
+    if (prior) clearTimeout(prior);
+    (button as HTMLButtonElement & { _copyTimer?: ReturnType<typeof setTimeout> })._copyTimer = timer;
+  }
+  return true;
+}
+
+inviteBtn?.addEventListener("click", () => { void copyInviteLink(inviteBtn); });
+copyBtn.addEventListener("click", () => { void copyInviteLink(copyBtn, "copied!"); });
 
 hideBtn.addEventListener("click", () => setHideRoom(!hideRoom));
 
@@ -10329,6 +10511,24 @@ function showWelcome(): void {
       "</ol>" +
       "<div class=\"tip\">Capabilities, lemmas, promissory notes and atomic swaps are all one click — or one slash — away.</div>";
   }
+  const actions = document.createElement("div");
+  actions.className = "welcome-actions";
+  const action = (kind: string, label: string): HTMLButtonElement => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "welcome-action";
+    btn.dataset.welcomeAction = kind;
+    btn.textContent = label;
+    return btn;
+  };
+  const copyBtn = action("invite", "🔗 Copy invite link");
+  const newBtn = action("new", "＋ New room");
+  const joinBtn = action("join", "Join with a link");
+  copyBtn.addEventListener("click", () => { void copyInviteLink(copyBtn); });
+  newBtn.addEventListener("click", () => { void newRoomTab(); });
+  joinBtn.addEventListener("click", () => { void joinRoomDialog(); });
+  actions.append(copyBtn, newBtn, joinBtn);
+  div.appendChild(actions);
   // A tier change may already have painted one; never show two.
   document.getElementById("welcome")?.remove();
   messagesEl.appendChild(div);
@@ -10526,13 +10726,41 @@ function initUx(): void {
     onChange: (exp) => applyExperience(exp),
     appearance: () => appearance,
     onAppearanceChange: (a) => applyAppearance(a),
-    run: (text) => { msgInput.value = text; send(); },
-    roomSuggestion: () => suggestedTierFor(activeRoom.roomId),
-    roomName: () => roomDisplayName(activeRoom.roomId),
-    version: () => appVersionEl?.textContent ?? "",
+    snapshot: () => ({
+      experience,
+      appearance,
+      roomSuggestion: suggestedTierFor(activeRoom.roomId),
+      roomName: roomDisplayName(activeRoom.roomId),
+      version: appVersionEl?.textContent ?? "",
+      loadError: settingsPrefsLoadError,
+    }),
+    commit: async () => {
+      const expResult = await settingsPrefs.commitExperience(experience);
+      if (!expResult.ok) return expResult;
+      const appResult = await settingsPrefs.commitAppearance(appearance);
+      if (!appResult.ok) return appResult;
+      settingsPrefsLoadError = null;
+      return { ok: true, revision: expResult.revision, mode: expResult.mode };
+    },
+    run: (text) => {
+      msgInput.value = text;
+      if (qpeer) { send(); return; }
+      // Settings identity/help actions must work before Connect (msgInput is
+      // disabled until signaling opens, so send() would drop the line).
+      msgInput.value = "";
+      addMessage("", text, "self");
+      for (const line of handleCommand(text)) addMessage("", line, "system");
+    },
   });
-  applyExperience(experience, !experience.legacyChoicePending);
+  // Paint the resolved Experience. Persist a fresh browser's explicit initial
+  // choice (so a later qos-name does not make it look like a pre-tier browser
+  // and re-open the chooser on reload), or migrate legacy flat keys once.
+  applyExperience(experience, false);
   if (experience.legacyChoicePending) settings.open({ chooser: true });
+  if (!experience.legacyChoicePending && initialExperience.status === "empty") {
+    if (initialExperience.source === "legacy") void settingsPrefs.migrateLegacy();
+    else void settingsPrefs.commitExperience(experience);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -13217,6 +13445,7 @@ async function init(): Promise<void> {
   // An invite link names the room it opens; take that before the hash is
   // rewritten (and the cap hidden) below.
   const inviteNote = adoptInviteName(roomId, nameFromInvite(window.location.href));
+  ensureRoomNamed(roomId);
 
   // The URL-hash room is the first joined room and becomes the active one.
   const firstRoom = createRoom(roomId);
@@ -13320,7 +13549,7 @@ async function init(): Promise<void> {
   window.addEventListener("hashchange", onRoomHashChange);
   if (inviteNote) addMessage("", inviteNote, "system");
   if (pendingRoomNotice) { addMessage("", pendingRoomNotice, "system"); pendingRoomNotice = null; }
-  tabJoinBtn.addEventListener("click", () => { setTabMenuOpen(false); promptJoinRoom(); });
+  tabJoinBtn.addEventListener("click", () => { setTabMenuOpen(false); void joinRoomDialog(); });
   document.addEventListener("click", (e) => {
     if (tabMenuEl.hidden) return;
     const target = e.target as Element | null;
