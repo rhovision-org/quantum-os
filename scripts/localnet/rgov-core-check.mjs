@@ -22,7 +22,7 @@ const arg = (flag, dflt) => {
   const i = process.argv.indexOf(flag);
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
 };
-const council = process.argv.includes("--council");
+const council = process.argv.includes("--council") || process.argv.includes("--council-only");
 const NODE = arg("--node", council ? "http://127.0.0.1:40403" : "https://rnodeapi.rhobot.net");
 if (council && !["127.0.0.1", "localhost", "[::1]"].includes(new URL(NODE).hostname)) {
   throw new Error("Council checks require a disposable loopback node");
@@ -165,6 +165,10 @@ if (council) {
   await write("reject executor withdrawal", alice, grant("withdraw", [token]), has("gov-error"));
   await write("withdraw", bob, grant("withdraw", [token]), has("commitment-withdrawn"));
   await write("reject withdrawn grant", alice, grant("use", [token]), has("gov-error"));
+  if (process.argv.includes("--council-only")) {
+    console.log(`Council checks: ${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+  }
 }
 
 // ── Inbox ────────────────────────────────────────────────────────────────────
