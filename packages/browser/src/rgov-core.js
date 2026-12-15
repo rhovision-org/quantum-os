@@ -967,10 +967,138 @@ export const GROUP_RHO = preamble("Group/4").replace("HELPERS", GROUP_HELPERS).r
 // and a tally over a roll that does not match is visibly a tally over the wrong
 // electorate.
 
-const ISSUE_VERBS = `contract doSelf(@me, @verb, @args, ret) = {
+// Issue/5 candidate. Keep the Issue/4 installer and emitted bytes stable.
+// A withdrawal or resolution ends that signer's objection for this proposal.
+// Silence leaves no standing objection. Count distinct responders, including
+// abstentions, so a round without participation remains distinguishable.
+const CONSENT_HELPERS = String.raw`contract pickCouncilAction(@actions, @index, ret) = {
+    match actions {
+      [action /\ String ...rest] => {
+        match index == 0 {
+          true => { ret!(action) }
+          false => { pickCouncilAction!(rest, index - 1, *ret) }
+        }
+      }
+      _ => { ret!(Nil) }
+    }
+  } |
+
+  contract councilConsent(@me, @iid, @verb, @args, @i, ret) = {
+    new b in {
+      sealBlock!(*b) |
+      for (@height, @timestamp, @shard <- b) {
+        let @r <- i.getOrElse("consent", {}) in {
+          match [verb, args] {
+            ["start", [index /\ Int, blocks /\ Int]] => {
+              match [i.get("by") == me and i.get("status") == "open",
+                     i.get("mode") == "approval" and i.get("ballots") == {} and i.get("guests") == {} and r == {},
+                     i.get("voters") != {} and i.get("voters").keys().toList().length() <= 128 and index >= 0 and index < 64 and blocks >= 1 and blocks <= 100,
+                     i.get("results").getOrElse(me, Nil) == Nil or i.get("results").getOrElse(me, Nil) == {"phase": "deliberate"} or i.get("results").getOrElse(me, Nil) == {"phase": "vote"} or i.get("results").getOrElse(me, Nil) == {"phase": "deliberate", "hold": true}] {
+                [true, true, true, true] => {
+                  new found in {
+                    pickCouncilAction!(i.get("options"), index, *found) |
+                    for (@proposal <- found) {
+                      match proposal {
+                        Nil => { ret!((i, ("gov-error", "no such consent proposal", iid))) }
+                        _ => {
+                          ret!((i.set("consent", {"proposal": proposal, "until": height + blocks,
+                            "roll": i.get("voters"), "history": [], "responses": {}, "standing": {}, "closed": false,
+                            "outcome": "pending"}), ("consent-started", iid)))
+                        }
+                      }
+                    }
+                  }
+                }
+                _ => { ret!((i, ("gov-error", "consent needs the opener, a proposal and an empty approval instrument", iid))) }
+              }
+            }
+            [op /\ String, [reason /\ String]] => {
+              let @standing <- r.getOrElse("standing", {}) in {
+                let @history <- r.getOrElse("history", []) in {
+                  match [r.getOrElse("closed", true) == false and height < r.getOrElse("until", 0),
+                         r.getOrElse("roll", {}).contains(me),
+                         history.length() < 512 and reason.length() <= 2048] {
+                    [true, true, true] => {
+                      let @entry <- {"author": me, "kind": op, "reason": reason, "height": height} in {
+                        match [op, standing.contains(me), reason.length() > 0, r.get("responses").getOrElse(me, "silent") == "silent" or r.get("responses").getOrElse(me, "silent") == "abstain", r.get("responses").getOrElse(me, "silent") == "silent"] {
+                          ["object", false, true, true, _] => {
+                            ret!((i.set("consent", r.set("standing", standing.set(me, reason))
+                              .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))),
+                              ("consent-response", iid, me)))
+                          }
+                          ["resolve", true, true, _, _] => {
+                            ret!((i.set("consent", r.set("standing", standing.delete(me))
+                              .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))),
+                              ("consent-response", iid, me)))
+                          }
+                          ["withdraw", true, _, _, _] => {
+                            ret!((i.set("consent", r.set("standing", standing.delete(me))
+                              .set("history", history ++ [entry]).set("responses", r.get("responses").set(me, op))),
+                              ("consent-response", iid, me)))
+                          }
+                          ["abstain", false, false, _, true] => {
+                            ret!((i.set("consent", r.set("history", history ++ [entry])
+                              .set("responses", r.get("responses").set(me, op))), ("consent-response", iid, me)))
+                          }
+                          _ => { ret!((i, ("gov-error", "invalid consent response or outstanding objection", iid))) }
+                        }
+                      }
+                    }
+                    _ => { ret!((i, ("gov-error", "consent window closed, ineligible or response limit", iid))) }
+                  }
+                }
+              }
+            }
+            ["finish", []] => {
+              match r.getOrElse("closed", true) == false and height >= r.getOrElse("until", 0) {
+                true => {
+                  match r.get("standing") == {} {
+                    true => {
+                      ret!((i.set("consent", r.set("closed", true)
+                        .set("responded", r.get("responses").keys().toList().length())
+                        .set("eligible", r.get("roll").keys().toList().length()).set("outcome", "safe-enough-to-try"))
+                        .set("status", "closed"), ("consent-finished", iid, "safe-enough-to-try")))
+                    }
+                    false => {
+                      ret!((i.set("consent", r.set("closed", true)
+                        .set("responded", r.get("responses").keys().toList().length())
+                        .set("eligible", r.get("roll").keys().toList().length()).set("outcome", "objection-outstanding"))
+                        .set("status", "closed"), ("consent-finished", iid, "objection-outstanding")))
+                    }
+                  }
+                }
+                false => { ret!((i, ("gov-error", "consent window still open or already closed", iid))) }
+              }
+            }
+            _ => { ret!((i, ("gov-error", "bad consent action", iid))) }
+          }
+        }
+      }
+    }
+  } |
+
+  `;
+const CONSENT_DISPATCH = String.raw`        ["consent", [iid /\ String, op, args]] => {
+          match s.getOrElse(iid, Nil) {
+            Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
+            i => {
+              new answer in {
+                councilConsent!(me, iid, op, args, i, *answer) |
+                for (@(updated, result) <- answer) { state!(s.set(iid, updated)) | ownerIdx!(idx) | ret!(result) }
+              }
+            }
+          }
+        }
+
+`;
+// Match under the same state join as the mutation, including after closure.
+const CONSENT_GUARD = `            {"consent": _, ..._} => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "consent round frozen", iid)) }
+`;
+
+const issueVerbs = (consent) => `contract doSelf(@me, @verb, @args, ret) = {
     for (@s <- state; @idx <- ownerIdx) {
       match [verb, args] {
-        ["open", [iid, gid, title, mode, options, voters]] => {
+${consent ? CONSENT_DISPATCH : ""}        ["open", [iid, gid, title, mode, options, voters]] => {
           match s.contains(iid) {
             true  => { state!(s) | ownerIdx!(idx) | ret!(("already", iid)) }
             false => {
@@ -998,7 +1126,7 @@ const ISSUE_VERBS = `contract doSelf(@me, @verb, @args, ret) = {
         ["setRoll", [iid, voters]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
-            i => {
+${consent ? CONSENT_GUARD : ""}            i => {
               match [i.getOrElse("by", Nil) == me, i.getOrElse("status", "open") == "closed"] {
                 [false, _] => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not the opener", iid)) }
                 [_, true]  => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "closed", iid)) }
@@ -1020,7 +1148,7 @@ const ISSUE_VERBS = `contract doSelf(@me, @verb, @args, ret) = {
         ["addOption", [iid, opt]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
-            i => {
+${consent ? CONSENT_GUARD : ""}            i => {
               match i.getOrElse("status", "open") == "open" {
                 false => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not open", iid)) }
                 true  => { state!(s.set(iid, i.set("options", i.getOrElse("options", []) ++ [opt]))) | ownerIdx!(idx) | ret!(("option", iid, opt)) }
@@ -1037,7 +1165,7 @@ const ISSUE_VERBS = `contract doSelf(@me, @verb, @args, ret) = {
         ["enroll", [iid, addr]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
-            i => {
+${consent ? CONSENT_GUARD : ""}            i => {
               match i.getOrElse("by", Nil) == me {
                 false => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not the opener", iid)) }
                 true  => {
@@ -1047,7 +1175,7 @@ const ISSUE_VERBS = `contract doSelf(@me, @verb, @args, ret) = {
                         match s2.getOrElse(iid, Nil) {
                           Nil => { state!(s2) | r2!(("gov-error", "issue gone", iid)) }
                           i2 => {
-                            match i2.getOrElse("status", "open") == "open" {
+                            match i2.getOrElse("status", "open") == "open"${consent ? ' and i2.getOrElse("consent", {}) == {}' : ""} {
                               false => { state!(s2) | r2!(("gov-error", "not open", iid)) }
                               true  => { state!(s2.set(iid, i2.set("ballots", i2.getOrElse("ballots", {}).set(addr, choices)))) | r2!(("cast", iid, addr)) }
                             }
@@ -1071,7 +1199,7 @@ const ISSUE_VERBS = `contract doSelf(@me, @verb, @args, ret) = {
         ["cast", [iid, choices]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
-            i => {
+${consent ? CONSENT_GUARD : ""}            i => {
               match [i.getOrElse("status", "open") == "open",
                      i.getOrElse("voters", {}).contains(me) or i.getOrElse("guests", {}).contains(me)] {
                 [false, _] => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not open", iid)) }
@@ -1090,7 +1218,7 @@ const ISSUE_VERBS = `contract doSelf(@me, @verb, @args, ret) = {
         ["propose", [iid, result]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
-            i => {
+${consent ? CONSENT_GUARD : ""}            i => {
               match i.getOrElse("by", Nil) == me {
                 false => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not the opener", iid)) }
                 true  => {
@@ -1105,7 +1233,7 @@ const ISSUE_VERBS = `contract doSelf(@me, @verb, @args, ret) = {
         ["lock", [iid]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
-            i => {
+${consent ? CONSENT_GUARD : ""}            i => {
               match i.getOrElse("by", Nil) == me {
                 false => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not the opener", iid)) }
                 true  => { state!(s.set(iid, i.set("status", "locked"))) | ownerIdx!(idx) | ret!(("locked", iid)) }
@@ -1117,7 +1245,7 @@ const ISSUE_VERBS = `contract doSelf(@me, @verb, @args, ret) = {
         ["close", [iid]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
-            i => {
+${consent ? CONSENT_GUARD : ""}            i => {
               match i.getOrElse("by", Nil) == me {
                 false => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not the opener", iid)) }
                 true  => { state!(s.set(iid, i.set("status", "closed"))) | ownerIdx!(idx) | ret!(("closed", iid)) }
@@ -1136,7 +1264,7 @@ const ISSUE_VERBS = `contract doSelf(@me, @verb, @args, ret) = {
       state!(s) | ownerIdx!(idx) |
       match [verb, args] {
         // -> rho:gov:tally arg 1
-        ["ballotsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("ballots", {})) }
+${consent ? '        ["consentSupported", []] => { ret!(true) }\n' : ""}        ["ballotsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("ballots", {})) }
         ["votersOf",  [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("voters", {}).keys().toList()) }
         ["guestsOf",  [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("guests", {}).keys().toList()) }
         ["optionsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("options", [])) }
@@ -1156,7 +1284,13 @@ export const ISSUE_RHO = preamble("Issue/4")
   .replace("HELPERS\n", "")
   .replace("new state, ownerCh,", "new state, ownerIdx, ownerCh,")
   .replace("state!({}) |", "state!({}) | ownerIdx!({}) |")
-  .replace("VERBS", ISSUE_VERBS);
+  .replace("VERBS", issueVerbs(false));
+
+export const ISSUE_V5_CONSENT_RHO = preamble("Issue/5")
+  .replace("HELPERS", "councilConsent, pickCouncilAction, sealBlock(`rho:block:data`),")
+  .replace("new state, ownerCh,", "new state, ownerIdx, ownerCh,")
+  .replace("state!({}) |", "state!({}) | ownerIdx!({}) |")
+  .replace("VERBS", CONSENT_HELPERS + issueVerbs(true));
 
 // ---------------------------------------------------------------------------
 // 4. Channel — publish and subscribe that outlive the room (quantum-os#78)
