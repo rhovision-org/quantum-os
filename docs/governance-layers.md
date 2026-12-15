@@ -4,7 +4,8 @@
 the rule for reviewing governance PRs, the team's working norms, and the open
 decisions that need concurrence before the
 [Council](https://github.com/rhovision-org/rhogov/pull/141) and charter PRs merge.
-Parent: [Governance.md](../Governance.md).
+Parent: [Governance.md](../Governance.md). The detailed audit is
+[quantum-os#442](https://github.com/rhovision-org/quantum-os/issues/442).
 
 ## The two-layer rule
 
