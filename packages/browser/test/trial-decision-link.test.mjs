@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {build} from "esbuild";
+import {blake2b} from "@noble/hashes/blake2.js";
+import {canonicalJson} from "../src/canonical-json.mjs";
+import {channelText} from "../src/rgov-core.js";
 import {fileURLToPath} from "node:url";
 const bundle=await build({stdin:{
   contents:`export * from "./src/trial-decision-link.ts";
@@ -12,7 +15,7 @@ const bundle=await build({stdin:{
   resolveDir:fileURLToPath(new URL("../",import.meta.url)),loader:"ts"},
   bundle:true,format:"esm",platform:"node",write:false});
 const {RoomConsent,IdeationCommand,ideationScope,roomSigner,openLinkedConsent,
-  buildLinkedDecisionEvidence,verifyLinkedDecisionEvidence,readDecisionLink,digest,prepareTrialPublication,submitTrialPublication,savedTrialPublication}=await import(
+  buildLinkedDecisionEvidence,verifyLinkedDecisionEvidence,readDecisionLink,digest,prepareTrialPublication,submitTrialPublication,savedTrialPublication,inspectTrialPublication}=await import(
   "data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const room="fixture-private-room-cap";
 const seed=n=>new Uint8Array(32).fill(n);
@@ -210,4 +213,89 @@ test("lost publication response retains signed attempt; concurrent requests neve
       assert.equal(f.posts(),1);
     }finally{f.restore();}
   }
+});
+
+// Synthetic block envelope using the same pinned protobuf fields as the
+// charter inclusion regression. This is not a native execution witness.
+function publicationRaw(r){
+  const vint=n=>{let v=BigInt(n),a=[];do{const b=Number(v&127n);v>>=7n;a.push(b|(v?128:0));}while(v);return Buffer.from(a);};
+  const cat=(...a)=>Buffer.concat(a);
+  const field=(n,v)=>{const b=Buffer.from(v);return cat(vint(n*8+2),vint(b.length),b);};
+  const int=(n,v)=>cat(vint(n*8),vint(v));
+  const d=r.data;
+  const deploy=cat(field(1,Buffer.from(r.deployer,"hex")),field(2,d.term),int(3,d.timestamp),
+    field(4,Buffer.from(r.sig,"hex")),field(5,"secp256k1"),int(7,d.phloPrice),
+    int(8,d.phloLimit),int(10,d.validAfterBlockNumber),field(11,d.shardId));
+  const bytes=cat(int(1,1),field(2,d.shardId),field(3,Buffer.alloc(32)),int(4,10),
+    field(7,Buffer.alloc(32,1)),field(8,Buffer.alloc(32,2)),
+    field(14,field(1,field(1,deploy))));
+  return {blockHash:Buffer.from(blake2b(bytes,{dkLen:32})).toString("hex"),encoded:bytes.toString("hex")};
+}
+function readbackFixture(r){
+  const original=globalThis.fetch,raw=publicationRaw(r),t=r.target;
+  const id=t.wallet+"/"+t.channelName;
+  let mode="ok",reads=0,pinned=0;
+  globalThis.fetch=async(url,opts={})=>{
+    const u=new URL(url);assert.equal(u.origin,t.nodeUrl);
+    const genesis=mode==="reset"||(mode==="late-reset"&&reads>=1)?"cd".repeat(32):t.genesis;
+    if(u.pathname==="/api/status"){
+      reads++;
+      return Response.json({networkId:t.networkId,shardId:t.shardId,latestBlockNumber:10,acceptsDeploys:false});
+    }
+    if(u.pathname==="/api/v1/shards")return Response.json({primaryShard:t.shardId,shards:[{shardId:t.shardId,genesisHash:genesis}]});
+    if(u.pathname==="/api/blocks/0/0")return Response.json([{blockNumber:0,blockHash:genesis}]);
+    if(u.pathname==="/api/v1/deploy-settlement/"+r.sig)return Response.json({deployId:r.sig,
+      stage:mode==="pending"?"processedSuccess":"finalizedSuccess",finalized:mode!=="pending",
+      settlementConfirmed:mode!=="pending",blockHash:raw.blockHash});
+    if(u.pathname==="/api/v1/deploy-status/"+r.sig)return Response.json({ProcessedWithSuccess:{
+      block:{blockHash:raw.blockHash},deployResult:[mode==="wrong-result"?["gov-error","open refused"]:["decision-recorded",id,1]]}});
+    if(u.pathname==="/api/v1/block/"+raw.blockHash+"/raw")return Response.json(mode==="raw-tamper"?{...raw,encoded:raw.encoded+"00"}:raw);
+    if(u.pathname==="/api/explore-deploy-by-block-hash"){
+      pinned++;
+      assert.equal(opts.method,"POST");
+      const q=JSON.parse(opts.body);
+      assert.equal(q.blockHash,raw.blockHash);assert.equal(q.usePreStateHash,false);
+      const info=["info",{id,owner:t.wallet,name:t.channelName,policy:"open",
+        closed:mode!=="open-channel",seq:1,kept:1}];
+      const post={seq:1,by:mode==="wrong-author"?"other":t.wallet,
+        text:channelText.encode(mode==="wrong-content"?"different":canonicalJson(r.evidence))};
+      const posts=["posts",id,mode==="extra-post"?[post,post]:[post],1,true,1];
+      assert.ok(q.term.includes('"info"')||q.term.includes('"postsOf"'));
+      return Response.json({block:{blockHash:mode==="wrong-pin"?"ef".repeat(32):raw.blockHash},
+        expr:[q.term.includes('"info"')?info:posts]});
+    }
+    assert.fail("Readback used forbidden endpoint: "+u.pathname);
+  };
+  return {set:v=>{mode=v;reads=0;pinned=0;},pins:()=>pinned,raw,restore:()=>{globalThis.fetch=original;}};
+}
+test("saved publication is recoverable without admission or another deploy; exact pinned content required",async()=>{
+  const s=store(),src=source(s,undefined),{c,id}=closure(s,src),e=buildLinkedDecisionEvidence(c,id,s);
+  const f=publicationFixture(e,s);let r;
+  try{
+    const t=await prepareTrialPublication(e,pubConfig);
+    r=await submitTrialPublication(t,e,pubConfig,()=>true,s,f.locks);
+    assert.equal(f.posts(),1);
+  }finally{f.restore();}
+  const read=readbackFixture(r);
+  try{
+    const result=await inspectTrialPublication(savedTrialPublication(c.scope,id,s));
+    assert.equal(result.state,"node-reported-finalized-readback");
+    assert.equal(result.blockHash,read.raw.blockHash);
+    assert.equal(result.recordHash,e.recordHash);
+    assert.equal(result.inclusion,"hash-bound-deploy-inclusion");
+    assert.equal(result.independentFinalityVerified,false);
+    assert.equal(result.registryBindingVerified,false);
+    assert.equal(read.pins(),2);
+    read.set("pending");
+    assert.equal((await inspectTrialPublication(r)).state,"unverified");
+    assert.equal(read.pins(),0);
+    for(const mode of ["wrong-result","raw-tamper","wrong-pin","open-channel","wrong-author","wrong-content","extra-post","reset","late-reset"]){
+      read.set(mode);
+      await assert.rejects(inspectTrialPublication(r),undefined,mode);
+    }
+    read.set("ok");
+    const altered=structuredClone(r);altered.target.wallet="1111"+"a".repeat(30);
+    await assert.rejects(inspectTrialPublication(altered));
+    assert.deepEqual(savedTrialPublication(c.scope,id,s),r);
+  }finally{read.restore();}
 });

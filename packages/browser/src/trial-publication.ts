@@ -4,9 +4,10 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { canonicalJson } from "./canonical-json.mjs";
 import { digest } from "./room-signatures.js";
 import { verifyLinkedDecisionEvidence, type LinkedDecisionEvidence } from "./trial-decision-link.js";
-import { charterDeployDigest, signCharterDeploy, readCharterPublicationIdentity } from "./charter-deploy.js";
+import { charterDeployDigest, signCharterDeploy, readCharterPublicationIdentity, readCharterSigningIdentity } from "./charter-deploy.js";
 import { prepareTrialFunding, TRIAL_NODE } from "./trial-funding.js";
 import { revAddressFromPublicKey } from "./charter-chain.js";
+import { verifyRawDeploy } from "./charter-block-evidence.js";
 import { decodeRhoExpr } from "./charter-rhogov.js";
 import * as rgov from "./rgov-core.js";
 import type { NodeConfig } from "./rholang.js";
@@ -138,4 +139,63 @@ export async function submitTrialPublication(preview:Target,evidence:LinkedDecis
       throw Error("Submission unconfirmed; saved signed attempt retained, do not resend");
     return receipt;
   });
+}
+
+// Read-only recovery of an existing signed attempt. No admission prerequisite,
+// no new signature, no POST to /api/deploy and no fallback to latest state.
+export async function inspectTrialPublication(receipt:TrialPublicationReceipt){
+  const r=checkReceipt(structuredClone(receipt),receipt.target.scope,receipt.target.roundId);
+  const t=r.target,id=t.wallet+"/"+t.channelName;
+  const identity=async()=>{
+    const current=await readCharterSigningIdentity(TRIAL_NODE);
+    if(current.nodeUrl!==t.nodeUrl||current.networkId!==t.networkId||
+      current.shardId!==t.shardId||current.genesis!==t.genesis)
+      throw Error("Publication chain identity changed; do not resend");
+  };
+  const get=async(path:string)=>{
+    const response=await fetch(TRIAL_NODE+path,{cache:"no-store",redirect:"error",
+      signal:AbortSignal.timeout(7000)});
+    if(!response.ok)throw Error("Publication read HTTP "+response.status);
+    return response.json();
+  };
+  await identity();
+  const row=await get("/api/v1/deploy-settlement/"+r.sig);
+  if(row?.deployId!==r.sig||row.stage!=="finalizedSuccess"||
+    row.finalized!==true||row.settlementConfirmed!==true||!HEX.test(row.blockHash||""))
+    return {state:"unverified" as const,deployId:r.sig};
+  const blockHash:string=row.blockHash;
+  const status=await get("/api/v1/deploy-status/"+r.sig);
+  const processed=status?.ProcessedWithSuccess;
+  if(processed?.block?.blockHash!==blockHash||!Array.isArray(processed.deployResult)||
+    !processed.deployResult.map(decodeRhoExpr).some((v:unknown)=>
+      canonicalJson(v)===canonicalJson(["decision-recorded",id,1])))
+    throw Error("Exact Channel/2 result not established");
+  const raw=await get("/api/v1/block/"+blockHash+"/raw");
+  const inclusion=verifyRawDeploy(raw,blockHash,t.genesis,r.sig,t.shardId,r.data,r.deployer);
+  if(inclusion.wallet!==t.wallet)throw Error("Included publisher mismatch");
+  async function pinned(term:string){
+    const response=await fetch(TRIAL_NODE+"/api/explore-deploy-by-block-hash",{
+      method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+      headers:{"content-type":"application/json"},
+      body:JSON.stringify({term,blockHash,usePreStateHash:false})});
+    if(!response.ok)throw Error("Pinned publication read unavailable");
+    const j=await response.json();
+    if(j?.block?.blockHash!==blockHash||!Array.isArray(j.expr)||j.expr.length!==1)
+      throw Error("Pinned publication response mismatch");
+    return decodeRhoExpr(j.expr[0]);
+  }
+  const info=await pinned(rgov.channelInfoProgram(t.channelUri,id));
+  const posts=await pinned(rgov.channelPostsProgram(t.channelUri,id,0,2));
+  const m=info?.[1],p=posts?.[2]?.[0];
+  if(!Array.isArray(info)||info.length!==2||info[0]!=="info"||!m||m.id!==id||m.owner!==t.wallet||
+    m.name!==t.channelName||m.policy!=="open"||m.closed!==true||m.seq!==1||m.kept!==1||
+    !Array.isArray(posts)||posts.length!==6||posts[0]!=="posts"||posts[1]!==id||
+    !Array.isArray(posts[2])||posts[2].length!==1||posts[3]!==1||posts[4]!==true||
+    posts[5]!==1||p?.seq!==1||p.by!==t.wallet||typeof p.text!=="string"||
+    rgov.channelText.decode(p.text)!==recordText(r.evidence))
+    throw Error("Exact public decision read-back not established");
+  await identity();
+  return {state:"node-reported-finalized-readback" as const,deployId:r.sig,blockHash,
+    channelId:id,recordHash:t.recordHash,inclusion:inclusion.evidence,
+    independentFinalityVerified:false,registryBindingVerified:false};
 }

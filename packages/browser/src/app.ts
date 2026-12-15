@@ -62,7 +62,7 @@ import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
 import { ideationScope } from "./sealed-ideation.js";
 import { openLinkedConsent, hasDecisionLink, readDecisionLink, buildLinkedDecisionEvidence } from "./trial-decision-link.js";
-import { prepareTrialPublication, submitTrialPublication, savedTrialPublication } from "./trial-publication.js";
+import { prepareTrialPublication, submitTrialPublication, savedTrialPublication, inspectTrialPublication } from "./trial-publication.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot,
          MEMBERSHIP_RECEIPT, membershipScope, membershipSigner, mergeMembership, mergeMembershipSnapshot,
@@ -11616,7 +11616,11 @@ async function publishTrialDecision(id:string):Promise<void>{
   try{
     const saved=savedTrialPublication(room.consent.scope,id);
     if(saved){
-      tell("Saved publication attempt: "+saved.sig+". Read-back not yet qualified. Do not resend.");
+      const observed=await inspectTrialPublication(saved);
+      tell("Publication recovery: "+observed.state+". Deploy: "+saved.sig+
+        (observed.state==="node-reported-finalized-readback" ? ". Block: "+observed.blockHash+
+          ". Exact public record read back; independent finality and registry binding remain unverified." :
+          ". Execution or finality not established.")+" Do not resend.");
       return;
     }
     const link=readDecisionLink(room.consent.scope,id,localStorage);

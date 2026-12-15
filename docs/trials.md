@@ -96,6 +96,21 @@ hosted Playground configuration remain open. The Channel/2 route is a
 candidate integration choice for review, not an approved change to the
 RhoGov decision/charter policy or an A3 completion claim.
 
+## A3 read-only publication recovery candidate
+
+The browser recovery action now checks the saved signed attempt without
+requesting admission, creating another signature or resending a deploy.
+It requires matching chain identity, the exact node-reported finalized
+settlement and execution result, raw signed-deploy inclusion, and a
+post-state read pinned to that same block. The public channel must contain
+exactly one post by the expected publisher, be closed, and decode to the
+exact canonical decision artifact. Missing or inconsistent evidence does
+not establish publication. No latest-state fallback is used.
+
+This client-side check does not independently verify consensus finality,
+registry identity, or execution replay. Native Channel/2 publication,
+measured phlo cost and hosted configuration remain to be qualified.
+
 ## The mission
 
 > *"The aim is humanity acting with collective intelligence rather than collective stupidity."*
