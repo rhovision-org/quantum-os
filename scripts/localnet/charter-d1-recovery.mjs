@@ -3,23 +3,34 @@ import {replayInput} from "./charter-replay.mjs";
 import assert from "node:assert/strict";
 import {readFileSync,writeFileSync,existsSync} from "node:fs";
 import {createHash} from "node:crypto";
-import {resolve,join} from "node:path";
+import {resolve,join,isAbsolute} from "node:path";
+import {createRequire} from "node:module";
+import {fileURLToPath} from "node:url";
 import * as rgov from "../../packages/browser/src/rgov-core.js";
-import {opening} from "../../packages/browser/src/charter-policy.js";
+import {archiveCharter,resolveCharter} from "../../packages/browser/src/charter-policy.js";
+import {charterOpeningPlan} from "../../packages/browser/src/charter-opening-plan.js";
+import {buildCharterV2} from "../../packages/browser/src/charter-protocol-v2.js";
 import {signCharterAuthorization,charterProposalId,revAddressFromPublicKey} from "../../packages/browser/src/charter-chain.js";
-import {signCharterDeploy,readCharterSigningIdentity,savedCharterReceipt,
+import {signCharterDeploy,readCharterSigningIdentity,readCharterPublicationIdentity,savedCharterReceipt,
   submitDurableCharter} from "../../packages/browser/src/charter-deploy.js";
 import {verifyRawDeploy,verifyInstallationAncestry} from "../../packages/browser/src/charter-block-evidence.js";
-import {readCharterOpeningReceipt,readCharterInstallationEvidence,readCharterInstallationAncestry,readRhoGovGroup,decodeRhoExpr} from "../../packages/browser/src/charter-rhogov.js";
+import {readCharterOpeningReceipt,readCharterInstallationEvidence,readCharterInstallationAncestry,readRhoGovGroup,decodeRhoExpr,submitCharter} from "../../packages/browser/src/charter-rhogov.js";
 const url="http://127.0.0.1:40403", pin="2f762a949f612030a23e837ea4627927fe0e5173";
 const state=resolve(process.env.QOS_RNODE_DATA||"/nonexistent");
 assert.equal(process.env.GITHUB_ACTIONS,"true");
 assert(state.startsWith("/home/runner/")||state.startsWith("/tmp/"));
+const version=process.env.QOS_D1_CHARTER_VERSION||"v1";
+assert(["v1","v2"].includes(version),"Unknown charter fixture version");
+const v2=version==="v2";
+if(v2){
+  assert(isAbsolute(process.env.RUNNER_TEMP||""),"V2 qualification requires Actions RUNNER_TEMP");
+  assert.equal(state,join(resolve(process.env.RUNNER_TEMP),"qos291-d1-localnet"));
+}
 assert.equal(process.env.QOS_D1_SOURCE,pin);
 assert.match(process.env.QOS_D1_BINARY_SHA256||"",/^[a-f0-9]{64}$/);
 const report={schema:"qos-charter-d1-recovery/1",scope:"disposable loopback, module-level; not browser UI",source:pin,
   binarySha256:process.env.QOS_D1_BINARY_SHA256,head:process.env.QOS_291_HEAD_SHA||process.env.GITHUB_SHA,
-  stages:[],ratificationVerified:false};
+  stages:[],charterVersion:version,ratificationVerified:false};
 const stage=(name,detail={})=>{report.stages.push({name,...detail});console.log("D1",name);};
 const write=()=>{
   const bytes=JSON.stringify(report,null,2)+"\n";
@@ -28,11 +39,25 @@ const write=()=>{
     (report.rawWitnessSha256?report.rawWitnessSha256+"  qos291-d1-raw-witness.json\n":""));
 };
 const actualFetch=globalThis.fetch;
+// Never follow redirects, including those returned by an unexpected local process.
+function loopbackFetch(u,o){
+  const endpoint=new URL(u);
+  assert.equal(endpoint.origin,url);
+  assert(!endpoint.username&&!endpoint.password&&!endpoint.hash);
+  return actualFetch(endpoint,{...o,redirect:"error"});
+}
+async function loadProjector(){
+  const browser=new URL("../../packages/browser/",import.meta.url);
+  const {build}=createRequire(new URL("package.json",browser))("esbuild");
+  const bundle=await build({stdin:{contents:'export {projectLegacySuccessCharterBody} from "./src/success-charter.ts";',
+    resolveDir:fileURLToPath(browser),loader:"ts"},bundle:true,platform:"node",format:"esm",write:false});
+  const loaded=await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+  return loaded.projectLegacySuccessCharterBody;
+}
 const rawBlocks=new Map();
 let rawChars=0;
 async function captureFetch(u,o){
-  assert.equal(new URL(u).origin,url);
-  const response=await actualFetch(u,o);
+  const response=await loopbackFetch(u,o);
   const m=new URL(u).pathname.match(/^\/api\/v1\/block\/([a-f0-9]{64})\/raw$/);
   if(m&&response.ok){
     const raw=await response.clone().json(), prior=rawBlocks.get(m[1]);
@@ -49,7 +74,7 @@ async function captureFetch(u,o){
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function get(path){
-  const r=await actualFetch(url+path,{signal:AbortSignal.timeout(7000)});
+  const r=await loopbackFetch(url+path,{signal:AbortSignal.timeout(7000)});
   if(!r.ok)throw Error("GET "+path+" HTTP "+r.status);
   return r.json();
 }
@@ -79,13 +104,14 @@ async function main(){
   assert.match(zero?.blockHash||"",/^[a-f0-9]{64}$/);
   const genesis=zero.blockHash.toLowerCase();
   report.genesis=genesis;
-  let lastTimestamp=0;
+  let lastTimestamp=0,bootstrapPosts=0;
   async function bootstrap(term){
     const st=await get("/api/status");
     const data={term:"new return in {\n"+term+"\n}",timestamp:lastTimestamp=Math.max(Date.now(),lastTimestamp+1),
       phloPrice:1,phloLimit:8_000_000,validAfterBlockNumber:Math.max(0,st.latestBlockNumber-1),shardId:st.shardId};
     const signed=signCharterDeploy(data,key,genesis);
-    const r=await actualFetch(url+"/api/deploy",{method:"POST",headers:{"content-type":"application/json"},
+    bootstrapPosts++;
+    const r=await loopbackFetch(url+"/api/deploy",{method:"POST",headers:{"content-type":"application/json"},
       signal:AbortSignal.timeout(10000),body:JSON.stringify({data,...signed,sigAlgorithm:"secp256k1"})});
     assert(r.ok);assert.match(await r.json(),/^Success!/);
     return waitFinal(signed.signature);
@@ -106,49 +132,88 @@ async function main(){
     stage("installation provenance",evidence);
   }
   const vector=JSON.parse(readFileSync(new URL("../../contract/success-charter-1-vector.json",import.meta.url)));
-  const charter={...vector.content,charterHash:vector.charterHash,
-    signatures:[signCharterAuthorization(vector.charterHash,vector.content.proposer,key)]};
+  const projectLegacy=v2?await loadProjector():undefined;
+  const vectorV2=v2?JSON.parse(readFileSync(new URL("../../contract/success-charter-2-vector.json",import.meta.url))).cases[1]:null;
+  const selected=v2?buildCharterV2(vector.content,vectorV2.rule,projectLegacy):vector;
+  if(v2)assert.equal(selected.charterHash,vectorV2.charterHash);
+  const charter={...selected.content,charterHash:selected.charterHash,
+    signatures:[signCharterAuthorization(selected.charterHash,vector.content.proposer,key)]};
   const gid=charter.group.id, wallet=revAddressFromPublicKey(charter.signatures[0].split(":")[2]);
   await bootstrap(rgov.createGroupProgram(groupUri,gid,charter.group.name));
-  const identity=await readCharterSigningIdentity(url);
+  assert.equal(bootstrapPosts,3);
+  const identity=await (v2?readCharterPublicationIdentity:readCharterSigningIdentity)(url);
   assert.equal(identity.genesis,genesis);report.networkId=identity.networkId;report.shardId=identity.shardId;
   const {group}=await readRhoGovGroup(url,groupUri,gid);
   assert.equal(group.admins[wallet],true);
-  const plan=opening(charter,Object.keys(group.members));
+  const plan=charterOpeningPlan(charter,Object.keys(group.members),projectLegacy);
+  const preview=v2?{groupUri,wallet,voters:plan.voters,projectLegacy,
+    trustedMembers:[{anchor:vector.content.proposer,revAddr:wallet,role:"admin"}]}:undefined;
   const target={nodeUrl:url,groupUri,issueUri,wallet,phloPrice:1,phloLimit:8_000_000};
   const cfg={...target,url,key};
   const term=rgov.openIssueProgram(issueUri,charterProposalId(charter.charterHash),gid,
-    plan.title,"approval",plan.options,plan.voters);
-  stage("D-1 bootstrap and actual on-chain group");
+    plan.title,plan.mode,plan.options,plan.voters);
+  const archivePath=join(state,"qos-charter-v2-signed-archive.json");
+  const archive=()=>({
+    setItem:(k,v)=>{assert.equal(k,plan.locator);writeFileSync(archivePath,v,{mode:0o600,flag:"wx"});},
+    getItem:k=>{assert.equal(k,plan.locator);return existsSync(archivePath)?readFileSync(archivePath,"utf8"):null;},
+  });
+  if(v2)archiveCharter(charter,plan.locator,archive());
+  stage("D-1 bootstrap and actual on-chain group",{bootstrapPosts});
   // A new adapter instance reads persisted bytes, rather than reusing a JS object.
   const file=join(state,"qos-charter-recovery-journal.json");
   assert(!existsSync(file));
   const storage=()=>({getItem:k=>existsSync(file)?JSON.parse(readFileSync(file,"utf8"))[k]??null:null,
     setItem:(k,v)=>writeFileSync(file,JSON.stringify({[k]:v}),{mode:0o600})});
   const lock={request:(_name,cb)=>cb()}; // single-process fixture, not a browser lock test
-  let posts=0;
+  let posts=0,adapterCalls=0;
   globalThis.fetch=async(u,o)=>{
     assert.equal(new URL(u).origin,url);
     if(new URL(u).pathname==="/api/deploy"){
-      posts++;
+      assert.equal(o?.method,"POST");
+      posts++;assert.equal(posts,1,"No second charter POST may leave the fixture");
       const body=JSON.parse(o.body);
-      assert.equal(savedCharterReceipt(gid,charter.charterHash,storage()).sig,body.signature);
-      const response=await actualFetch(u,o);
+      const journal=savedCharterReceipt(gid,charter.charterHash,storage());
+      assert.equal(journal.sig,body.signature);
+      assert.deepEqual(journal.data,body.data);
+      const response=await loopbackFetch(u,o);
       assert(response.ok);assert.match(await response.json(),/^Success!/);
       throw Error("fixture dropped accepted HTTP response");
     }
     return captureFetch(u,o);
   };
-  const send=()=>submitDurableCharter(cfg,term,target,identity,gid,charter.charterHash,plan.locator,
-    ()=>{},storage(),lock);
+  const sendDurable=(prepared=term)=>submitDurableCharter(cfg,prepared,target,identity,gid,charter.charterHash,
+    plan.locator,()=>{},storage(),lock);
+  const send=()=>v2?submitCharter(url,issueUri,charter,(prepared,confirmedGenesis)=>{
+    adapterCalls++;
+    assert.equal(confirmedGenesis,identity.genesis);
+    assert.equal(prepared,term);
+    return sendDurable(prepared);
+  },preview):sendDurable();
   await assert.rejects(send(),/fixture dropped accepted HTTP response/);
+  if(v2)assert.equal(adapterCalls,1);
   assert.equal(posts,1);
   const saved=savedCharterReceipt(gid,charter.charterHash,storage());
   assert(saved);assert.equal(saved.genesis,genesis);
   stage("node accepted before response loss",{deployId:saved.sig});
   const final=await waitFinal(saved.sig);
-  const result=await readCharterOpeningReceipt(url,groupUri,issueUri,charter,saved);
-  assert.equal(result.status,"pending");assert.equal(result.openingEvidence,"reported-opened");
+  const restored=v2?resolveCharter(saved.locator,archive()):charter;
+  if(v2){assert.notEqual(restored,charter);assert.deepEqual(restored,charter);}
+  const result=await readCharterOpeningReceipt(url,groupUri,issueUri,restored,saved,preview);
+  assert.equal(result.status,"pending");
+  if(v2){
+    assert.equal(result.charterHash,charter.charterHash);
+    assert.equal(result.locator,plan.locator);
+    assert.equal(result.ruleVerified,true);
+    assert.deepEqual(result.rule,vectorV2.rule);
+    assert.equal(result.artifact,"hash-and-wallet-verified");
+    // Issue/4 can omit rollLog on a fresh record. Preserve that absence.
+    if(result.rollHistory==="not-reported"){
+      assert.equal(result.openingEvidence,"unverified");
+      assert.equal(result.nodeOpeningEvidence,"reported-opened");
+    }else assert.equal(result.openingEvidence,"reported-opened");
+    stage("verified exact V2 signed rule from reopened archive and pinned Issue/4",{rule:result.rule,
+      charterHash:result.charterHash,locator:result.locator,rollHistory:result.rollHistory??"reported"});
+  }else assert.equal(result.openingEvidence,"reported-opened");
   assert.equal(result.signedTermEvidence,"signature-and-exact-term");
   assert.equal(result.inclusionEvidence,"hash-bound-deploy-inclusion");
   assert.equal(result.contractIdentityEvidence,"unverified");
@@ -185,11 +250,17 @@ async function main(){
   stage("offline raw witness re-verification",{blocks:rawBlocks.size,sha256:report.rawWitnessSha256});
 
 
-  await assert.rejects(send(),/receipt exists/);assert.equal(posts,1);
+  await assert.rejects(sendDurable(),/receipt exists/);
+  if(v2){
+    const already=await submitCharter(url,issueUri,restored,()=>{throw Error("unexpected second adapter write");},preview);
+    assert.equal(already.submitted,false);assert.equal(already.idempotent,true);
+    assert.equal(adapterCalls,1);
+  }
+  assert.equal(posts,1);
   stage("recovered original finalized inclusion; no second POST",{blockHash:final.row.blockHash,
-    deployId:saved.sig,termHash:saved.termHash,posts,status:result.status,signedTermEvidence:result.signedTermEvidence,
+    deployId:saved.sig,termHash:saved.termHash,posts,bootstrapPosts,status:result.status,signedTermEvidence:result.signedTermEvidence,
     inclusionEvidence:result.inclusionEvidence,contractIdentityEvidence:result.contractIdentityEvidence});
-  report.result="PASS_D1_MODULE_RECOVERY";
+  report.result=v2?"PASS_SIGNED_V2_D1_MODULE_RECOVERY":"PASS_D1_MODULE_RECOVERY";
 }
 try{await main();}catch(e){report.result="FAIL";report.error=String(e);throw e;}
 finally{globalThis.fetch=actualFetch;write();}
