@@ -5,7 +5,7 @@ import { createECDH, createHash } from "node:crypto";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const pin = "2f762a949f612030a23e837ea4627927fe0e5173";
 const loop = "http://127.0.0.1:40403";
@@ -107,7 +107,9 @@ try {
       resolveDir: fileURLToPath(browser), loader:"ts",
     }, bundle:true, format:"esm", platform:"node", write:false,
   });
-  const m = await import("data:text/javascript;base64," + Buffer.from(E.outputFiles[0].text).toString("base64"));
+  const modulePath = join(process.env.RUNNER_TEMP, "qos-a3-publication-bundle.mjs");
+  writeFileSync(modulePath, E.outputFiles[0].text);
+  const m = await import(pathToFileURL(modulePath).href);
   assert.equal(m.TRIAL_NODE, "https://playground.rhobot.net");
   const lost = new Error("fixture: native acceptance response intentionally withheld");
   let recoverJournal;
@@ -211,9 +213,13 @@ try {
   const linked = m.openLinkedConsent(consent, m.ideationScope(room), ideation.records(),
     id, "Try B", 10, alice, storage, () => {}, clock + 21000);
   assert.ok(linked.id, linked.message);
-  consent.handle("object " + linked.id + " Record a rollback plan", bob, () => {}, assert.fail, clock + 21001);
-  consent.handle("withdraw " + linked.id, bob, () => {}, assert.fail, clock + 21002);
-  consent.handle("close " + linked.id, alice, () => {}, assert.fail, clock + 31000);
+  const consentRecords = [];
+  const emit = record => consentRecords.push(record);
+  consent.handle("object " + linked.id + " Record a rollback plan", bob, emit, () => {}, clock + 21001);
+  consent.handle("withdraw " + linked.id, bob, emit, () => {}, clock + 21002);
+  consent.handle("close " + linked.id, alice, emit, () => {}, clock + 31000);
+  assert.equal(consentRecords.length, 3);
+  assert.equal(consent.view(linked.id, alice).status, "safe enough to try");
   const readEvidence = () => m.buildLinkedDecisionEvidence(consent, linked.id, storage);
   const evidence = readEvidence();
   assert.equal(evidence.forecast, null);
@@ -239,6 +245,8 @@ try {
   assert.equal(observed.independentFinalityVerified, false);
   assert.equal(observed.registryBindingVerified, false);
   const raw = await get("/api/v1/block/" + final.blockHash + "/raw");
+  assert.equal(m.verifyRawDeploy(raw, final.blockHash, genesis, receipt.sig,
+    shardId, receipt.data, receipt.deployer).wallet, target.wallet);
   artifact("a3-publication-raw-block.json", raw);
   const block = await get("/api/block/" + final.blockHash);
   assert.equal(block.blockInfo?.blockHash, final.blockHash);
