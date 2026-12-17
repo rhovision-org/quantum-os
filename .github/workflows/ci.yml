@@ -305,6 +305,12 @@ jobs:
       - name: Success charter v2 wallet consumer
         run: node packages/browser/test/charter-v2-consumer.test.mjs
 
+      - name: Versioned charter opening plan
+        run: node packages/browser/test/charter-opening-plan.test.mjs
+
+      - name: Explicit charter policy preview
+        run: node packages/browser/test/charter-v2-preview.test.mjs
+
       # The success recipes use only the shipped RhoQu subset. This also pins the
       # honest limits: parallel is sequential, $LAST_ID is not bound, and a raw
       # pipe ends a command.

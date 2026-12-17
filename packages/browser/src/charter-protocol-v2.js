@@ -78,6 +78,13 @@ function unpackArtifact(artifact, projectLegacy) {
   return { body: body.content, keys: keys.sort() };
 }
 
+// Structural and hash preflight only. Callers must independently authorize wallets.
+export function snapshotCharterV2Artifact(artifact, projectLegacy) {
+  const snapshot = deepFreeze(JSON.parse(canonical(artifact)));
+  unpackArtifact(snapshot, projectLegacy);
+  return snapshot;
+}
+
 export function charterReferenceV2(artifact, voters, projectLegacy) {
   const { body, keys } = unpackArtifact(artifact, projectLegacy);
   if (!Array.isArray(voters) || !voters.length || new Set(voters).size !== voters.length
@@ -98,8 +105,8 @@ export function readCharterReferenceV2(observation, artifact, projectLegacy, ver
       || observation.mode !== "approval" || !["open", "locked", "closed"].includes(observation.status)
       || !Array.isArray(observation.options) || canonical(observation.options) !== canonical(OPTIONS)
       || !Array.isArray(observation.guests) || observation.guests.length
-      || (observation.rollLog === undefined ? artifact != null :
-        !Array.isArray(observation.rollLog) || observation.rollLog.length))
+      || (observation.rollLog !== undefined &&
+        (!Array.isArray(observation.rollLog) || observation.rollLog.length)))
     throw new Error("not a v2 charter reference");
   const r = JSON.parse(decodeURIComponent(observation.title.slice(PREFIX.length)));
   if (!exact(r, "hash,locator,roll,rule,signers") || typeof r.hash !== "string" || !HEX.test(r.hash)
@@ -116,14 +123,18 @@ export function readCharterReferenceV2(observation, artifact, projectLegacy, ver
       || observation.voters.some(v => typeof v !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(v))
       || digest([...observation.voters].sort()) !== r.roll)
     throw new Error("charter reference roll mismatch");
-  if (!artifact) return { status: "pending", charterHash: r.hash, ruleVerified: false };
+  // A fresh Issue/4 record omits rollLog. Wallet/hash verification is
+  // independent of opening history; never synthesize a log or certify it.
+  const history = observation.rollLog === undefined ?
+    { rollHistory: "not-reported", openingEvidence: "unverified" } : {};
+  if (!artifact) return { status: "pending", charterHash: r.hash, ruleVerified: false, ...history };
   const snapshot = deepFreeze(JSON.parse(canonical(artifact)));
   if (snapshot.group?.id !== observation.gid
       || charterReferenceV2(snapshot, observation.voters, projectLegacy).title !== observation.title)
     throw new Error("charter reference does not match signed content");
   if (typeof verifyWallet !== "function" || verifyWallet(snapshot) !== true)
     throw new Error("charter wallets not verified");
-  return { status: "pending", charterHash: r.hash, ruleVerified: true, rule: charterRuleV2(r.rule) };
+  return { status: "pending", charterHash: r.hash, ruleVerified: true, rule: charterRuleV2(r.rule), ...history };
 }
 
 
@@ -132,7 +143,8 @@ export function readCharterReferenceV2(observation, artifact, projectLegacy, ver
 export function observeCharterV2Issue(record, { proposalId, groupId }) {
   if (!plain(record) || record.gid !== groupId ||
       (Object.hasOwn(record, "id") && record.id !== proposalId) ||
-      !plain(record.voters) || !plain(record.guests))
+      !plain(record.voters) || !plain(record.guests) ||
+      Object.values(record.voters).some(marker => marker !== true))
     throw new Error("unexpected charter proposal, group or roll");
   const observed = readCharterReferenceV2(
     { ...record, id: proposalId, voters: Object.keys(record.voters), guests: Object.keys(record.guests) },

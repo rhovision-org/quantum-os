@@ -255,3 +255,86 @@ try {
 
 
 } finally {globalThis.fetch=originalFetch;}
+
+// Versioned opening plan parity without sending any real request. A fixed signed
+// KAT identifies the body/locator; reconstruct the Issue/4 title independently
+// for this fixture electorate so the writer and reader cannot merely agree.
+const {charterOpeningPlan}=await import("../src/charter-opening-plan.js");
+const v2vectors=JSON.parse(readFileSync(new URL("../../../contract/success-charter-2-vector.json",import.meta.url)));
+const [v2case, changedRule]=v2vectors.cases;
+const v2artifact=({rule,charterHash,fixtureSignature})=>({
+  ...vector.content,schema:"success-charter/2",version:2,charterRule:rule,
+  charterHash,signatures:[fixtureSignature],
+});
+const v2=v2artifact(v2case);
+const v2url="https://charter-v2-fixture.invalid";
+const v2wallet=revAddressFromPublicKey(v2vectors.signerPublicKey);
+const v2target={...target,nodeUrl:v2url,wallet:v2wallet};
+const v2cfg={...cfg,url:v2url,key:"01".repeat(32)}; // fixed public test fixture key
+const v2voters=[v2wallet,"othermember"], v2gid=v2.group.id;
+const v2options=["approve","reject","abstain"];
+const shaText=s=>hex(sha256(new TextEncoder().encode(s)));
+const ordered=o=>Array.isArray(o)?o.map(ordered):o&&typeof o==="object"
+  ?Object.fromEntries(Object.keys(o).sort().map(k=>[k,ordered(o[k])])):o;
+const canon=o=>JSON.stringify(ordered(o));
+// This one KAT starts with an already normalized v1 body. The real browser
+// projector and member/wallet authorization are covered in the consumer suite.
+const projectFixture=o=>{
+  assert.deepEqual(o,vector.content);
+  return structuredClone(vector.content);
+};
+const v2plan=charterOpeningPlan(v2,v2voters,projectFixture);
+const v2roll=[...v2voters].sort();
+const v2reference={hash:v2case.charterHash,locator:v2case.locator,roll:shaText(canon(v2roll)),
+  rule:v2case.rule,signers:[v2vectors.signerPublicKey]};
+const v2expectedTitle="qos/charter-ref/2:"+encodeURIComponent(canon(v2reference));
+assert.deepEqual(v2plan,{title:v2expectedTitle,voters:v2roll,options:v2options,mode:"approval",locator:v2case.locator});
+assert.throws(()=>charterOpeningPlan(v2,v2voters));
+const v2term=rgov.openIssueProgram(v2target.issueUri,charterProposalId(v2.charterHash),v2gid,
+  v2plan.title,v2plan.mode,v2plan.options,v2plan.voters);
+const journal=new Map();
+const adapter=snapshot=>({getItem:k=>snapshot.get(k)??null,setItem:(k,v)=>snapshot.set(k,v)});
+let v2posts=0, v2reads=0;
+try {
+  globalThis.fetch=async(u,o)=>{
+    const {origin,pathname,search,hash:fragment}=new URL(u);
+    assert.equal(origin,v2url);assert.equal(search,"");assert.equal(fragment,"");
+    if(pathname==="/api/deploy"){
+      assert.equal(o.method,"POST");v2posts++;
+      const posted=JSON.parse(o.body);
+      const recorded=savedCharterReceipt(v2gid,v2.charterHash,adapter(journal));
+      assert(recorded,"receipt must already be durable before POST");
+      assert.equal(posted.signature,recorded.sig);
+      assert.deepEqual(posted.data,recorded.data);
+      assert.equal(recorded.locator,v2case.locator);
+      assert(recorded.data.term.endsWith("\nnew return in {\n"+v2term+"\n}"));
+      throw Error("synthetic acknowledgement lost");
+    }
+    assert.equal(o.cache,"no-store");v2reads++;
+    if(pathname==="/api/status")
+      return Response.json({acceptsDeploys:true,shardId:"/root",networkId:"test",latestBlockNumber:10});
+    if(pathname==="/api/v1/shards")
+      return Response.json({primaryShard:"/root",shards:[{shardId:"/root",genesisHash:genesis}]});
+    if(pathname==="/api/blocks/0/0")return Response.json([{blockNumber:0,blockHash:genesis}]);
+    throw Error("unexpected V2 fixture read: "+pathname);
+  };
+  const v2identity=await readCharterPublicationIdentity(v2url);
+  const v2submit=store=>submitDurableCharter(v2cfg,v2term,v2target,v2identity,v2gid,v2.charterHash,
+    v2plan.locator,()=>{},store,locks);
+  await assert.rejects(v2submit(adapter(journal)),/synthetic acknowledgement lost/);
+  assert.equal(v2posts,1);
+  const reopened=adapter(new Map(journal));
+  const saved=savedCharterReceipt(v2gid,v2.charterHash,reopened);
+  assert(saved);
+  const readsBefore=v2reads;
+  const reconstruct=(artifact=v2,voters=[...v2voters].reverse())=>
+    authenticateCharterOpening(saved,v2url,v2target.groupUri,v2target.issueUri,
+      artifact,voters,v2wallet,projectFixture);
+  assert.equal(reconstruct(),"signature-and-exact-term");
+  assert.throws(()=>reconstruct(v2artifact(changedRule)),/destination|locator|term/i);
+  assert.throws(()=>reconstruct(v2,[v2wallet]),/destination|locator|term/i);
+  await assert.rejects(v2submit(reopened),/receipt exists/);
+  assert.equal(v2posts,1);
+  assert.equal(v2reads,readsBefore);
+  console.log("PASS exact V2 signed opening term after synthetic lost ACK; one mock POST, no resend or network");
+} finally {globalThis.fetch=originalFetch;}

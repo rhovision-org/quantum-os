@@ -13,6 +13,17 @@ explicitly confirm `/gov chain charter handoff`, and query
 are described in [success-charter.md](success-charter.md). A submitted
 proposal is **not** proof of independent RhoGov ratification.
 
+**Explicit v2 preview (no submission):**
+
+```text
+/gov chain charter prepare-v2 <closed-issue-id> --rule simple-majority
+/gov chain charter prepare-v2 <closed-issue-id> --rule majority-with-quorum --quorum <n>/<d>
+```
+
+The preview uses the same closed-poll, wallet and group-admin checks and shows
+exactly which rule the wallet signed. It selects no default and stores no v2
+handoff draft. The existing `handoff` command remains v1-only.
+
 Type these in the chat input after connecting. The `/help` list is shown automatically at
 startup. Commands marked **shared** broadcast their output to all peers in the room;
 **[direct]** ones address one peer.

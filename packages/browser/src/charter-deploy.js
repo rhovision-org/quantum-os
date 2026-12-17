@@ -5,7 +5,7 @@ import { blake2b } from "@noble/hashes/blake2.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { canonicalJson, revAddressFromPublicKey, charterProposalId } from "./charter-chain.js";
 
-import { opening } from "./charter-policy.js";
+import { charterOpeningPlan } from "./charter-opening-plan.js";
 import * as rgov from "./rgov-core.js";
 
 const hex = b => Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
@@ -115,17 +115,17 @@ function verifyJournal(r) {
 /** Verify the saved signature and reconstruct the exact expected charter open.
  * This authenticates intent, not the node's execution or registry identity.
  */
-export function authenticateCharterOpening(r, nodeUrl, groupUri, issueUri, charter, voters, opener) {
+export function authenticateCharterOpening(r, nodeUrl, groupUri, issueUri, charter, voters, opener, projectLegacy = undefined) {
   verifyJournal(r);
   if(r.schema!=="qos-charter-receipt/2")
     throw new Error("Legacy journal has no signed destination context");
-  const plan=opening(charter,voters);
+  const plan=charterOpeningPlan(charter,voters,projectLegacy);
   if(r.nodeUrl!==baseUrl(nodeUrl)||r.groupUri!==groupUri||r.issueUri!==issueUri||
      r.groupId!==charter.group.id||r.charterHash!==charter.charterHash||
      r.locator!==plan.locator||(opener!==undefined&&r.wallet!==opener))
     throw new Error("Signed charter destination or opener mismatch");
   const term=rgov.openIssueProgram(issueUri,charterProposalId(charter.charterHash),
-    charter.group.id,plan.title,"approval",plan.options,plan.voters);
+    charter.group.id,plan.title,plan.mode,plan.options,plan.voters);
   if(r.data.term!==wrapCharterTerm(term,r))throw new Error("Signed charter opening term mismatch");
   return "signature-and-exact-term";
 }

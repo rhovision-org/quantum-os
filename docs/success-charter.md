@@ -2,15 +2,14 @@
 
 The [identity boundary](success-charter-identity-boundary.md) describes the relationship between room identity and the chain signer.
 
-`success-charter/1` is the canonical artifact for the **required** handoff from a
-ratified QuantumOS group charter to RhoGov/Rholo. The builder and validator live
+`success-charter/1` is the canonical artifact when a QuantumOS group **chooses**
+to hand its charter off to RhoGov/Rholo. The builder and validator live
 in `packages/browser/src/success-charter.ts` and are pure: no DOM, storage,
 network, or chain write.
 
 The chain submission and status query are tracked in
-[#291](https://github.com/rhovision-org/quantum-os/issues/291). This document
-defines the artifact and the lifecycle; it does not claim the on-chain half is
-implemented yet.
+[#291](https://github.com/rhovision-org/quantum-os/issues/291). The concrete
+Issue/4 transport below describes the implemented v1 flow and its limits.
 
 ## Shape
 
@@ -59,17 +58,19 @@ implemented yet.
 A draft may be unsigned for preview. A handoff must be signed and authorized by
 the group decision.
 
-## Required lifecycle
+## Handoff lifecycle
 
 1. The group ratifies the charter through `/gov` + `/poll`/`/vote`.
 2. The decision is recorded with `/lemma`; ids/hashes are captured.
 3. The group builds `success-charter/1` and previews the exact payload.
-4. An authorized member triggers the handoff; signing uses the existing dyncap
-   identity.
-5. The handoff submits through the existing RhoGov/Rholo path with the charter
-   hash as the idempotency key.
-6. The group records the proposal id + charter hash.
-7. A read-only status query returns `pending | approved | rejected | unknown`.
+4. The preview checks the existing admin wallet and binds its secp256k1
+   signature to the charter hash and the claimed room anchor. The anchor is
+   attribution, not a dyncap seed signature.
+5. After separate human confirmation, the handoff submits through the existing
+   RhoGov/Rholo path with the charter hash as the idempotency key.
+6. The group records the proposal id and charter hash after matching read-back.
+7. A read-only status query returns `pending | unknown`. A closed issue is not
+   charter ratification.
 
 Failure leaves the off-chain record intact and reports the error. There is no
 automatic re-handoff and no silent chain write.
@@ -79,8 +80,8 @@ automatic re-handoff and no silent chain write.
 - **Never export `cap:room:…`.** It is a bearer secret; use the group id/hash and
   a display label.
 - Personal goals, habits, and private notes are not part of the artifact.
-- The artifact is signed with the existing dyncap identity; group authorization
-  is the existing group decision, not a new root.
+- The existing REV wallet signs the charter authorization. Room attribution
+  does not prove dyncap seed possession or replace group authorization.
 - AI may draft or summarize a charter, but cannot sign or trigger the handoff.
 
 ## Status
@@ -151,6 +152,12 @@ whether the observation could come from an unfinalized tip. **Do not**
 interpret an opener's `closed` or `proposed` result as independent
 multi-stakeholder approval/rejection; native tally + council policy
 verification is still required for those labels.
+
+### Reading a version 2 reference
+
+Status recognizes a version 2 reference without treating it as verified policy.
+A hash-only read reports the proposal as pending and the signed charter as
+unverified. It does not publish a version 2 charter or establish ratification.
 
 ### On-chain encoding
 

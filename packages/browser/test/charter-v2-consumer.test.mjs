@@ -39,6 +39,13 @@ try {
     const ctx = { groupId, charterHash, members };
     assert.deepEqual(m.readQosCharterReferenceV2(observation, artifact, ctx),
       { status: "pending", charterHash, ruleVerified: true, rule: row.rule });
+    const { rollLog: _missing, ...fresh } = observation;
+    const freshStatus = m.readQosCharterReferenceV2(fresh, artifact, ctx);
+    assert.equal(freshStatus.status, "pending");
+    assert.equal(freshStatus.ruleVerified, true);
+    assert.equal(freshStatus.rollHistory, "not-reported");
+    assert.equal(freshStatus.openingEvidence, "unverified");
+    assert.throws(() => m.readQosCharterReferenceV2({ ...fresh, rollLog: [{}] }, artifact, ctx));
     assert.deepEqual(m.readQosCharterReferenceV2(observation, null, { groupId, charterHash }),
       { status: "pending", charterHash, ruleVerified: false });
     assert.throws(() => m.readQosCharterReferenceV2(observation, artifact,
@@ -75,6 +82,9 @@ try {
   assert.equal(pending.proposalId, id);
   assert.equal(issueReads, 1);
   await assert.rejects(m.readCharterStatusByHash("https://fixture.invalid", "rho:id:fixture", low.charterHash, "wrong-group"));
+  record.voters = { [addr]: false };
+  await assert.rejects(m.readCharterStatusByHash("https://fixture.invalid", "rho:id:fixture", low.charterHash, groupId),
+    /roll/);
   console.log("PASS QOS v2 status dispatch uses only observed metadata, never a send");
 } finally {
   globalThis.fetch = oldFetch;
