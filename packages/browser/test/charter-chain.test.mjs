@@ -26,6 +26,9 @@ assert.equal(charterProposalId(hash),fixture.proposalId);
 const title=charterIssueTitle(charter);
 assert(title.startsWith("qos/success-charter/1:"));
 assert.deepEqual(parseCharterIssueTitle(title),charter);
+const unsupportedPolicy = { ...charter, charterRule: { id: "simple-majority", version: 1, settings: {} } };
+assert.throws(() => charterIssueTitle(unsupportedPolicy), /explicit charterRule requires a versioned charter reference/);
+assert.throws(() => opening(unsupportedPolicy, [members[0].revAddr]), /explicit charterRule requires a versioned charter reference/);
 const plan = opening(charter, [members[0].revAddr]);
 const stored={gid:input.group.id,title:plan.title,mode:"approval",options:plan.options,
   voters:{[members[0].revAddr]:true}, guests:{}, status:"open",ballots:{},results:{}};
