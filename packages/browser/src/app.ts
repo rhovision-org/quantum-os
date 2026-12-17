@@ -55,14 +55,15 @@ import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAge
          parseGrantArgs, parseRevokeArgs, parseForkArgs, OWNER_TOKEN_RE, FORK_TOKEN_RE } from "./agent-invite.js";
 import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
-import { buildSuccessCharter, validateSuccessCharter, type SuccessCharter } from "./success-charter.js";
+import { buildSuccessCharter, projectLegacySuccessCharterBody, validateSuccessCharter, type SuccessCharter } from "./success-charter.js";
 import { buildQosCharterV2, encodeQosCharterReferenceV2 } from "./charter-v2-consumer.js";
 import { parseCharterV2PreviewRule, CHARTER_V2_PREVIEW_USAGE } from "./charter-v2-preview.js";
 import { signCharterAuthorization, verifyCharterAuthorizations, charterProposalId,
          charterPreviewTarget, assertCharterPreviewTarget } from "./charter-chain.js";
-import { opening, archiveCharter, resolveCharter } from "./charter-policy.js";
-import { readCharterPublicationIdentity, savedCharterReceipt, submitDurableCharter } from "./charter-deploy.js";
-import { readCharterStatusByHash, readRhoGovGroup, submitCharter, readCharterOpeningReceipt } from "./charter-rhogov.js";
+import { opening, archiveCharter } from "./charter-policy.js";
+import { readStoredCharterStatus } from "./charter-stored-status.js";
+import { readCharterPublicationIdentity, submitDurableCharter } from "./charter-deploy.js";
+import { readRhoGovGroup, submitCharter } from "./charter-rhogov.js";
 
 import { applyExperienceToDocument,
          parseTier, tierLabel, commandVisible, featureVisible,
@@ -5103,20 +5104,22 @@ function handleCommand(raw: string): string[] {
           }
           if (op === "status") {
             const h = parts[2] || refs.charterHash;
-            if (!h || !refs.issue) { sys("usage: /gov chain charter status <64-hex-hash> (or prepare a handoff first)"); break; }
+            if (!h || !/^[a-f0-9]{64}$/.test(h)) {
+              sys("usage: /gov chain charter status <64-hex-hash>"); break;
+            }
+            // Use independently recorded room membership, never infer wallet
+            // ownership or roles from the charter, its signatures, or the Issue.
+            const trustedMembers = Object.values(g.members).flatMap(({ anchor, revAddr, role }) =>
+              typeof anchor === "string" && /^[a-f0-9]{64}$/.test(anchor) && typeof revAddr === "string" &&
+                revAddr && (role === "admin" || role === "member") ? [{ anchor, revAddr, role }] : []);
             void (async () => {
               try {
-                const receipt = savedCharterReceipt(g.id, h);
-                let v;
-                if (receipt) {
-                  const artifact = resolveCharter(receipt.locator);
-                  v = await readCharterOpeningReceipt(receipt.nodeUrl, receipt.groupUri,
-                    receipt.issueUri, artifact, receipt);
-                } else {
-                  v = await readCharterStatusByHash(cfg.url, refs.issue!, h, g.id);
-                }
+                const v = await readStoredCharterStatus({
+                  groupId: g.id, charterHash: h, fallbackNodeUrl: cfg.url, fallbackIssueUri: refs.issue,
+                  ...(trustedMembers.length ? { projectLegacy: projectLegacySuccessCharterBody, trustedMembers } : {}),
+                });
                 addMessage("", "READ-ONLY RhoGov charter status:\n" + JSON.stringify(v, null, 2)
-                  + "\nA pending/open or claimed result is NOT a verified native tally or finalized settlement.", "system");
+                  + "\nA diagnostic at an observed block is not close-time evidence, finalized settlement or ratification.", "system");
               } catch (e) {
                 addMessage("", "RhoGov status unavailable/mismatched: " + String(e), "system");
               }

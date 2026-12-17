@@ -9,6 +9,7 @@ import { charterProposalId, charterIssueTitle,
 import { frozenRoll } from "./charter-policy.js";
 import { charterOpeningPlan } from "./charter-opening-plan.js";
 import { auditCharterVoteV2 } from "./charter-vote-audit.js";
+import { charterStandingProgram, charterStandingOutcome } from "./charter-native-standing.js";
 import { observeCharterV2Issue, readCharterReferenceV2, snapshotCharterV2Artifact } from "./charter-protocol-v2.js";
 
 export function decodeRhoExpr(node) {
@@ -392,7 +393,7 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
 }
 
 /**
- * @typedef {{nodeUrl:string,groupUri:string,issueUri:string,groupId:string,proposalId:string,observedBlockHash:string}} CharterVoteAuditScope
+ * @typedef {{nodeUrl:string,groupUri:string,issueUri:string,groupId:string,proposalId:string,observedBlockHash:string,genesis?:string,networkId?:string,shardId?:string,frozenVoters?:ReadonlyArray<string>}} CharterVoteAuditScope
  * @typedef {CharterVoteAuditScope & {mode:string,ballots:Record<string,string[]>,weights:Record<string,number>,winner:string|null}} CharterNativeTallyObservation
  */
 /**
@@ -403,7 +404,7 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
  * @param {string} groupUri
  * @param {string} issueUri
  * @param {any} charter
- * @param {{projectLegacy:(body:any)=>any,trustedMembers:Array<{anchor:string,revAddr:string,role:"admin"|"member"}>,readNativeTally?:(scope:Readonly<CharterVoteAuditScope>)=>CharterNativeTallyObservation|null|Promise<CharterNativeTallyObservation|null>}} options
+ * @param {{projectLegacy:(body:any)=>any,trustedMembers:Array<{anchor:string,revAddr:string,role:"admin"|"member"}>,openingReceipt?:any,readNativeTally?:(scope:Readonly<CharterVoteAuditScope>)=>CharterNativeTallyObservation|null|Promise<CharterNativeTallyObservation|null>}} options
  */
 export async function readCharterClosedVoteAuditV2(nodeUrl, groupUri, issueUri, charter, options) {
   if (!isV2Charter(charter)) throw new Error("Closed vote audit requires a V2 charter");
@@ -424,19 +425,69 @@ export async function readCharterClosedVoteAuditV2(nodeUrl, groupUri, issueUri, 
       || !HASH.test(record.observedBlockHash || "") || record.block?.blockHash !== record.observedBlockHash)
     return notAudited("closed-snapshot-unpinned");
 
+  const supplier = options.readNativeTally;
+  const expected = options.openingReceipt === undefined ? undefined : JSON.parse(JSON.stringify(options.openingReceipt));
+  if (expected !== undefined) {
+    if (typeof record.raw.by !== "string" || !record.raw.by)
+      throw new Error("Missing Issue/4 opener in closed snapshot");
+    authenticateCharterOpening(expected,base,groupUri,issueUri,charter,plan.voters,record.raw.by,v2.projectLegacy);
+    await verifyStandingChainIdentity(base,expected);
+  }
   const scope = Object.freeze({ nodeUrl:base, groupUri, issueUri,
-    groupId:charter.group.id, proposalId:pending.proposalId, observedBlockHash:record.observedBlockHash });
+    groupId:charter.group.id, proposalId:pending.proposalId, observedBlockHash:record.observedBlockHash,
+    ...(expected ? {genesis:expected.genesis, networkId:expected.networkId, shardId:expected.shardId,
+      frozenVoters:plan.voters} : {}) });
   const pin = {observedHash:scope.observedBlockHash, observedHeight:record.observedHeight, readAt:record.readAt};
   const gr = await explore(base,rgov.readProgram(groupUri,"groupOf",[JSON.stringify(scope.groupId)]),pin);
   if (gr.values.length !== 1) throw new Error("Expected one Group result for vote audit");
   const group = gr.values[0];
   verifyV2Group(v2,group);
-  const native = options.readNativeTally ? await options.readNativeTally(scope) : null;
+  const native = supplier ? await supplier(scope) : null;
+  if (expected) {
+    await verifyStandingChainIdentity(base,expected);
+    if (native && (native.genesis !== expected.genesis || native.networkId !== expected.networkId ||
+        native.shardId !== expected.shardId))
+      throw new Error("Native standing chain identity does not match signed receipt");
+  }
   const issue = { ...record.raw, id:scope.proposalId, voters:plan.voters,
     guests:Object.keys(record.raw.guests), observedBlockHash:scope.observedBlockHash, nodeUrl:base, groupUri, issueUri };
   const audited = auditCharterVoteV2(issue,charter,v2.projectLegacy,artifact => verifyV2Group(v2,group,artifact),native);
   return { ...pending, ...audited, locator:plan.locator, artifact:"hash-and-wallet-verified",
     reason:"vote diagnostic only; ratification and finality unverified" };
+}
+
+async function verifyStandingChainIdentity(base, expected) {
+  const observed = await readCharterSigningIdentity(base);
+  if (observed.networkId !== expected.networkId || observed.shardId !== expected.shardId ||
+      observed.genesis !== expected.genesis)
+    throw new Error("Native standing chain identity does not match signed receipt");
+}
+
+/** Explicit production supplier. Reads current standing from a closed snapshot
+ * on the network bound by the original signed receipt, not the opener's
+ * separate proposed result. Does not claim weights at close or finality.
+ */
+export async function readReceiptBoundCharterClosedVoteAuditV2(nodeUrl, groupUri, issueUri, charter, openingReceipt, options) {
+  if (openingReceipt?.schema !== "qos-charter-receipt/2")
+    throw new Error("Native standing requires the original signed receipt/2");
+  let evidence = null;
+  const result = await readCharterClosedVoteAuditV2(nodeUrl,groupUri,issueUri,charter,{
+    projectLegacy:options?.projectLegacy, trustedMembers:options?.trustedMembers, openingReceipt,
+    readNativeTally: async scope => {
+      const pin = {observedHash:scope.observedBlockHash, readAt:"latest-block-unfinalized-possible"};
+      const term = charterStandingProgram(scope.groupUri,scope.groupId,scope.issueUri,scope.proposalId);
+      const standing = await explore(scope.nodeUrl,term,pin);
+      if (standing.values.length === 0) return null;
+      if (standing.values.length !== 1) throw new Error("Expected exactly one pinned native standing response");
+      const outcome = charterStandingOutcome(standing.values[0],scope.frozenVoters ?? []);
+      if (!outcome) return null;
+      evidence = { source:"rho:gov-current-standing", observedBlockHash:scope.observedBlockHash,
+        genesis:scope.genesis,networkId:scope.networkId,shardId:scope.shardId,
+        weightTiming:"observed-post-state-not-close-time",finality:"unverified" };
+      return { ...scope, ...outcome };
+    },
+  });
+  return evidence ? { ...result, nativeStandingEvidence:evidence } : result;
 }
 
 /** Read by hash after a reload; this checks the reference only, without claiming possession of the artifact. */

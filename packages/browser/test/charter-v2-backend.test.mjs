@@ -9,6 +9,7 @@ const bundle = await build({
     contents: [
       'export * from "./src/charter-v2-consumer.ts";',
       'export * from "./src/charter-rhogov.js";',
+      'export { readStoredCharterStatus } from "./src/charter-stored-status.js";',
       'export { charterOpeningPlan } from "./src/charter-opening-plan.js";',
       'export { projectLegacySuccessCharterBody } from "./src/success-charter.js";',
       'export { charterProposalId, revAddressFromPublicKey, signCharterAuthorization } from "./src/charter-chain.js";',
@@ -58,6 +59,7 @@ const issue = {gid,title:plan.title,by:wallet,status:"open",mode:plan.mode,optio
   voters:{[wallet]:true},guests:{},ballots:{},results:{}};
 let record = null, known = null, raw = null, sends=0, callbacks=0, reads=0, admin = true;
 let statusReadUncertain=false, unpinnedAudit=false;
+let standingRow=null, standingCalls=0, standingBlock=null, driftAfterStanding=false, nodeGenesis=genesis, statusTip=null;
 const prior = globalThis.fetch;
 globalThis.fetch = async (u,o={})=>{
   const req = new URL(u);
@@ -77,30 +79,41 @@ globalThis.fetch = async (u,o={})=>{
     return Response.json("Success!\nDeployId is: "+known.sig);
   }
   reads++;
-  const top = raw?.blockHash??preBlock;
-  if(path==="/api/blocks/0/0")return Response.json([{blockNumber:0,blockHash:genesis}]);
+  const top = statusTip??raw?.blockHash??preBlock;
+  if(path==="/api/blocks/0/0")return Response.json([{blockNumber:0,blockHash:nodeGenesis}]);
   if(path==="/api/blocks/1")return Response.json(unpinnedAudit?[]:[{blockNumber:10,blockHash:top}]);
   if(path==="/api/explore-deploy" && unpinnedAudit) return Response.json({expr:[record]});
   if(path==="/api/status")return Response.json({acceptsDeploys:true,shardId:"/root",networkId:"test",latestBlockNumber:10});
-  if(path==="/api/v1/shards")return Response.json({primaryShard:"/root",shards:[{shardId:"/root",genesisHash:genesis}]});
+  if(path==="/api/v1/shards")return Response.json({primaryShard:"/root",shards:[{shardId:"/root",genesisHash:nodeGenesis}]});
   if(path.startsWith("/api/v1/deploy-settlement/")) {
     assert.ok(path.endsWith(known.sig));
     if(statusReadUncertain)return new Response("",{status:404});
     return Response.json({deployId:known.sig,finalized:true,settlementConfirmed:true,stage:"finalizedSuccess",
       blockHash:raw.blockHash});
   }
-  if(path==="/api/v1/block/"+top+"/raw")return Response.json(raw);
+  if(path==="/api/v1/block/"+(raw?.blockHash??top)+"/raw")return Response.json(raw);
   if(path.startsWith("/api/v1/deploy-status/"))return Response.json({ProcessedWithSuccess:{
     block:{blockHash:raw.blockHash,blockNumber:10},
     deployResult:[{ExprTuple:{data:["opened",pid,gid,wallet]}}]}});
   if(path==="/api/explore-deploy-by-block-hash"){
     assert.equal(o.method,"POST");
     const q=JSON.parse(o.body);
-    assert.equal(q.blockHash,top);
+    assert.ok(q.blockHash===top || (statusTip!==null && q.blockHash===raw?.blockHash));
     assert.equal(q.usePreStateHash,false);
+    if(q.term.includes("rho:gov:resolveWeights")){
+      assert.equal(q.blockHash,top);
+      standingCalls++;
+      for(const proc of ["rho:gov:trustLevels","rho:gov:censure","rho:gov:resolveWeights","rho:gov:tally"]) assert.ok(q.term.includes(proc));
+      for(const verb of ["ratingsOf","adminsOf","censuresOf","delegationsOf","ballotsOf","modeOf"]) assert.ok(q.term.includes('"'+verb+'"'));
+      assert.ok(q.term.includes(pid)); assert.ok(q.term.includes(gid)); assert.ok(q.term.includes(issueUri)); assert.ok(q.term.includes(preview.groupUri));
+      assert.ok(!q.term.includes('"self"')); assert.ok(!q.term.includes("deployerId"));
+      if(driftAfterStanding) nodeGenesis="6".repeat(64);
+      return Response.json({block:{blockHash:standingBlock??top},expr:standingRow?[standingRow]:[]});
+    }
+    const observedRecord=statusTip!==null && q.blockHash===raw?.blockHash ? issue : record;
     const value=q.term.includes('"groupOf"')?{members:{[wallet]:true},admins:admin?{[wallet]:true}:{}}:
-      q.term.includes('"issues"')?(record?[pid]:[]):record;
-    return Response.json({block:{blockHash:top},expr:[value]});
+      q.term.includes('"issues"')?(observedRecord?[pid]:[]):observedRecord;
+    return Response.json({block:{blockHash:q.blockHash},expr:[value]});
   }
   assert.fail("Unexpected mock request "+path);
 };
@@ -224,6 +237,111 @@ try {
   assert.deepEqual([sends,callbacks],[1,1]);
   record=null;
   console.log("PASS separate read-only closed V2 native audit: same pinned contexts, optional supplier and no resend");
+  // Exercise the production-shaped read-only supplier with the same fixture.
+  const receiptBound = (receipt=known) =>
+    m.readReceiptBoundCharterClosedVoteAuditV2(url,preview.groupUri,issueUri,charter,receipt,preview);
+  record={...issue,status:"closed",ballots:{[wallet]:["approve"]},results:{[wallet]:"reject"}};
+  standingRow={mode:plan.mode,ballots:record.ballots,weights:{[wallet]:1},winner:"approve",
+    admins:[wallet],ratings:[],censures:[],delegations:{}};
+  const auditFromNative=await receiptBound();
+  assert.equal(auditFromNative.status,"pending");
+  assert.equal(auditFromNative.voteAudit.finding,"majority");
+  assert.deepEqual(auditFromNative.nativeStandingEvidence,{source:"rho:gov-current-standing",
+    observedBlockHash:raw.blockHash,genesis,networkId:"test",shardId:"/root",
+    weightTiming:"observed-post-state-not-close-time",finality:"unverified"});
+  assert.equal(standingCalls,1);
+  await assert.rejects(receiptBound({...known,schema:"qos-charter-receipt/1"}),/original signed receipt/);
+  await assert.rejects(receiptBound({...known,issueUri:"rho:id:another"}),/Signed charter context mismatch/);
+  assert.equal(standingCalls,1);
+  nodeGenesis="5".repeat(64);
+  await assert.rejects(receiptBound(),/Native standing chain identity does not match signed receipt/);
+  nodeGenesis=genesis;
+  assert.equal(standingCalls,1);
+  driftAfterStanding=true;
+  await assert.rejects(receiptBound(),/Native standing chain identity does not match signed receipt/);
+  driftAfterStanding=false; nodeGenesis=genesis;
+  standingBlock="4".repeat(64);
+  await assert.rejects(receiptBound(),/response block does not match requested snapshot/);
+  standingBlock=null;
+  standingRow={...standingRow,delegations:{outside:wallet}};
+  const outsider=await receiptBound();
+  assert.equal(outsider.voteAudit.reason,"matched-native-tally-unavailable");
+  assert.equal(outsider.nativeStandingEvidence,undefined);
+  standingRow={...standingRow,delegations:{},ratings:[["outside",wallet,1]]};
+  const outOfScopeTrust=await receiptBound();
+  assert.equal(outOfScopeTrust.voteAudit.finding,"unverified");
+  assert.equal(outOfScopeTrust.nativeStandingEvidence,undefined);
+  standingRow={...standingRow,ratings:[],weights:{outside:1}};
+  assert.equal((await receiptBound()).voteAudit.finding,"unverified");
+  standingRow=null;
+  assert.equal((await receiptBound()).voteAudit.reason,"matched-native-tally-unavailable");
+  assert.deepEqual([sends,callbacks],[1,1]);
+  console.log("PASS mock native reader: authentic receipt, immutable block and chain scope, on-chain native term only, stale/foreign inputs refused, no close or finality proof");
+  record=null;
+  // The app's stored-status path must preserve the original opening block
+  // and report the current closed-block diagnostic in a separate namespace.
+  statusTip="7".repeat(64);
+  record={...issue,status:"closed",ballots:{[wallet]:["approve"]}};
+  standingRow={mode:plan.mode,ballots:record.ballots,weights:{[wallet]:1},winner:"approve",
+    admins:[wallet],ratings:[],censures:[],delegations:{}};
+  const statusOptions={groupId:gid,charterHash,fallbackNodeUrl:"https://must-not-contact.invalid",
+    fallbackIssueUri:"rho:id:other",projectLegacy:preview.projectLegacy,trustedMembers:preview.trustedMembers,storage};
+  const answer=await m.readStoredCharterStatus(statusOptions);
+  assert.equal(answer.status,"pending");
+  assert.equal(answer.statusSource,"stored-receipt");
+  assert.equal(answer.openingReceipt.blockHash,raw.blockHash);
+  assert.equal(answer.signedTermEvidence,"signature-and-exact-term");
+  assert.equal(answer.currentVoteAudit.status,"pending");
+  assert.equal(answer.currentVoteAudit.finding,"majority");
+  assert.equal(answer.currentVoteAudit.nativeStandingEvidence.observedBlockHash,statusTip);
+  assert.notEqual(answer.openingReceipt.blockHash,statusTip);
+  const nativeAfterPositive=standingCalls;
+  const noTrust=await m.readStoredCharterStatus({...statusOptions,trustedMembers:undefined});
+  assert.equal(noTrust.statusSource,"reference-only");
+  assert.equal(noTrust.referenceLimitation,"independent-charter-context-unavailable");
+  assert.equal(noTrust.ruleVerified,false);
+  assert.equal(standingCalls,nativeAfterPositive);
+  const fromMap = b => ({getItem:k=>b.get(k)??null,setItem:()=>assert.fail("unexpected status write")});
+  const missingArchive=new Map(bounds);
+  missingArchive.delete(plan.locator);
+  const missing=await m.readStoredCharterStatus({...statusOptions,storage:fromMap(missingArchive)});
+  assert.equal(missing.statusSource,"reference-only");
+  assert.equal(missing.referenceLimitation,"archived-charter-unavailable");
+  assert.equal(missing.ruleVerified,false);
+  const corruptArchive=new Map(bounds);
+  corruptArchive.set(plan.locator,corruptArchive.get(plan.locator)+" ");
+  const readsBeforeCorruption=reads;
+  await assert.rejects(m.readStoredCharterStatus({...statusOptions,storage:fromMap(corruptArchive)}),/archive corrupt/);
+  const invalidReceipt=new Map(bounds);
+  const receiptKey=[...bounds.keys()].find(k=>k.startsWith("qos-charter-receipt/1:"));
+  assert.ok(receiptKey);
+  invalidReceipt.set(receiptKey,"{}");
+  await assert.rejects(m.readStoredCharterStatus({...statusOptions,storage:fromMap(invalidReceipt)}),/receipt invalid/);
+  invalidReceipt.set(receiptKey,JSON.stringify({...known,schema:"qos-charter-receipt/1"}));
+  await assert.rejects(m.readStoredCharterStatus({...statusOptions,storage:fromMap(invalidReceipt)}),/requires a signed receipt\/2/);
+  assert.equal(reads,readsBeforeCorruption);
+  const configured=await m.readStoredCharterStatus({...statusOptions,storage:fromMap(new Map()),
+    fallbackNodeUrl:url,fallbackIssueUri:issueUri});
+  assert.equal(configured.referenceLimitation,"stored-receipt-unavailable");
+  assert.equal(configured.ruleVerified,false);
+  statusReadUncertain=true;
+  const notIndexed=await m.readStoredCharterStatus(statusOptions);
+  assert.equal(notIndexed.referenceLimitation,"opening-receipt-readback-unavailable");
+  assert.equal(notIndexed.ruleVerified,false);
+  assert.equal(standingCalls,nativeAfterPositive);
+  statusReadUncertain=false;
+  standingBlock="4".repeat(64);
+  const pinnedMismatch=await m.readStoredCharterStatus(statusOptions);
+  assert.equal(pinnedMismatch.openingReceipt.blockHash,raw.blockHash);
+  assert.equal(pinnedMismatch.currentVoteAudit.finding,"unverified");
+  assert.equal(pinnedMismatch.currentVoteAudit.reason,"current-standing-evidence-refused");
+  standingBlock=null;
+  nodeGenesis="5".repeat(64);
+  await assert.rejects(m.readStoredCharterStatus({...statusOptions,storage:fromMap(missingArchive)}),/signed network/);
+  nodeGenesis=genesis;
+  assert.deepEqual([sends,callbacks],[1,1]);
+  console.log("PASS app-compatible stored-status routing: historical opening distinct from pinned current vote, safe reference-only reads, no resubmit");
+  statusTip=null; standingRow=null; record=null;
   let noReceiptCalls=0;
   await assert.rejects(call(preview, async () => {
     noReceiptCalls++;
