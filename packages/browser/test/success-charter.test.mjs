@@ -2,6 +2,12 @@
 //
 //   node packages/browser/test/success-charter.test.mjs
 
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { checkCharterRuleProposal } from "../../../contract/check-charter-rule-v1-proposal.mjs";
+import {
+  revAddressFromPublicKey, signCharterAuthorization, verifyCharterAuthorizations,
+} from "../src/charter-chain.js";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -159,5 +165,16 @@ const extra = {...signed, objectives: signed.objectives.map((o,i)=>i===0?{...o,u
 ok("reject unbound extension under unchanged hash", !(await validateSuccessCharter(extra)).ok);
 const padded = {...signed, group:{...signed.group,name:" "+signed.group.name}};
 ok("reject raw content differing from hashed normalization", !(await validateSuccessCharter(padded)).ok);
+
+// Use the existing browser-only test lane; the separate CLI fixture has its own dependencies.
+const policyVector = JSON.parse(readFileSync(new URL("../../../contract/success-charter-1-vector.json", import.meta.url), "utf8"));
+const policyKey = "01".repeat(32); // Public disposable fixture only.
+const policyAnchor = policyVector.content.proposer;
+const policySigner = hash => signCharterAuthorization(hash, policyAnchor, policyKey);
+const policyPub = policySigner(policyVector.charterHash).split(":")[2];
+const policyMembers = [{ anchor: policyAnchor, revAddr: revAddressFromPublicKey(policyPub), role: "admin" }];
+checkCharterRuleProposal(policyVector.content, policySigner, artifact => {
+  assert.deepEqual(verifyCharterAuthorizations(artifact, policyMembers), { valid: true, approvals: 1, adminApprovals: 1 });
+});
 console.log(`\n${fail === 0 ? "PASS" : "FAIL"}: success-charter.test.mjs — ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
