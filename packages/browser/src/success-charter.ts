@@ -171,6 +171,20 @@ function validateInput(input: SuccessCharterInput): string[] {
   return errors;
 }
 
+/** Validate and project a canonical v1 body for the versioned charter reader. */
+export function projectLegacySuccessCharterBody(value: unknown) {
+  if (!isRecord(value) || value.schema !== SUCCESS_CHARTER_SCHEMA ||
+      value.version !== SUCCESS_CHARTER_VERSION)
+    throw new Error("expected a canonical success-charter/1 body");
+  const input = value as unknown as SuccessCharterInput;
+  const errors = validateInput(input);
+  if (errors.length) throw new Error("invalid charter content: " + errors.join("; "));
+  const projected = normalize(input);
+  if (canonicalJson(value) !== canonicalJson(projected))
+    throw new Error("charter content is not the canonical schema projection");
+  return projected;
+}
+
 /** Hash the canonical content, excluding the hash itself and signatures. */
 export async function successCharterHash(input: Omit<SuccessCharter, "charterHash" | "signatures">): Promise<string> {
   return sha256Hex(canonicalJson(input));
