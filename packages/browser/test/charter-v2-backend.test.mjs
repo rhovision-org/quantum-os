@@ -13,6 +13,7 @@ const bundle = await build({
       'export { projectLegacySuccessCharterBody } from "./src/success-charter.js";',
       'export { charterProposalId, revAddressFromPublicKey, signCharterAuthorization } from "./src/charter-chain.js";',
       'export { submitDurableCharter, savedCharterReceipt } from "./src/charter-deploy.js";',
+      'export { archiveCharter, resolveCharter } from "./src/charter-policy.js";',
       'export { openIssueProgram } from "./src/rgov-core.js";',
     ].join("\n"),
     resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts",
@@ -67,6 +68,7 @@ globalThis.fetch = async (u,o={})=>{
     assert.equal(++sends,1);
     known=m.savedCharterReceipt(gid,charterHash,storage);
     assert.ok(known);
+    assert.deepEqual(m.resolveCharter(known.locator,storage),charter);
     const body=JSON.parse(o.body);
     assert.deepEqual(body.data,known.data);
     assert.equal(body.signature,known.sig);
@@ -104,6 +106,7 @@ globalThis.fetch = async (u,o={})=>{
 const call = (p=preview, send) => m.submitCharter(url,issueUri,charter,send??(async(actual,g)=>{
   callbacks++;
   assert.equal(actual,term); assert.equal(g,genesis);
+  m.archiveCharter(charter,plan.locator,storage);
   return m.submitDurableCharter(cfg,actual,target,identity,gid,charterHash,plan.locator,()=>{},storage,locks);
 }),p);
 try {
@@ -131,6 +134,35 @@ try {
   assert.equal(observed.ruleVerified,false);
   assert.deepEqual([sends,callbacks],[1,1]);
   const read = receipt => m.readCharterOpeningReceipt(url,preview.groupUri,issueUri,charter,receipt,preview);
+  // Separate browser startup: no in-memory draft, restore only serial persisted bytes.
+  const restoredBacking = new Map(JSON.parse(JSON.stringify([...bounds])));
+  const restoredStorage = {getItem:k=>restoredBacking.get(k)??null,setItem:k=>assert.fail("unexpected recovery write "+k)};
+  const receiptRestored = m.savedCharterReceipt(gid,charterHash,restoredStorage);
+  assert.equal(receiptRestored.sig,known.sig);
+  assert.equal(receiptRestored.locator,plan.locator);
+  const restored = m.resolveCharter(receiptRestored.locator,restoredStorage);
+  assert.notEqual(restored,charter);
+  assert.deepEqual(restored,charter);
+  assert.equal(m.charterOpeningPlan(restored,[wallet],preview.projectLegacy).title,plan.title);
+  const recovered = await m.readCharterOpeningReceipt(receiptRestored.nodeUrl,receiptRestored.groupUri,receiptRestored.issueUri,restored,receiptRestored,preview);
+  assert.equal(recovered.openingReceipt.sig,known.sig);
+  assert.equal(recovered.signedTermEvidence,"signature-and-exact-term");
+  assert.equal(recovered.ruleVerified,true);
+  assert.equal(recovered.status,"pending");
+  assert.equal(recovered.rollHistory,"not-reported");
+  const beforeMissingContext=reads;
+  await assert.rejects(m.readCharterOpeningReceipt(receiptRestored.nodeUrl,receiptRestored.groupUri,receiptRestored.issueUri,restored,receiptRestored),/projector and independent trusted membership/);
+  assert.equal(reads,beforeMissingContext);
+  const rawCopy=restoredBacking.get(plan.locator);
+  restoredBacking.delete(plan.locator);
+  assert.throws(()=>m.resolveCharter(plan.locator,restoredStorage),/unavailable/);
+  const hashOnly=await m.readCharterStatusByHash(url,issueUri,charterHash,gid);
+  assert.equal(hashOnly.ruleVerified,false);
+  assert.equal(hashOnly.status,"pending");
+  restoredBacking.set(plan.locator,rawCopy+" ");
+  assert.throws(()=>m.resolveCharter(plan.locator,restoredStorage),/archive hash mismatch/);
+  assert.deepEqual([sends,callbacks],[1,1]);
+  console.log("PASS disk-only simulated reload: archive present before deploy, original receipt and exact rule/title restore, no POST during recovery, no context fail-before-read, missing archive reference-only, corrupt archive refused");
   record={...issue,rollLog:[]};
   const withHistory=await read(known);
   assert.equal(withHistory.openingEvidence,"reported-opened");
