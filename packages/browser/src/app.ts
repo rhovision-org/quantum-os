@@ -757,6 +757,20 @@ let estimateCards: Map<string, HTMLElement> = new Map();
 let groupStore: Map<string, Group> = new Map();
 // #291: transient, room-scoped explicit previews. Never persisted or auto-submitted.
 const charterDrafts = new Map<string, { charter: SuccessCharter; voters: string[]; target: ReturnType<typeof charterPreviewTarget>; identity: Awaited<ReturnType<typeof readCharterPublicationIdentity>> }>();
+type SuccessCharterV2 = Omit<SuccessCharter, "schema" | "version"> & {
+  schema: "success-charter/2"; version: 2; charterRule: ReturnType<typeof parseCharterV2PreviewRule>;
+};
+type CharterV2Draft = {
+  room: typeof activeRoom; charter: SuccessCharterV2; voters: string[];
+  target: ReturnType<typeof charterPreviewTarget>;
+  identity: Awaited<ReturnType<typeof readCharterPublicationIdentity>>;
+  locator: string;
+};
+// The selection survives consumption of the v2 draft so a generic handoff
+// cannot act on a hidden legacy draft. Explicit legacy preparation resets it.
+const charterV2Selections = new Map<string, symbol>();
+const charterV2Drafts = new Map<string, CharterV2Draft>();
+const charterV2InFlight = new Set<string>();
 // Macros are a per-BROWSER store, not per-room: a `+command` or `$name` you
 // define (or pick up from a peer) follows you into every room. Loaded once at
 // startup, contributed to each room via the join `sync-macros`.
@@ -4904,12 +4918,46 @@ function handleCommand(raw: string): string[] {
             }
             return charterPreviewTarget(latest, group.chain ?? {}, revAddressOf(latest.key));
           };
+          const charterOrigin = activeRoom;
+          const inCharterRoom = () => activeRoom === charterOrigin && dyncapState?.anchor === meAnchor;
+          const requireV2Context = (target: ReturnType<typeof charterPreviewTarget>,
+              issueId: string, pollId: string, evidence: {yes?:number;no?:number;total?:number}) => {
+            if (!inCharterRoom()) throw new Error("charter room or identity changed; prepare again");
+            assertCharterPreviewTarget(target, currentTarget());
+            const group = groupStore.get(g.id)!;
+            const peer = myPeerId();
+            const own = memberKeyFor(group, peer, meAnchor);
+            if (!meAnchor || !own || group.members[own]?.revAddr !== target.wallet)
+              throw new Error("charter wallet binding changed; prepare again");
+            const issue = group.issues.find(i => i.id === issueId);
+            const poll = issue?.pollId ? pollStore.get(issue.pollId) : undefined;
+            if (!issue || !poll || poll.id !== pollId || poll.status !== "closed" || poll.method !== "approval")
+              throw new Error("ratification evidence changed; prepare again");
+            const approve = poll.options.find(o => /^(approve|adopt|yes|ratify)$/i.test(o.text.trim()));
+            const reject = poll.options.find(o => /^(reject|no)$/i.test(o.text.trim()));
+            const tally = tallyApproval(poll, govWeights(group, issue, poll));
+            const y = approve ? tally.counts[approve.id] ?? 0 : 0;
+            const n = reject ? tally.counts[reject.id] ?? 0 : 0;
+            if (!approve || !reject || poll.options.length !== 2 || y !== evidence.yes || n !== evidence.no ||
+                tally.totalBallots !== evidence.total || tally.totalBallots <= 0 || y <= n || y * 2 <= tally.totalBallots)
+              throw new Error("ratification changed since preview; prepare again");
+            // Only the locally controlled, current dyncap/wallet admin is a
+            // trusted signer here. Other synced rows need not have wallets.
+            return [{anchor:meAnchor, revAddr:target.wallet, role:"admin" as const}];
+          };
           if (op === "prepare" || op === "prepare-v2") {
+            if (charterV2InFlight.has(key)) { sys("a v2 handoff is in progress; use read-only status after it finishes"); break; }
             let previewRule: ReturnType<typeof parseCharterV2PreviewRule> | undefined;
+            let selection: symbol | undefined;
             if (op === "prepare-v2") {
               try { previewRule = parseCharterV2PreviewRule(parts.slice(3)); }
               catch (e) { sys(String(e)); break; }
+              selection = Symbol();
+              charterV2Selections.set(key, selection);
+              charterV2Drafts.delete(key);
             } else {
+              charterV2Selections.delete(key);
+              charterV2Drafts.delete(key);
               charterDrafts.delete(key);
             }
             const iid = parts[2];
@@ -4968,13 +5016,15 @@ function handleCommand(raw: string): string[] {
                   if (checkedIdentity.networkId !== identity.networkId || checkedIdentity.shardId !== identity.shardId ||
                       checkedIdentity.genesis !== identity.genesis)
                     throw new Error("chain identity changed during charter preview");
-                  assertCharterPreviewTarget(target, currentTarget());
+                  if (charterV2Selections.get(key) !== selection || !inCharterRoom()) return;
+                  const trustedMembers = requireV2Context(target, iss.id, poll.id, {yes:y, no:n, total:count.totalBallots});
                   const signature = signCharterAuthorization(built.charterHash, meAnchor, cfg.key!);
-                  const charter = {...built.content, charterHash:built.charterHash, signatures:[signature]};
-                  verifyCharterAuthorizations(charter, membership);
+                  const charter = {...built.content, charterHash:built.charterHash, signatures:[signature]} as SuccessCharterV2;
+                  verifyCharterAuthorizations(charter, trustedMembers);
                   const voters = Object.keys(rg.group.members).sort();
                   const plan = encodeQosCharterReferenceV2(charter, voters);
-                  addMessage("", "V2 PREVIEW ONLY — nothing submitted or saved for handoff.\n"
+                  charterV2Drafts.set(key, {room:charterOrigin, charter, target, voters, identity, locator:plan.reference.locator});
+                  addMessage("", "V2 PREVIEW ONLY — nothing submitted.\n"
                     + "Group: " + g.name + "\nSigned rule: " + JSON.stringify(plan.reference.rule)
                     + "\nProposal ID: " + charterProposalId(charter.charterHash)
                     + "\nSHA-256: " + charter.charterHash
@@ -4983,7 +5033,9 @@ function handleCommand(raw: string): string[] {
                     + "\nD-1 network/shard/genesis: " + identity.networkId + " / " + identity.shardId + " / " + identity.genesis
                     + "\nPoll evidence: " + iss.id + " / " + poll.id + " (yes=" + y + ", no=" + n + ")"
                     + "\nVoter-roll preview: " + voters.join(", ") + "\nPublic reference preview: " + plan.title
-                    + "\nNo v2 handoff is enabled. The existing handoff command remains v1-only; this preview does not replace a previous v1 draft.", "system");
+                    + "\nPhlo limit/price: " + target.phloLimit + "/" + target.phloPrice
+                    + "\nSigned settings describe the pending proposal, not a live policy or ratification."
+                    + "\nTo inspect and explicitly confirm only this v2 draft: /gov chain charter handoff-v2 " + charter.charterHash, "system");
                   return;
                 }
                 const signature = signCharterAuthorization(draft.charterHash, meAnchor, cfg.key!);
@@ -5014,12 +5066,78 @@ function handleCommand(raw: string): string[] {
                   + "\nExact signed artifact:\n" + JSON.stringify(charter, null, 2)
                   + "\nTo explicitly confirm: /gov chain charter handoff", "system");
               } catch (e) {
-                addMessage("", (previewRule ? "charter prepare-v2 BLOCKED: " : "charter prepare BLOCKED: ") + String(e), "system");
+                if (!previewRule || (inCharterRoom() && charterV2Selections.get(key) === selection))
+                  addMessage("", (previewRule ? "charter prepare-v2 BLOCKED: " : "charter prepare BLOCKED: ") + String(e), "system");
               }
             })();
             break;
           }
+          if (op === "handoff-v2") {
+            const prepared = charterV2Drafts.get(key);
+            if (parts.length !== 3 || !/^[a-f0-9]{64}$/.test(parts[2] ?? "") ||
+                !prepared || prepared.room !== charterOrigin || prepared.charter.charterHash !== parts[2]) {
+              sys("run prepare-v2 and use its exact hash: /gov chain charter handoff-v2 <64-hex-hash>"); break;
+            }
+            if (charterV2InFlight.has(key) || !cfg.key) { sys("v2 handoff already in progress or wallet unavailable"); break; }
+            const {charter, target, voters, identity, locator} = prepared;
+            const decision = charter.decisions[0];
+            const evidence = decision?.quorum as {yes?:number;no?:number;total?:number} | undefined;
+            if (!decision?.pollId || !evidence || charter.proposer !== meAnchor || charter.group.id !== g.id) {
+              sys("signed charter context changed; prepare-v2 again"); break;
+            }
+            const pollId = decision.pollId;
+            const check = () => requireV2Context(target, decision.issueId, pollId, evidence);
+            try { check(); } catch (e) { sys(String(e)); break; }
+            const prompt = "Publish exactly this signed V2 charter reference to RhoGov Issue/4?\n"
+              + "Group: " + charter.group.name + "\nSHA-256: " + charter.charterHash
+              + "\nProposal ID: " + charterProposalId(charter.charterHash)
+              + "\nSigned rule: " + JSON.stringify(charter.charterRule)
+              + "\nSigned artifact locator: " + locator
+              + "\nNode: " + target.nodeUrl + "\nGroup/4: " + target.groupUri + "\nIssue/4: " + target.issueUri
+              + "\nWallet: " + target.wallet + "\nPhlo limit/price: " + target.phloLimit + "/" + target.phloPrice
+              + "\nNetwork/shard/genesis: " + identity.networkId + " / " + identity.shardId + " / " + identity.genesis
+              + "\nFrozen voters: " + voters.join(", ")
+              + "\nThis is a charged submission of a pending proposal; it does not activate the rule."
+              + "\nOne journaled submission only. No legacy fallback or automatic retry.";
+            if (!window.confirm(prompt)) { sys("v2 charter handoff cancelled; no deploy"); break; }
+            charterV2Drafts.delete(key);
+            charterV2InFlight.add(key);
+            const statusCommand = "/gov chain charter status " + charter.charterHash;
+            void (async () => {
+              try {
+                const result = await submitCharter(target.nodeUrl, target.issueUri, charter,
+                  (term: string, genesis: string) => {
+                    if (genesis !== identity.genesis) throw new Error("Chain changed since preview; no send");
+                    check();
+                    archiveCharter(charter, locator);
+                    return submitDurableCharter(cfg, term, target, identity, charter.group.id, charter.charterHash,
+                      locator, () => { check(); });
+                  }, {groupUri:target.groupUri, wallet:target.wallet, voters,
+                    projectLegacy:projectLegacySuccessCharterBody, trustedMembers:check()});
+                if (!inCharterRoom()) return;
+                addMessage("", "V2 RhoGov handoff result: " + JSON.stringify(result)
+                  + "\nDo not resubmit an unknown outcome. Read-only: " + statusCommand, "system");
+                if ("storedHash" in result && result.storedHash === charter.charterHash) {
+                  assertCharterPreviewTarget(target, currentTarget());
+                  const group = groupStore.get(g.id);
+                  if (!group) return;
+                  group.chain = {...group.chain, charterHash:charter.charterHash,
+                    charterProposalId:charterProposalId(charter.charterHash), charterIssueUri:target.issueUri};
+                  saveGroups(); refreshGroupCard(group);
+                  signedBroadcast({kind:"group-meta",groupId:group.id,chain:group.chain});
+                  addMessage("", "Recorded a pending proposal reference; this is not a ratification verdict.", "system");
+                }
+              } catch (e) {
+                if (inCharterRoom()) addMessage("", "V2 handoff blocked/unknown. Do not retry without status inspection: "
+                  + statusCommand + "\n" + String(e), "system");
+              } finally { charterV2InFlight.delete(key); }
+            })();
+            break;
+          }
           if (op === "handoff") {
+            if (charterV2Selections.has(key)) {
+              sys("selected v2 charter cannot use legacy handoff; use handoff-v2 with its exact hash, or explicitly prepare v1 again"); break;
+            }
             const prepared = charterDrafts.get(key);
             if (!prepared) { sys("prepare and inspect first: /gov chain charter prepare <closed-issue-id>"); break; }
             const { charter, target, voters, identity } = prepared;
@@ -5132,7 +5250,7 @@ function handleCommand(raw: string): string[] {
             break;
           }
           sys("usage: /gov chain charter prepare <closed-issue-id> | handoff | status [64-hex-hash]");
-          sys("Preview-only: " + CHARTER_V2_PREVIEW_USAGE);
+          sys(CHARTER_V2_PREVIEW_USAGE + " | /gov chain charter handoff-v2 <64-hex-hash>");
           break;
         }
 
