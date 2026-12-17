@@ -8,6 +8,7 @@ import { charterProposalId, charterIssueTitle,
          inspectCharterIssue, canonicalJson, revAddressFromPublicKey, verifyCharterAuthorizations } from "./charter-chain.js";
 import { frozenRoll } from "./charter-policy.js";
 import { charterOpeningPlan } from "./charter-opening-plan.js";
+import { auditCharterVoteV2 } from "./charter-vote-audit.js";
 import { observeCharterV2Issue, readCharterReferenceV2, snapshotCharterV2Artifact } from "./charter-protocol-v2.js";
 
 export function decodeRhoExpr(node) {
@@ -388,6 +389,54 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
   }
   return { status:"unknown", proposalId:pid, submitted:true, idempotent:false,
            signedDeployReference:send.sig, openingEvidence:"unverified", observedGenesis:genesis, receiptReason, reason:"accepted but read-back not yet observed" };
+}
+
+/**
+ * @typedef {{nodeUrl:string,groupUri:string,issueUri:string,groupId:string,proposalId:string,observedBlockHash:string}} CharterVoteAuditScope
+ * @typedef {CharterVoteAuditScope & {mode:string,ballots:Record<string,string[]>,weights:Record<string,number>,winner:string|null}} CharterNativeTallyObservation
+ */
+/**
+ * Read a V2 closed issue for a diagnostic only. The independent adapter, if
+ * supplied, must query the native tally/weights on exactly the pinned block
+ * and destinations in `scope`. No inferred/fallback native tally.
+ * @param {string} nodeUrl
+ * @param {string} groupUri
+ * @param {string} issueUri
+ * @param {any} charter
+ * @param {{projectLegacy:(body:any)=>any,trustedMembers:Array<{anchor:string,revAddr:string,role:"admin"|"member"}>,readNativeTally?:(scope:Readonly<CharterVoteAuditScope>)=>CharterNativeTallyObservation|null|Promise<CharterNativeTallyObservation|null>}} options
+ */
+export async function readCharterClosedVoteAuditV2(nodeUrl, groupUri, issueUri, charter, options) {
+  if (!isV2Charter(charter)) throw new Error("Closed vote audit requires a V2 charter");
+  const v2 = prepareV2Context(charter, options);
+  charter = v2.charter;
+  if (!/^rho:id:[a-z0-9]+$/.test(groupUri) || !/^rho:id:[a-z0-9]+$/.test(issueUri))
+    throw new Error("Invalid charter contract URI");
+  if (options.readNativeTally !== undefined && typeof options.readNativeTally !== "function")
+    throw new Error("Invalid native tally supplier");
+  const base = verifyBase(nodeUrl);
+  const record = await readCharterIssue(base,issueUri,charter.charterHash);
+  if (record.raw == null) return inspectObservedCharter(record,issueUri,charter);
+  const plan = charterOpeningPlan(charter,Object.keys(record.raw.voters ?? {}),v2.projectLegacy);
+  const pending = observeV2Plan(record,issueUri,charter,plan);
+  const notAudited = reason => ({ ...pending, voteAudit: { finding:"unverified", reason } });
+  if (record.raw.status !== "closed") return notAudited("issue-not-closed");
+  if (record.readAt !== "latest-block-unfinalized-possible"
+      || !HASH.test(record.observedBlockHash || "") || record.block?.blockHash !== record.observedBlockHash)
+    return notAudited("closed-snapshot-unpinned");
+
+  const scope = Object.freeze({ nodeUrl:base, groupUri, issueUri,
+    groupId:charter.group.id, proposalId:pending.proposalId, observedBlockHash:record.observedBlockHash });
+  const pin = {observedHash:scope.observedBlockHash, observedHeight:record.observedHeight, readAt:record.readAt};
+  const gr = await explore(base,rgov.readProgram(groupUri,"groupOf",[JSON.stringify(scope.groupId)]),pin);
+  if (gr.values.length !== 1) throw new Error("Expected one Group result for vote audit");
+  const group = gr.values[0];
+  verifyV2Group(v2,group);
+  const native = options.readNativeTally ? await options.readNativeTally(scope) : null;
+  const issue = { ...record.raw, id:scope.proposalId, voters:plan.voters,
+    guests:Object.keys(record.raw.guests), observedBlockHash:scope.observedBlockHash, nodeUrl:base, groupUri, issueUri };
+  const audited = auditCharterVoteV2(issue,charter,v2.projectLegacy,artifact => verifyV2Group(v2,group,artifact),native);
+  return { ...pending, ...audited, locator:plan.locator, artifact:"hash-and-wallet-verified",
+    reason:"vote diagnostic only; ratification and finality unverified" };
 }
 
 /** Read by hash after a reload; this checks the reference only, without claiming possession of the artifact. */

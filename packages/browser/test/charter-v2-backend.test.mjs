@@ -57,7 +57,7 @@ const rawBlock = r => {
 const issue = {gid,title:plan.title,by:wallet,status:"open",mode:plan.mode,options:plan.options,
   voters:{[wallet]:true},guests:{},ballots:{},results:{}};
 let record = null, known = null, raw = null, sends=0, callbacks=0, reads=0, admin = true;
-let statusReadUncertain=false;
+let statusReadUncertain=false, unpinnedAudit=false;
 const prior = globalThis.fetch;
 globalThis.fetch = async (u,o={})=>{
   const req = new URL(u);
@@ -79,7 +79,8 @@ globalThis.fetch = async (u,o={})=>{
   reads++;
   const top = raw?.blockHash??preBlock;
   if(path==="/api/blocks/0/0")return Response.json([{blockNumber:0,blockHash:genesis}]);
-  if(path==="/api/blocks/1")return Response.json([{blockNumber:10,blockHash:top}]);
+  if(path==="/api/blocks/1")return Response.json(unpinnedAudit?[]:[{blockNumber:10,blockHash:top}]);
+  if(path==="/api/explore-deploy" && unpinnedAudit) return Response.json({expr:[record]});
   if(path==="/api/status")return Response.json({acceptsDeploys:true,shardId:"/root",networkId:"test",latestBlockNumber:10});
   if(path==="/api/v1/shards")return Response.json({primaryShard:"/root",shards:[{shardId:"/root",genesisHash:genesis}]});
   if(path.startsWith("/api/v1/deploy-settlement/")) {
@@ -186,6 +187,43 @@ try {
   assert.deepEqual([sends,callbacks],[1,1]);
 
   record=null;
+  // Closed-vote diagnostic is separate from the historical opening receipt.
+  const audit = (readNativeTally, opts=preview) => m.readCharterClosedVoteAuditV2(url,preview.groupUri,issueUri,charter,
+    {...opts,readNativeTally});
+  let nativeCalls=0;
+  const supply=scope=>{
+    nativeCalls++;
+    assert.ok(Object.isFrozen(scope));
+    assert.deepEqual(scope,{nodeUrl:url,groupUri:preview.groupUri,issueUri,groupId:gid,
+      proposalId:pid,observedBlockHash:raw.blockHash});
+    return {...scope,mode:plan.mode,ballots:{[wallet]:["approve"]},weights:{[wallet]:1},winner:"approve"};
+  };
+  record={...issue};
+  assert.equal((await audit(supply)).voteAudit.reason,"issue-not-closed");
+  assert.equal(nativeCalls,0);
+  record={...issue,status:"closed",ballots:{[wallet]:["approve"]}};
+  unpinnedAudit=true;
+  assert.equal((await audit(supply)).voteAudit.reason,"closed-snapshot-unpinned");
+  unpinnedAudit=false;
+  assert.equal(nativeCalls,0);
+  const beforeNoContext=reads;
+  await assert.rejects(audit(supply,{...preview,trustedMembers:[]}),/independent/);
+  assert.equal(reads,beforeNoContext);
+  const noSupplier=await audit(undefined);
+  assert.equal(noSupplier.voteAudit.reason,"matched-native-tally-unavailable");
+  assert.equal(noSupplier.ruleVerified,true);
+  assert.equal(nativeCalls,0);
+  const diagnostic=await audit(supply);
+  assert.equal(diagnostic.status,"pending");
+  assert.equal(diagnostic.voteAudit.finding,"majority");
+  assert.equal(diagnostic.voteAudit.observedBlockHash,raw.blockHash);
+  assert.equal(diagnostic.rollHistory,"not-reported");
+  assert.equal(nativeCalls,1);
+  await assert.rejects(audit(scope=>({...supply(scope),observedBlockHash:"5".repeat(64)})),/snapshot mismatch/);
+  assert.equal(nativeCalls,2);
+  assert.deepEqual([sends,callbacks],[1,1]);
+  record=null;
+  console.log("PASS separate read-only closed V2 native audit: same pinned contexts, optional supplier and no resend");
   let noReceiptCalls=0;
   await assert.rejects(call(preview, async () => {
     noReceiptCalls++;
