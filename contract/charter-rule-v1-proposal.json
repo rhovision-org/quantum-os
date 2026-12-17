@@ -1,0 +1,52 @@
+{
+  "scenario": "selected-charter-rule-proposal/1",
+  "voters": [
+    "b",
+    "c",
+    "a"
+  ],
+  "rollDigest": "fa1844c2988ad15ab7b49e0ece09684500fad94df916859fb9a43ff85f5bb477",
+  "ballots": {
+    "a": [
+      "approve"
+    ]
+  },
+  "native": {
+    "mode": "approval",
+    "ballots": {
+      "a": [
+        "approve"
+      ]
+    },
+    "weights": {
+      "a": 1
+    },
+    "winner": "approve"
+  },
+  "cases": [
+    {
+      "rule": {
+        "id": "simple-majority",
+        "version": 1
+      },
+      "charterHash": "00dd438c44e214cbb509b81468e6c891b3d512cc7c71e99d036ab30395f8d862",
+      "expected": {
+        "eligible": 3,
+        "cast": 1,
+        "finding": "majority"
+      }
+    },
+    {
+      "rule": {
+        "id": "majority-with-quorum",
+        "version": 1
+      },
+      "charterHash": "77ca8e0b1cbff50f8a6cf019c3c845e6297a2cd2a2d4025ad9a9f59aae04abf1",
+      "expected": {
+        "eligible": 3,
+        "cast": 1,
+        "finding": "no-quorum"
+      }
+    }
+  ]
+}

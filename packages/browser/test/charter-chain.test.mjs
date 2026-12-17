@@ -246,3 +246,8 @@ try {
   assert.equal(submittedOnce,2);
   console.log("PASS receipt-bound handoff, read-only idempotency, legacy observation explicitly unverified");
 } finally {globalThis.fetch=originalFetch;}
+
+import { checkCharterRuleProposal } from "../../../contract/check-charter-rule-v1-proposal.mjs";
+checkCharterRuleProposal(input, hash => signCharterAuthorization(hash, anchor, KEY), artifact => {
+  assert.deepEqual(verifyCharterAuthorizations(artifact, members), { valid: true, approvals: 1, adminApprovals: 1 });
+});
