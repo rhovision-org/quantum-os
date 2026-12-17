@@ -216,6 +216,11 @@ export function generateKey(): string {
 export function publicKeyOf(secretHex: string): string {
   return hex(secp256k1.getPublicKey(unhex(secretHex), false));
 }
+/** Compressed public key for recipient previews; never export the secret. */
+export function compressedPublicKeyOf(secretHex: string): string {
+  return hex(secp256k1.getPublicKey(unhex(secretHex), true));
+}
+
 
 /**
  * The REV address a deploy is charged to, derived the way rnode derives it

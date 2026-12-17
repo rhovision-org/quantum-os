@@ -1,3 +1,4 @@
+import { prepareTrial, trialFile, verifyTrial } from "./trial-registration.js";
 import { randomHex, roomSigner, type RoomRecord } from "./room-signatures.js";
 import { ideationScope, ideaCommitment, lockedCommit, roundId, roundPhase, SealedIdeation,
          validIdea, type IdeationEvent, type Round } from "./sealed-ideation.js";
@@ -34,7 +35,7 @@ export const IDEATION_HELP = [
 ];
 
 export class IdeationCommand {
-  private readonly engine: SealedIdeation;
+  private engine: SealedIdeation;
   private readonly key: string;
 
   constructor(roomId: string, private readonly storage: Pick<Storage, "getItem" | "setItem" | "removeItem">) {
@@ -150,7 +151,19 @@ export class IdeationCommand {
     };
   }
 
-  handle(arg: string, seed: Uint8Array, publish: Publish, poll: Poll, say: (text: string) => void, now = Date.now()): void {
+  registration(id: string): string | null {
+    const opening = this.engine.rounds.get(id)?.open;
+    if (!opening) return null;
+    try {
+      const raw = this.storage.getItem(this.key + "-trial-" + id);
+      if (!raw) return null;
+      const file = JSON.parse(raw);
+      if (!verifyTrial(file, this.engine.scope, opening.signature)) return null;
+      return trialFile(this.engine.scope, opening, file.forecast);
+    } catch { return null; }
+  }
+
+  handle(arg: string, seed: Uint8Array, publish: Publish, poll: Poll, say: (text: string) => void, now = Date.now(), prediction?: string): void {
     const [sub = "", ...rest] = arg.trim().split(/\s+/);
     const signer = roomSigner(seed, this.engine.scope);
     const input = rest.join(" ");
@@ -162,9 +175,31 @@ export class IdeationCommand {
         if (!validIdea(question) || !Number.isInteger(seconds) || seconds < 10 || seconds > 1800) {
           throw new Error("Enter a question and 10–1800 seconds per phase.");
         }
-        const nonce = randomHex(16);
+        const trial = prediction === undefined ? null : prepareTrial(this.engine.scope, question, prediction.trim(), now);
+        const nonce = trial?.nonce ?? randomHex(16);
         const id = roundId(this.engine.scope, signer.author, nonce);
-        this.emit(signer, { kind: "open", id, nonce, question, commitBy: now + seconds * 1000, revealBy: now + seconds * 2000 }, publish);
+        const data: IdeationEvent = { kind: "open", id, nonce, question, commitBy: now + seconds * 1000, revealBy: now + seconds * 2000 };
+        if (trial) {
+          const opening = signer.sign(data);
+          const key = this.key + "-trial-" + id;
+          const file = trialFile(this.engine.scope, opening, trial.forecast);
+          // An open only inserts/evicts map entries. Stage those changes until
+          // both writes succeed, so a failed start cannot leak via later sync.
+          const staged = new SealedIdeation(this.engine.scope);
+          for (const [k, round] of this.engine.rounds) staged.rounds.set(k, round);
+          if (!staged.ingest(opening)) throw Error("Unable to open this round.");
+          const records = JSON.stringify([...staged.localRecords()]);
+          try {
+            this.storage.setItem(key, file);
+            if (this.storage.getItem(key) !== file) throw Error();
+            this.storage.setItem(this.key, records);
+          } catch {
+            try { this.storage.removeItem(key); } catch { /* storage denied */ }
+            throw Error("Could not save the pre-registration. Round not opened.");
+          }
+          this.engine = staged;
+          publish(opening);
+        } else this.emit(signer, data, publish);
         say(`Sealed ideation ${id} is open. Use /ideate commit ${id} <idea> to take part.`);
         return;
       }

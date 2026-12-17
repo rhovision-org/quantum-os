@@ -10,6 +10,107 @@
 does and does not give us, which of our tools a trial can test, and how to take part. Nothing here is
 evidence yet. No trial has produced a result we would act on.
 
+## A3 funding candidate (Simple tier)
+
+On a completed consent card, **Test REV / funding status** opens the initial funding
+path. If no deploy key is saved, the browser asks to create one locally and
+checks that it persisted. The browser reuses an existing deploy key without
+replacing it or changing the configured node. It previews the fixed Playground
+destination, shard, genesis and recipient before an explicit confirmation.
+A request is journaled before the faucet POST; another click recovers the
+existing attempt for that browser, wallet and genesis rather than resending.
+Recovery checks identity even if deploy admission is closed and reports
+node-observed processing and balance separately; unavailable is not zero.
+Neither observation proves attribution of funds to the faucet or finality.
+
+This is a candidate funding control, not A3 publication. It requires consistent
+D-1 genesis metadata and explicit admission for a new request. If those are
+missing, the UI refuses rather than using a legacy fallback. No automatic public
+faucet request or decision deploy takes place. Native faucet delivery, hosted
+browser verification, actual decision publication and finality remain open.
+
+## A3 decision evidence boundary
+
+The consent engine can export a versioned, hashed signed closure for a
+non-contested local view. It preserves the original signed opening, closing,
+all objection reasons (including withdrawn ones) and explicit abstentions.
+A reader replays the existing consent acceptance rules using the public hashed
+scope, without the private room capability. It recomputes the outcome and
+record hash and refuses altered records. A newly observed conflicting view
+blocks a new export; a historical export cannot establish that no other
+signed evidence existed. Silence is not a signature or personal commitment.
+
+This is the consent component of a decision-publication record, not the full
+A3 artifact. The current consent opening has no signed reference to an ideation
+question or a forecast. Neither is inferred from nearby chat or round order.
+Question/prediction linkage and the RhoGov publication/read-back adapter remain
+separate work; a charter vote is not substituted for an ordinary room closure.
+
+## A3 linked decision evidence candidate
+
+Proposing an exact revealed idea from a closed ideation card now binds the
+signed opening, lock and closing snapshot into the consent opening nonce.
+The link is saved before broadcasting. The existing 128-bit nonce format
+and consent message schema are unchanged. Manual or old proposals remain
+valid consent records but cannot masquerade as linked decisions. The proposer
+can export the linked closure and question as a JSON file after confirmation.
+A forecast is optional: an available A4 registration can be disclosed by
+explicit choice and is verified against the exact signed ideation opening.
+Null means no disclosure, not proof that a prediction was never made.
+
+The link is the consent opener's commitment to a particular source view.
+It does not independently establish equivalence of the domain-separated
+room scopes, common human identity, group membership or universal agreement.
+The source link is browser-local; a recipient needs the exported artifact
+for portable verification. The A4 registration engine is reused from #432;
+its forecast selection UI and branch integration remain separate. On-chain
+publication, native read-back, independent finality and hosted trial
+qualification remain open.
+
+## A3 signed publication candidate
+
+The Simple consent card offers **publish / recover decision** to the proposer
+holding the linked evidence. This candidate uses the existing RhoGov
+Channel/2 contract, not a synthetic Issue/4 vote or charter ratification.
+The browser requires an existing local key and explicitly configured
+Playground Channel/2 URI. It does not install a contract, choose a registry
+URI silently or change the configured node. The fixed target is the
+Playground, with D-1 chain identity and deploy admission checks.
+
+One deploy opens a round-specific public channel, posts the exact canonical
+evidence once, then closes the channel. An existing channel refuses a new
+attempt; intermediate failure may leave partial state and requires inspection.
+The proposed trial post bound is 12,000 encoded UTF-8 bytes; larger records
+must be exported, never silently truncated. The maximum precharge uses the
+configured phlo limit/price and is shown before the user confirms public
+disclosure of revealed ideas, objections and signatures. Forecast disclosure
+remains optional. No UI action implies group permission for public disclosure.
+
+The browser signs the full term and destination context using D-1, and
+persists the signed attempt before the sole deploy POST. The journal scope
+is the consent round, not the wallet, chain or optional forecast variant.
+A lost response is not permission to resend. A submission receipt is not
+proof of execution, content read-back or finality. Native qualification,
+actual contract identity, cost calibration, recovery/read-back, and the
+hosted Playground configuration remain open. The Channel/2 route is a
+candidate integration choice for review, not an approved change to the
+RhoGov decision/charter policy or an A3 completion claim.
+
+## A3 read-only publication recovery candidate
+
+The browser recovery action now checks the saved signed attempt without
+requesting admission, creating another signature or resending a deploy.
+It requires matching chain identity, the exact node-reported finalized
+settlement and execution result, raw signed-deploy inclusion, and a
+post-state read pinned to that same block. The public channel must contain
+exactly one post by the expected publisher, be closed, and decode to the
+exact canonical decision artifact. Missing or inconsistent evidence does
+not establish publication. No latest-state fallback is used.
+
+This client-side check does not independently verify consensus finality,
+registry identity, or execution replay. Native Channel/2 publication,
+measured phlo cost and hosted configuration remain to be qualified.
+
 ## The mission
 
 > *"The aim is humanity acting with collective intelligence rather than collective stupidity."*

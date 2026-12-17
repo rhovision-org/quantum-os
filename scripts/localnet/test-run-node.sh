@@ -50,7 +50,7 @@ make_hash() {
   chmod +x "$tmp/tools/$name"
 }
 export RNODE="$node" HOME="$tmp/home" DEPLOYER_KEY="" MOCK_LOG="$tmp/args"
-unset QOS_RNODE_DATA MOCK_VERSION
+unset QOS_RNODE_DATA MOCK_VERSION GITHUB_ACTIONS RUNNER_TEMP
 launch() { PATH="$tmp/tools" "$bash_bin" "$fixture/run-node.sh" "$@" > "$tmp/out" 2>&1; }
 has_arg() { grep -Fxq -- "$1" "$MOCK_LOG"; }
 make_hash sha256sum
@@ -102,4 +102,19 @@ if launch --rhogov --fresh; then exit 1; else [[ $? == 1 ]]; fi
 [[ ! -e "$QOS_RNODE_DATA" && ! -e "$MOCK_LOG" ]]
 grep -Fq 'Expected Rholo build' "$tmp/out"
 echo "PASS wrong revision fails before side effects"
-echo "PASS: 8 launcher regression cases"
+unset MOCK_VERSION
+export RUNNER_TEMP="$tmp"
+export QOS_RNODE_DATA="$RUNNER_TEMP/qos-a3-publication-native"
+if launch --rhogov --fresh --trial-publication; then exit 1; else [[ $? == 2 ]]; fi
+[[ ! -e "$QOS_RNODE_DATA" && ! -e "$MOCK_LOG" ]]
+export GITHUB_ACTIONS=true
+launch --rhogov --fresh --trial-publication
+has_arg --network-id
+has_arg --shard-name
+has_arg playground
+has_arg "$QOS_RNODE_DATA"
+rm "$MOCK_LOG"
+if launch --rhogov --fresh --trial-publication; then exit 1; else [[ $? == 2 ]]; fi
+[[ ! -e "$MOCK_LOG" && -d "$QOS_RNODE_DATA" ]]
+echo "PASS dedicated native trial labels; rejects non-CI and existing state"
+echo "PASS: 9 launcher regression cases"

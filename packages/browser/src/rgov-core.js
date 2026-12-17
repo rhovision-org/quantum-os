@@ -1730,6 +1730,61 @@ export const channelText = {
 };
 export const channelPostProgram     = (uri, name, text) => writeProgram(uri, "self", "post", [q(name), q(channelText.encode(text))]);
 export const channelPostToProgram   = (uri, id, text) => writeProgram(uri, "self", "postTo", [q(id), q(channelText.encode(text))]);
+/** One immutable-by-closure decision post, using existing Channel/2 verbs.
+ * "already" is a refusal, not permission to append to a prior channel.
+ * An execution error or partial result requires inspection, never a resend.
+ * The caller verifies the exact result and the public post in native state.
+ */
+export function channelPublishDecisionProgram(uri, name, text) {
+  if (!/^rho:id:[a-z0-9]+$/.test(uri) || !/^qos-decision-[a-f0-9]{64}$/.test(name) ||
+      typeof text !== "string" || !text) throw Error("Invalid decision channel target");
+  const payload = q(channelText.encode(text));
+  const arm = facetArm("self", `new opened, posted, closed in {
+    @found!(*deployerId, "open", [${q(name)}, "open"], *opened) |
+    for (@answer <- opened) {
+      match answer {
+        ("opened", id, "open") => {
+          @found!(*deployerId, "post", [${q(name)}, ${payload}], *posted) |
+          for (@p <- posted) {
+            match p {
+              ("posted", postedId, 1) => {
+                match postedId == id {
+                  true => {
+                    @found!(*deployerId, "close", [${q(name)}], *closed) |
+                    for (@c <- closed) {
+                      match c {
+                        ("closed", closedId) => {
+                          match closedId == id {
+                            true => { deployId!(("decision-recorded", id, 1)) }
+                            false => { deployId!(("gov-error", "wrong close id", c)) }
+                          }
+                        }
+                        _ => { deployId!(("gov-error", "close refused", c)) }
+                      }
+                    }
+                  }
+                  false => { deployId!(("gov-error", "wrong post id", p)) }
+                }
+              }
+              _ => { deployId!(("gov-error", "post refused", p)) }
+            }
+          }
+        }
+        _ => { deployId!(("gov-error", "open refused", answer)) }
+      }
+    }
+  }`).replace("MISSING", 'deployId!(("gov-error", "no self facet"))');
+  return `new lookup(\`rho:registry:lookup\`), deployerId(\`rho:rchain:deployerId\`),
+    deployId(\`rho:rchain:deployId\`), stored in {
+    lookup!(\`${uri}\`, *stored) |
+    for (@record <- stored) {
+      new capsCh in {
+        ${unwrapLookup} |
+        for (@caps <- capsCh) { ${arm} }
+      }
+    }
+  }`;
+}
 export const channelAllowWriterProgram    = (uri, name, addr) => writeProgram(uri, "self", "allowWriter", [q(name), q(addr)]);
 export const channelDisallowWriterProgram = (uri, name, addr) => writeProgram(uri, "self", "disallowWriter", [q(name), q(addr)]);
 export const channelCloseProgram    = (uri, name) => writeProgram(uri, "self", "close", [q(name)]);
