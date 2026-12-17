@@ -27,9 +27,10 @@
     {
       "rule": {
         "id": "simple-majority",
-        "version": 1
+        "version": 1,
+        "settings": {}
       },
-      "charterHash": "00dd438c44e214cbb509b81468e6c891b3d512cc7c71e99d036ab30395f8d862",
+      "charterHash": "ca89eb1ae005149931f2fb97acaa4e85985c20ef76f691f348807be55e5f75bd",
       "expected": {
         "eligible": 3,
         "cast": 1,
@@ -39,9 +40,33 @@
     {
       "rule": {
         "id": "majority-with-quorum",
-        "version": 1
+        "version": 1,
+        "settings": {
+          "quorum": {
+            "numerator": 1,
+            "denominator": 4
+          }
+        }
       },
-      "charterHash": "77ca8e0b1cbff50f8a6cf019c3c845e6297a2cd2a2d4025ad9a9f59aae04abf1",
+      "charterHash": "157fba0637337409922d794b4662a69031d1a29cf8deb4814e7ae770f1ab8fd2",
+      "expected": {
+        "eligible": 3,
+        "cast": 1,
+        "finding": "majority"
+      }
+    },
+    {
+      "rule": {
+        "id": "majority-with-quorum",
+        "version": 1,
+        "settings": {
+          "quorum": {
+            "numerator": 1,
+            "denominator": 2
+          }
+        }
+      },
+      "charterHash": "dafd56acc53ffd88ef8a267f2d003274add4012f05c86a8da6270343d113840f",
       "expected": {
         "eligible": 3,
         "cast": 1,

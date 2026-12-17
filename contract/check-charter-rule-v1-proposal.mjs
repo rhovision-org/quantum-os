@@ -16,10 +16,25 @@ function canonical(value) {
 const hashText = text => createHash("sha256").update(text, "utf8").digest("hex");
 const digest = value => hashText(canonical(value));
 
+function hasKeys(value, keys) {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).sort().join(",") === keys;
+}
+
 function selected(rule) {
-  if (!rule || typeof rule !== "object" || Object.keys(rule).sort().join(",") !== "id,version"
-      || rule.version !== 1 || !["simple-majority", "majority-with-quorum"].includes(rule.id))
-    throw new Error("unsupported or missing selected charter rule");
+  const reject = () => { throw new Error("unsupported or missing selected charter rule or settings"); };
+  if (!hasKeys(rule, "id,settings,version") || rule.version !== 1) reject();
+  if (rule.id === "simple-majority") {
+    if (!hasKeys(rule.settings, "")) reject();
+  } else if (rule.id === "majority-with-quorum") {
+    if (!hasKeys(rule.settings, "quorum")) reject();
+    const q = rule.settings.quorum;
+    if (!hasKeys(q, "denominator,numerator") || !Number.isSafeInteger(q.numerator)
+        || !Number.isSafeInteger(q.denominator) || q.numerator < 1
+        || q.denominator < 1 || q.numerator > q.denominator) reject();
+  } else {
+    reject();
+  }
   return rule;
 }
 
@@ -81,16 +96,26 @@ function diagnostic(rule, roll, ballots, native) {
   const cast = entries.length;
   const majority = 2n * yes > total;
   if (majority) assert.equal(native.winner, "approve", "native winner contradicts the majority");
-  const finding = rule.id === "majority-with-quorum" && cast * 2 <= roll.length
-    ? "no-quorum" : majority ? "majority" : "no-majority";
+  // Strict turnout comparison for this fixture, not a product-policy decision.
+  const q = rule.id === "majority-with-quorum" ? rule.settings.quorum : null;
+  const meetsQuorum = !q || BigInt(cast) * BigInt(q.denominator)
+    > BigInt(roll.length) * BigInt(q.numerator);
+  const finding = !meetsQuorum ? "no-quorum" : majority ? "majority" : "no-majority";
   return { eligible: roll.length, cast, finding };
 }
 
 export function checkCharterRuleProposal(body, sign, verify) {
   let signingCalls = 0;
   const signer = hash => { signingCalls++; return sign(hash); };
-  for (const bad of [undefined, { id: "unsupported", version: 1 },
-    { id: "simple-majority", version: 2 }, { id: "simple-majority", version: 1, quorum: 0 }]) {
+  const quorum = (numerator, denominator) =>
+    ({ id: "majority-with-quorum", version: 1, settings: { quorum: { numerator, denominator } } });
+  for (const bad of [undefined, { id: "unsupported", version: 1, settings: {} },
+    { id: "simple-majority", version: 2, settings: {} }, { id: "simple-majority", version: 1 },
+    { id: "simple-majority", version: 1, settings: [] },
+    { id: "simple-majority", version: 1, settings: { quorum: 0 } },
+    { id: "majority-with-quorum", version: 1, settings: {} },
+    quorum(0, 3), quorum(1, 0), quorum(4, 3), quorum(1.5, 3), quorum("1", 3),
+    quorum(1, Number.MAX_SAFE_INTEGER + 1)]) {
     assert.throws(() => seal({ ...body, charterRule: bad }, signer), /unsupported or missing/);
   }
   assert.equal(signingCalls, 0);
@@ -114,10 +139,17 @@ export function checkCharterRuleProposal(body, sign, verify) {
     assert.throws(() => diagnostic(rule, issue.voters, fixture.ballots, { ...fixture.native, ballots: {} }), /ballots differ/);
     assert.throws(() => diagnostic(rule, issue.voters, fixture.ballots, { ...fixture.native, weights: {} }), /native weight/);
     assert.throws(() => diagnostic(rule, issue.voters, fixture.ballots, { ...fixture.native, winner: "reject" }), /native winner/);
-    vectorResults.push([rule.id, charterHash, hashText(issue.title), tally.finding]);
-    return { artifact, ref, issue };
+    vectorResults.push([rule.id, rule.settings, charterHash, hashText(issue.title), tally.finding]);
+    return { artifact, ref, issue, tally };
   });
-  const [first, second] = outcomes;
+  const [, first, second] = outcomes;
+  assert.equal(first.ref.rule.id, second.ref.rule.id);
+  assert.equal(first.ref.rule.version, second.ref.rule.version);
+  const { charterHash: _h1, signatures: _s1, charterRule: _r1, ...unchangedFirst } = first.artifact;
+  const { charterHash: _h2, signatures: _s2, charterRule: _r2, ...unchangedSecond } = second.artifact;
+  assert.deepEqual(unchangedFirst, unchangedSecond);
+  assert.notDeepEqual(first.ref.rule.settings, second.ref.rule.settings);
+  assert.notEqual(first.tally.finding, second.tally.finding);
   assert.notEqual(first.artifact.charterHash, second.artifact.charterHash);
   assert.notEqual(first.issue.title, second.issue.title);
   assert.equal(signingCalls, fixture.cases.length);
