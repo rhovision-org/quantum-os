@@ -122,6 +122,13 @@ function iceUfrag(sdp: string | null | undefined): string | null {
   return m ? m[1] : null;
 }
 
+// A description may use different credentials for different media sections.
+function iceUfrags(sdp: string): Set<string> {
+  return new Set(Array.from(sdp.matchAll(/(?:^|\n)a=ice-ufrag:(\S+)/g), (m) => m[1]));
+}
+
+type PendingIce = { candidate: RTCIceCandidateInit; ufrag: string; receivedAt: number };
+
 /**
  * Ring + skip-link neighbor computation for the bounded-degree connection
  * overlay: sort everyone present lexicographically and connect to the peers
@@ -238,6 +245,11 @@ export class QOSPeer {
   readonly peerId: string;
   private ws: WebSocket | null = null;
   private connections = new Map<string, RTCPeerConnection>();
+  private pendingIce = new Map<string, PendingIce[]>();
+  private ignoredOfferIce = new WeakMap<RTCPeerConnection, Set<string>>();
+  private static readonly PENDING_ICE_PER_PEER = 32;
+  private static readonly PENDING_ICE_PEERS = 32;
+  private static readonly PENDING_ICE_MAX_AGE_MS = 60_000;
   // The first dial creates local channels before createOffer resolves.
   private initialDial = new WeakSet<RTCPeerConnection>();
   /**
@@ -451,6 +463,7 @@ export class QOSPeer {
     for (const pc of this.connections.values()) pc.close();
     this.ws?.close();
     this.connections.clear();
+    this.pendingIce.clear();
     this.channels.clear();
     this.streamChannels.clear();
     this.dgramChannels.clear();
@@ -954,6 +967,9 @@ export class QOSPeer {
         // notices — and bounded degree means N-1 was never really the count
         // anyway, just the four-ish targets below.
         this.roster = new Set(msg.peers);
+        for (const peerId of this.pendingIce.keys()) {
+          if (!this.roster.has(peerId) && !this.connections.has(peerId)) this.pendingIce.delete(peerId);
+        }
         const targets = this.targetPeers();
         let nth = 0;
         for (const peerId of msg.peers) {
@@ -1185,7 +1201,10 @@ export class QOSPeer {
     // offer and give the lower id a clean receiver for the winning channels.
     // Established connections still use ordinary media renegotiation below.
     if (pc && this.initialDial.has(pc) && !pc.remoteDescription) {
-      if (this.peerId > fromPeerId) return;
+      if (this.peerId > fromPeerId) {
+        this.discardOfferIce(fromPeerId, pc, sdp);
+        return;
+      }
       pc = undefined;
     }
     if (!pc) {
@@ -1201,13 +1220,17 @@ export class QOSPeer {
     // Perfect-negotiation glare handling: the peer with the smaller ID is polite.
     const polite = this.peerId < fromPeerId;
     const collision = (this.makingOffer.get(fromPeerId) ?? false) || pc.signalingState !== "stable";
-    if (collision && !polite) return;   // impolite peer ignores — its own offer wins
+    if (collision && !polite) {
+      this.discardOfferIce(fromPeerId, pc, sdp);
+      return;   // impolite peer ignores — its own offer wins
+    }
 
     try {
       if (collision && polite) {
         await pc.setLocalDescription({ type: "rollback" });
       }
       await pc.setRemoteDescription({ type: "offer", sdp });
+      this.flushPendingIce(fromPeerId, pc);
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       this.signal({
@@ -1226,17 +1249,74 @@ export class QOSPeer {
     const pc = this.connections.get(fromPeerId);
     if (!pc) return;
     if (pc.signalingState !== "have-local-offer") return;   // stray/rolled-back answer
-    try { await pc.setRemoteDescription({ type: "answer", sdp }); }
-    catch (e) { console.warn("[qos-peer] handleAnswer failed", e); }
+    try {
+      await pc.setRemoteDescription({ type: "answer", sdp });
+      this.flushPendingIce(fromPeerId, pc);
+    } catch (e) { console.warn("[qos-peer] handleAnswer failed", e); }
   }
 
   private async handleIce(fromPeerId: string, candidate: RTCIceCandidateInit): Promise<void> {
+    if (this._disconnected || !candidate || typeof candidate.candidate !== "string") return;
     const pc = this.connections.get(fromPeerId);
-    if (!pc) return;
-    // Candidates can arrive while a description is being rolled back during glare;
-    // tolerate the resulting benign failures.
+    // A tagged candidate can be matched even across a replacement connection.
+    // Untagged candidates keep the existing path only when SDP is installed.
+    const supplied = typeof candidate.usernameFragment === "string" ? candidate.usernameFragment : null;
+    const ufrag = supplied || /(?:^|\s)ufrag\s+(\S+)/.exec(candidate.candidate)?.[1];
+    if (pc?.remoteDescription && (!ufrag || iceUfrags(pc.remoteDescription.sdp).has(ufrag))) {
+      await this.addIce(pc, candidate);
+      return;
+    }
+    if ((!pc && !this.roster.has(fromPeerId)) || !ufrag || ufrag.length > 256 ||
+        !candidate.candidate || candidate.candidate.length > 2048 ||
+        (pc && this.ignoredOfferIce.get(pc)?.has(ufrag))) return;
+
+    const { sdpMid, sdpMLineIndex } = candidate;
+    if ((sdpMid != null && (typeof sdpMid !== "string" || sdpMid.length > 256)) ||
+        (sdpMLineIndex != null && !Number.isInteger(sdpMLineIndex))) return;
+
+    const receivedAt = Date.now();
+    const previous = this.pendingIce.get(fromPeerId);
+    if (!previous && this.pendingIce.size >= QOSPeer.PENDING_ICE_PEERS) {
+      const oldest = this.pendingIce.keys().next().value;
+      if (oldest !== undefined) this.pendingIce.delete(oldest);
+    }
+    const pending = (previous ?? []).filter((entry) => receivedAt - entry.receivedAt <= QOSPeer.PENDING_ICE_MAX_AGE_MS);
+    pending.push({
+      candidate: { candidate: candidate.candidate, usernameFragment: ufrag, sdpMid, sdpMLineIndex },
+      ufrag,
+      receivedAt,
+    });
+    if (pending.length > QOSPeer.PENDING_ICE_PER_PEER) pending.shift();
+    this.pendingIce.set(fromPeerId, pending);
+  }
+
+  private discardOfferIce(peerId: string, pc: RTCPeerConnection, sdp: string): void {
+    const ignored = iceUfrags(sdp);
+    this.ignoredOfferIce.set(pc, ignored);
+    const pending = this.pendingIce.get(peerId)?.filter((entry) => !ignored.has(entry.ufrag));
+    if (pending?.length) this.pendingIce.set(peerId, pending);
+    else this.pendingIce.delete(peerId);
+  }
+
+  private flushPendingIce(peerId: string, pc: RTCPeerConnection): void {
+    if (this.connections.get(peerId) !== pc || !pc.remoteDescription) return;
+    const pending = this.pendingIce.get(peerId);
+    if (!pending) return;
+    const accepted = iceUfrags(pc.remoteDescription.sdp);
+    const now = Date.now();
+    const remaining: PendingIce[] = [];
+    for (const entry of pending) {
+      if (now - entry.receivedAt > QOSPeer.PENDING_ICE_MAX_AGE_MS) continue;
+      if (accepted.has(entry.ufrag)) void this.addIce(pc, entry.candidate);
+      else remaining.push(entry);
+    }
+    if (remaining.length) this.pendingIce.set(peerId, remaining);
+    else this.pendingIce.delete(peerId);
+  }
+
+  private async addIce(pc: RTCPeerConnection, candidate: RTCIceCandidateInit): Promise<void> {
     try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); }
-    catch { /* ignore */ }
+    catch { /* A candidate can still become obsolete while being applied. */ }
   }
 
   private createPeerConnection(remotePeerId: string): RTCPeerConnection {
@@ -1446,6 +1526,7 @@ export class QOSPeer {
   }
 
   private cleanup(peerId: string): void {
+    this.pendingIce.delete(peerId);
     this.connections.get(peerId)?.close();
     this.connections.delete(peerId);
     this.channels.delete(peerId);
