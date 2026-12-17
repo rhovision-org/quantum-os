@@ -7,6 +7,7 @@ import * as rgov from "./rgov-core.js";
 import { charterProposalId, charterIssueTitle,
          inspectCharterIssue, canonicalJson, revAddressFromPublicKey, verifyCharterAuthorizations } from "./charter-chain.js";
 import { opening, frozenRoll } from "./charter-policy.js";
+import { observeCharterV2Issue } from "./charter-protocol-v2.js";
 
 export function decodeRhoExpr(node) {
   if (node === null || node === undefined || typeof node !== "object") return node;
@@ -288,6 +289,13 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
 export async function readCharterStatusByHash(nodeUrl, issueUri, hash, groupId) {
   const record = await readCharterIssue(nodeUrl, issueUri, hash);
   if (!record.raw) return { status:"unknown", proposalId:charterProposalId(hash),reason:"not found" };
+  if (typeof record.raw.title === "string" && record.raw.title.startsWith("qos/charter-ref/2:")) {
+    const proposalId = charterProposalId(hash);
+    const pending = observeCharterV2Issue(record.raw, { proposalId, groupId });
+    return { ...pending, issueUri, chainRef: issueUri + "/" + proposalId,
+      chainPhase: record.raw.status, observedBlockHash: record.observedBlockHash,
+      readAt: record.readAt, blockNumber: record.observedHeight ?? record.block?.blockNumber ?? null };
+  }
   return inspectObservedCharter(record, issueUri, { charterHash: hash, group: { id: groupId } });
 }
 

@@ -6,7 +6,8 @@ import { build } from "esbuild";
 const bundle = await build({
   stdin: {
     contents: 'export * from "./src/charter-v2-consumer.ts"; ' +
-      'export { charterProposalId, revAddressFromPublicKey, signCharterAuthorization } from "./src/charter-chain.js";',
+      'export { charterProposalId, revAddressFromPublicKey, signCharterAuthorization } from "./src/charter-chain.js"; ' +
+      'export { readCharterStatusByHash } from "./src/charter-rhogov.js";',
     resolveDir: fileURLToPath(new URL("../", import.meta.url)),
     loader: "ts",
   },
@@ -52,6 +53,29 @@ try {
     { groupId, charterHash: stale.charterHash, members }), /signature|wallet/i);
   assert.equal(calls, 0);
   console.log("PASS QOS v2 consumer verifies exact content and independent wallet authorization; no transport");
+
+  const observed = observe(low);
+  const { id, rollLog, ...record } = observed; // Issue/4 omits these on a fresh stored row.
+  record.voters = Object.fromEntries(observed.voters.map(v => [v, true]));
+  record.guests = {};
+  let issueReads = 0;
+  globalThis.fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === "/api/blocks/1" && options.method === "GET")
+      return { ok: true, json: async () => [] };
+    assert.equal(path, "/api/explore-deploy");
+    assert.equal(options.method, "POST");
+    assert.ok(JSON.parse(options.body).includes("issueOf"));
+    issueReads++;
+    return { ok: true, text: async () => JSON.stringify({ expr: [record] }) };
+  };
+  const pending = await m.readCharterStatusByHash("https://fixture.invalid", "rho:id:fixture", low.charterHash, groupId);
+  assert.equal(pending.status, "pending");
+  assert.equal(pending.ruleVerified, false);
+  assert.equal(pending.proposalId, id);
+  assert.equal(issueReads, 1);
+  await assert.rejects(m.readCharterStatusByHash("https://fixture.invalid", "rho:id:fixture", low.charterHash, "wrong-group"));
+  console.log("PASS QOS v2 status dispatch uses only observed metadata, never a send");
 } finally {
   globalThis.fetch = oldFetch;
 }

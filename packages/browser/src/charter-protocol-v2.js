@@ -98,7 +98,8 @@ export function readCharterReferenceV2(observation, artifact, projectLegacy, ver
       || observation.mode !== "approval" || !["open", "locked", "closed"].includes(observation.status)
       || !Array.isArray(observation.options) || canonical(observation.options) !== canonical(OPTIONS)
       || !Array.isArray(observation.guests) || observation.guests.length
-      || !Array.isArray(observation.rollLog) || observation.rollLog.length)
+      || (observation.rollLog === undefined ? artifact != null :
+        !Array.isArray(observation.rollLog) || observation.rollLog.length))
     throw new Error("not a v2 charter reference");
   const r = JSON.parse(decodeURIComponent(observation.title.slice(PREFIX.length)));
   if (!exact(r, "hash,locator,roll,rule,signers") || typeof r.hash !== "string" || !HEX.test(r.hash)
@@ -123,4 +124,20 @@ export function readCharterReferenceV2(observation, artifact, projectLegacy, ver
   if (typeof verifyWallet !== "function" || verifyWallet(snapshot) !== true)
     throw new Error("charter wallets not verified");
   return { status: "pending", charterHash: r.hash, ruleVerified: true, rule: charterRuleV2(r.rule) };
+}
+
+
+// Issue/4 stores the record under the requested key, not an embedded id.
+// Its fresh record may omit rollLog. Preserve that absence as unverified.
+export function observeCharterV2Issue(record, { proposalId, groupId }) {
+  if (!plain(record) || record.gid !== groupId ||
+      (Object.hasOwn(record, "id") && record.id !== proposalId) ||
+      !plain(record.voters) || !plain(record.guests))
+    throw new Error("unexpected charter proposal, group or roll");
+  const observed = readCharterReferenceV2(
+    { ...record, id: proposalId, voters: Object.keys(record.voters), guests: Object.keys(record.guests) },
+    null,
+  );
+  return { ...observed, proposalId, storedHash: observed.charterHash,
+    artifact: "unverified", reason: "signed charter and opening evidence not verified" };
 }
