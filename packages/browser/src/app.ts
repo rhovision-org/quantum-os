@@ -5107,21 +5107,26 @@ function handleCommand(raw: string): string[] {
             if (!h || !/^[a-f0-9]{64}$/.test(h)) {
               sys("usage: /gov chain charter status <64-hex-hash>"); break;
             }
-            // Use independently recorded room membership, never infer wallet
-            // ownership or roles from the charter, its signatures, or the Issue.
-            const trustedMembers = Object.values(g.members).flatMap(({ anchor, revAddr, role }) =>
-              typeof anchor === "string" && /^[a-f0-9]{64}$/.test(anchor) && typeof revAddr === "string" &&
-                revAddr && (role === "admin" || role === "member") ? [{ anchor, revAddr, role }] : []);
+            const statusOrigin = activeRoom;
+            const statusAnchor = dyncapState?.anchor;
+            const canShowStatus = () => activeRoom === statusOrigin && dyncapState?.anchor === statusAnchor;
+            // Synced room rows may contain merely claimed REV addresses. Bind
+            // only the locally held dyncap and deploy keys here, and only for a
+            // current admin. Historical or other wallet bindings stay unverified.
+            const trustedMembers = statusAnchor && /^[a-f0-9]{64}$/.test(statusAnchor) && cfg.key &&
+              isAdmin(g, meId, statusAnchor)
+              ? [{ anchor: statusAnchor, revAddr: revAddressOf(cfg.key), role: "admin" as const }] : [];
             void (async () => {
               try {
                 const v = await readStoredCharterStatus({
                   groupId: g.id, charterHash: h, fallbackNodeUrl: cfg.url, fallbackIssueUri: refs.issue,
                   ...(trustedMembers.length ? { projectLegacy: projectLegacySuccessCharterBody, trustedMembers } : {}),
                 });
+                if (!canShowStatus()) return;
                 addMessage("", "READ-ONLY RhoGov charter status:\n" + JSON.stringify(v, null, 2)
                   + "\nA diagnostic at an observed block is not close-time evidence, finalized settlement or ratification.", "system");
               } catch (e) {
-                addMessage("", "RhoGov status unavailable/mismatched: " + String(e), "system");
+                if (canShowStatus()) addMessage("", "RhoGov status unavailable/mismatched: " + String(e), "system");
               }
             })();
             break;
