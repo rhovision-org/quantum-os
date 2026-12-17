@@ -27,6 +27,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { QOSPeer } from "./qospeer.mjs";
 import { openRoomMemory, MEMORY_SIGNED_KINDS } from "./room-memory.mjs";
+import { createFileOutbox } from "./outbox.mjs";
 import { historyForSync, loadPersistedChat } from "./chat-history.mjs";
 import { generateCapability, validateCapability, parseTwists,
          achievesZfa, achievesZfaPairwise, signedAction, CENSUS_ADMITTED } from "./zfa.mjs";
@@ -1124,8 +1125,10 @@ export async function run(args) {
   let mem = null;
   const signedKinds = memDir ? PERSIST_SIGNED_KINDS : SIGNED_KINDS;
 
+  const outbox = createFileOutbox(path.join(stateDir, "rooms", roomHex, "outbox.json"));
   const peer = new QOSPeer({
     signalingUrl: args.signal, roomId, peerId: identity.peerId,
+    outbox,
     // The agent never needs TURN for itself — it is data-only (it rejects call
     // media) and its data reaches any peer over the flood relay. Fetching a
     // relay only adds relay ICE candidates that get trickled through the
