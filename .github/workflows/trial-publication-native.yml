@@ -1,0 +1,76 @@
+name: Trial publication native
+on:
+  pull_request:
+    paths:
+      - "packages/browser/src/**"
+      - "scripts/localnet/trial-publication-native.mjs"
+      - "scripts/localnet/build-rhogov-node.sh"
+      - "scripts/localnet/run-node.sh"
+      - "scripts/localnet/wallet.txt"
+      - "scripts/localnet/bonds.txt"
+      - "scripts/localnet/pk.txt"
+      - ".github/workflows/trial-publication-native.yml"
+      - "pnpm-lock.yaml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    name: Disposable native trial publication
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+          pnpm install --frozen-lockfile
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/quantum-os/rhogov-rnode
+          key: rhogov-rnode-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/localnet/build-rhogov-node.sh') }}
+      - name: Start the strictly isolated fixture and verify exact publication
+        env:
+          QOS_RNODE_DATA: ${{ runner.temp }}/qos-a3-publication-native
+          QOS_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QOS_HEAD_SHA"
+          export RNODE="$(bash scripts/localnet/build-rhogov-node.sh)"
+          export QOS_D1_SOURCE=2f762a949f612030a23e837ea4627927fe0e5173
+          export QOS_D1_BINARY_SHA256="$(sha256sum "$RNODE" | cut -d' ' -f1)"
+          bash scripts/localnet/run-node.sh --rhogov --fresh --trial-publication > a3-publication-node.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          ready=no
+          for i in $(seq 1 100); do
+            if curl -fsS --max-time 2 http://127.0.0.1:40403/api/status | jq -e '.devMode == true and .networkId == "playground" and .shardId == "/playground" and .acceptsDeploys == true and .latestBlockNumber >= 1' >/dev/null; then
+              ready=yes
+              break
+            fi
+            kill -0 "$pid" || break
+            sleep 2
+          done
+          test "$ready" = yes
+          node scripts/localnet/trial-publication-native.mjs
+          sha256sum -c a3-publication-native.SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: a3-native-publication-evidence
+          path: |
+            a3-publication-native.json
+            a3-publication-native.SHA256SUMS
+            a3-publication-submission.json
+            a3-publication-raw-block.json
+            a3-publication-node.log
