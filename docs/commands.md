@@ -18,15 +18,20 @@ proposal is **not** proof of independent RhoGov ratification.
 ```text
 /gov chain charter prepare-v2 <closed-issue-id> --rule simple-majority
 /gov chain charter prepare-v2 <closed-issue-id> --rule majority-with-quorum --quorum <n>/<d>
+/gov chain charter export-v2 <exact-64-hex-hash-from-preview>
 /gov chain charter handoff-v2 <exact-64-hex-hash-from-preview>
 /gov chain charter status <exact-64-hex-hash-from-preview>
 ```
 
 The preview uses the existing closed approval poll, wallet and group-admin
 checks and shows the exact signed rule. That local poll is a publication
-prerequisite, not a test of the selected on-chain rule. Nothing is submitted
-until the exact hash is explicitly supplied and its versioned confirmation
-is accepted. The charged handoff archives the signed artifact and uses the
+prerequisite, not a test of the selected on-chain rule. Before submitting, use
+`export-v2` to download the exact canonical signed artifact for a compatible
+RhoGov V2 preview. It is an artifact, not a deploy journal, receipt, or
+account backup. This local command does not send, broadcast, or consume the
+draft. Keep the file private unless you intend to share its charter contents.
+Nothing is submitted until the exact hash is explicitly supplied to
+`handoff-v2` and its versioned confirmation is accepted. The charged handoff archives the signed artifact and uses the
 existing durable journal, with no automatic retry or legacy fallback.
 The existing `handoff` remains v1-only; after selecting v2, explicitly prepare
 v1 again to use it. Inspect `status` on an unknown outcome; do not resubmit.

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { archiveCharter } from "../src/charter-policy.js";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
@@ -140,4 +142,64 @@ test("unknown outcome never retries or mutates metadata", async()=>{
   assert.ok(log.outputs.at(-1)[1].includes("/gov chain charter status "+v2Hash));
   run(send); await setImmediate();
   assert.equal(log.journal.length,1);
+});
+
+test("exact-hash local export downloads canonical signed artifact only; it does not send or consume the draft", async()=>{
+  const {env,run,log,room,other}=setup();
+  const canonical=v=>Array.isArray(v) ? "["+v.map(canonical).join(",")+"]"
+    : v && typeof v==="object" ? "{"+Object.keys(v).sort().map(k=>JSON.stringify(k)+":"+canonical(v[k])).join(",")+"}"
+      : JSON.stringify(v);
+  const digest=text=>createHash("sha256").update(text).digest("hex");
+  let expected, actualLocator, blob, clicked=0, removed=0, revoked=0;
+  env.encodeQosCharterReferenceV2=charter=>{
+    expected=canonical(charter);
+    actualLocator="urn:sha256:"+digest(expected);
+    return {reference:{rule:charter.charterRule,locator:actualLocator},title:"fixture-v2-title"};
+  };
+  const legacyArchive=env.archiveCharter;
+  env.archiveCharter=(charter,ref,storage)=>{
+    if (storage) archiveCharter(charter,ref,storage);
+    else legacyArchive(charter,ref);
+  };
+  env.URL={
+    createObjectURL: b=>{blob=b;return "blob:fixture";},
+    revokeObjectURL: href=>{assert.equal(href,"blob:fixture");revoked++;},
+  };
+  const link={href:"",download:"",click:()=>{clicked++;},remove:()=>{removed++;}};
+  env.document={createElement:tag=>{assert.equal(tag,"a");return link;},
+    body:{appendChild:node=>assert.equal(node,link)}};
+  env.setTimeout=(fn,ms)=>{assert.equal(ms,10_000);fn();};
+  run(prepare); await setImmediate();
+  run(["charter","export-v2",wrongHash]);
+  env.activeRoom=other;
+  run(["charter","export-v2",v2Hash]);
+  env.activeRoom=room;
+  env.dyncapState.anchor=legacyAnchor;
+  run(["charter","export-v2",v2Hash]);
+  env.dyncapState.anchor=anchor;
+  assert.equal(clicked,0);
+  run(["charter","export-v2",v2Hash]);
+  assert.equal(clicked,1);
+  assert.equal(removed,1);
+  assert.equal(revoked,1);
+  assert.equal(link.download,"success-charter-v2-"+v2Hash+".json");
+  assert.equal(blob.type,"application/json");
+  const bytes=await blob.text();
+  assert.equal(bytes,expected);
+  assert.equal("urn:sha256:"+digest(bytes),actualLocator);
+  const exported=JSON.parse(bytes);
+  assert.equal(exported.schema,"success-charter/2");
+  assert.deepEqual(exported.charterRule,chosenRule);
+  assert.deepEqual(exported.signatures,["fixture-signature"]);
+  assert.equal(exported.charterHash,v2Hash);
+  assert.ok(!Object.hasOwn(exported,"data")&&!Object.hasOwn(exported,"key")&&!Object.hasOwn(exported,"locator"));
+  assert.equal(log.prompts.length,0);
+  assert.equal(log.archives.length,0,"no persistent archive");
+  assert.equal(log.submit.length,0);
+  assert.equal(log.journal.length,0);
+  assert.equal(log.metadata.length,0);
+  assert.ok(log.outputs.every(([,line])=>!line.includes("fixture-signature")));
+  run(send); await setImmediate();
+  assert.equal(log.submit.length,1,"local export retains the same usable draft");
+  assert.equal(log.archives[0][1],actualLocator);
 });

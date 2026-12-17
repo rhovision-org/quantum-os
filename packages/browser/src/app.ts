@@ -5035,6 +5035,7 @@ function handleCommand(raw: string): string[] {
                     + "\nVoter-roll preview: " + voters.join(", ") + "\nPublic reference preview: " + plan.title
                     + "\nPhlo limit/price: " + target.phloLimit + "/" + target.phloPrice
                     + "\nSigned settings describe the pending proposal, not a live policy or ratification."
+                    + "\nDownload the signed artifact locally: /gov chain charter export-v2 " + charter.charterHash
                     + "\nTo inspect and explicitly confirm only this v2 draft: /gov chain charter handoff-v2 " + charter.charterHash, "system");
                   return;
                 }
@@ -5072,11 +5073,11 @@ function handleCommand(raw: string): string[] {
             })();
             break;
           }
-          if (op === "handoff-v2") {
+          if (op === "handoff-v2" || op === "export-v2") {
             const prepared = charterV2Drafts.get(key);
             if (parts.length !== 3 || !/^[a-f0-9]{64}$/.test(parts[2] ?? "") ||
                 !prepared || prepared.room !== charterOrigin || prepared.charter.charterHash !== parts[2]) {
-              sys("run prepare-v2 and use its exact hash: /gov chain charter handoff-v2 <64-hex-hash>"); break;
+              sys("run prepare-v2 and use its exact hash: /gov chain charter " + op + " <64-hex-hash>"); break;
             }
             if (charterV2InFlight.has(key) || !cfg.key) { sys("v2 handoff already in progress or wallet unavailable"); break; }
             const {charter, target, voters, identity, locator} = prepared;
@@ -5087,7 +5088,42 @@ function handleCommand(raw: string): string[] {
             }
             const pollId = decision.pollId;
             const check = () => requireV2Context(target, decision.issueId, pollId, evidence);
-            try { check(); } catch (e) { sys(String(e)); break; }
+            let trustedMembers: ReturnType<typeof check>;
+            try { trustedMembers = check(); } catch (e) { sys(String(e)); break; }
+            if (op === "export-v2") {
+              try {
+                verifyCharterAuthorizations(charter, trustedMembers);
+                // Reuse the exact digest-checked archival wire representation.
+                // A private in-memory Storage facade prevents any local or
+                // remote persistence by the export command itself.
+                const bytesByLocator = new Map<string, string>();
+                const scratch: Storage = {
+                  get length() { return bytesByLocator.size; },
+                  clear: () => bytesByLocator.clear(),
+                  getItem: k => bytesByLocator.get(k) ?? null,
+                  key: i => Array.from(bytesByLocator.keys())[i] ?? null,
+                  removeItem: k => { bytesByLocator.delete(k); },
+                  setItem: (k, v) => { bytesByLocator.set(k, v); },
+                };
+                archiveCharter(charter, locator, scratch);
+                const bytes = scratch.getItem(locator);
+                if (bytes === null) throw new Error("signed charter archive unavailable");
+                const href = URL.createObjectURL(new Blob([bytes], {type:"application/json"}));
+                try {
+                  const link = document.createElement("a");
+                  link.href = href;
+                  link.download = `success-charter-v2-${charter.charterHash}.json`;
+                  document.body.appendChild(link);
+                  try { link.click(); } finally { link.remove(); }
+                } finally {
+                  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+                }
+                sys("Signed V2 artifact download requested. Nothing published; draft retained.");
+              } catch {
+                sys("Could not download the signed V2 artifact. Nothing published; draft retained.");
+              }
+              break;
+            }
             const prompt = "Publish exactly this signed V2 charter reference to RhoGov Issue/4?\n"
               + "Group: " + charter.group.name + "\nSHA-256: " + charter.charterHash
               + "\nProposal ID: " + charterProposalId(charter.charterHash)
@@ -5250,7 +5286,7 @@ function handleCommand(raw: string): string[] {
             break;
           }
           sys("usage: /gov chain charter prepare <closed-issue-id> | handoff | status [64-hex-hash]");
-          sys(CHARTER_V2_PREVIEW_USAGE + " | /gov chain charter handoff-v2 <64-hex-hash>");
+          sys(CHARTER_V2_PREVIEW_USAGE + " | /gov chain charter export-v2 <64-hex-hash> | /gov chain charter handoff-v2 <64-hex-hash>");
           break;
         }
 
