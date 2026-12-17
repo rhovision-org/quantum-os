@@ -311,6 +311,9 @@ jobs:
       - name: Explicit charter policy preview
         run: node packages/browser/test/charter-v2-preview.test.mjs
 
+      - name: Signed charter v2 backend and receipt recovery
+        run: node packages/browser/test/charter-v2-backend.test.mjs
+
       # The success recipes use only the shipped RhoQu subset. This also pins the
       # honest limits: parallel is sequential, $LAST_ID is not bound, and a raw
       # pipe ends a command.
