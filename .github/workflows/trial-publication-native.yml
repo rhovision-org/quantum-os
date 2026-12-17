@@ -2,7 +2,21 @@ name: Trial publication native
 on:
   pull_request:
     paths:
-      - "packages/browser/src/**"
+      # Keep the entry points and their transitive imports in sync with the fixture bundle.
+      - "packages/browser/src/trial-*"
+      - "packages/browser/src/charter-*"
+      - "packages/browser/src/rgov-core.js"
+      - "packages/browser/src/room-consent.ts"
+      - "packages/browser/src/room-signatures.ts"
+      - "packages/browser/src/sealed-ideation.ts"
+      - "packages/browser/src/ideation-command.ts"
+      - "packages/browser/src/canonical-json.mjs"
+      - "packages/browser/tsconfig.json"
+      - "package.json"
+      - "pnpm-workspace.yaml"
+      - "packages/*/package.json"
+      - ".npmrc"
+      - ".pnpmfile.cjs"
       - "scripts/localnet/trial-publication-native.mjs"
       - "scripts/localnet/build-rhogov-node.sh"
       - "scripts/localnet/run-node.sh"

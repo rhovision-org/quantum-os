@@ -1,5 +1,11 @@
 // Module-level A3 acceptance on a fresh GitHub Actions loopback node.
 // Nothing here contacts or represents the public Playground.
+// To reproduce an existing PR result, re-run its Trial publication native
+// workflow in GitHub Actions and download a3-native-publication-evidence.
+// The workflow runs this script with a fresh disposable loopback node; a
+// plain local invocation is intentionally unsupported.
+// SHA256SUMS checks the bytes emitted by this same run. It is not an
+// independent witness of publication or finality.
 import assert from "node:assert/strict";
 import { createECDH, createHash } from "node:crypto";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
