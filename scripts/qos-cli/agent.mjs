@@ -633,7 +633,7 @@ export async function run(args) {
     ? " (QOS/decision basics or open-ended)"
     : " (QOS/decision basics; open-ended needs --ai)";
   const faucetHint = facilKey ? ` · \`/${CMD} faucet\` (sends ${FAUCET_REV} TEST REV to your own address, which your browser fills in; pass one to override — test systems only)` : "";
-  const helpText = () => `I'm ${myName}, ${role.blurb} Commands: \`/${CMD}\` (am I here?) · \`/${CMD} help\` · \`/${CMD} ask <question>\`${askHint} · \`/${CMD} optimize <problem>\`${aiHint} (facilitate an annealing-style optimization round) · \`/${CMD} chair <topic>\`${aiHint} (chair a structured deliberation → define · alternatives · evaluate · disagreements · agreements · closure, then record an attributed proposal. Use \`/${CMD} next\`/\`back\`/\`close\`/\`cancel\` to steer) · \`/${CMD} start <label> [payoffs a,b,c,d] [stag=…] [hare=…] [predict: …]\` / \`/${CMD} stop\` (record a live game: every poll, estimate, lemma and message, timestamped and signed → a structured record; \`/${CMD} games\`, \`/${CMD} summarize\`${aiHint}, \`/${CMD} publish\`) · ${availableSkills.length ? `\`/${CMD} skills\` · \`/${CMD} use <activity>\` · \`/${CMD} rules\` · \`/${CMD} play <move>\` (activities: ${availableSkills.map((k) => k.name).join(", ")}) · ` : ""}\`/${CMD} list [n]\` (the room's screen history, oldest→newest — default 25, max 500) · \`/${CMD} trust\` (my standing) · \`/${CMD} health\` (uptime, peers, budget, CPU) · \`/${CMD} off\` / \`/${CMD} on\` (mute/unmute)${faucetHint}. Any participant can request facilitation or an attributed summary. My owner can grant access to the configured test faucet. About this room (and how to make your own): ${ABOUT_URL}`;
+  const helpText = () => `I'm ${myName}, ${role.blurb} Commands: \`/${CMD}\`${role.bareJoins && advisor.enabled ? " (join the conversation) · `/" + CMD + " here` (am I here?)" : " (am I here?)"} · \`/${CMD} help\` · \`/${CMD} ask <question>\`${askHint} · \`/${CMD} optimize <problem>\`${aiHint} (facilitate an annealing-style optimization round) · \`/${CMD} chair <topic>\`${aiHint} (chair a structured deliberation → define · alternatives · evaluate · disagreements · agreements · closure, then record an attributed proposal. Use \`/${CMD} next\`/\`back\`/\`close\`/\`cancel\` to steer) · \`/${CMD} start <label> [payoffs a,b,c,d] [stag=…] [hare=…] [predict: …]\` / \`/${CMD} stop\` (record a live game: every poll, estimate, lemma and message, timestamped and signed → a structured record; \`/${CMD} games\`, \`/${CMD} summarize\`${aiHint}, \`/${CMD} publish\`) · ${availableSkills.length ? `\`/${CMD} skills\` · \`/${CMD} use <activity>\` · \`/${CMD} rules\` · \`/${CMD} play <move>\` (activities: ${availableSkills.map((k) => k.name).join(", ")}) · ` : ""}\`/${CMD} list [n]\` (the room's screen history, oldest→newest — default 25, max 500) · \`/${CMD} trust\` (my standing) · \`/${CMD} health\` (uptime, peers, budget, CPU) · \`/${CMD} off\` / \`/${CMD} on\` (mute/unmute)${faucetHint}. Any participant can request facilitation or an attributed summary. My owner can grant access to the configured test faucet. About this room (and how to make your own): ${ABOUT_URL}`;
   const statusText = () => `👋 Yes, I'm here — ${myName} (${role.name})${muted ? ` — currently muted (\`/${CMD} on\` to wake me)` : ""}.${standing.governed ? ` Trust ${standing.level}${standing.discredited ? " — stood down" : ` (≤${standing.budget}/5min)`}.` : ""} \`/${CMD} help\` · \`/${CMD} trust\`.`;
   const forkNote = args.forkOf ? " I'm a copy of an agent from another room, started with its owner's permission; I bring its skills, not that room's memory." : "";
   const introText = () => `Hi — I'm ${myName}, ${role.blurb}${forkNote} Say \`/${CMD}\` or \`/${CMD} help\` to reach me, or \`/${CMD} ask <q>\` for QuantumOS/decision basics${advisor.enabled ? " or anything else" : " (open-ended questions need `--ai`)"}. My room standing is visible through \`/gov trust\`/\`/gov censure\` me; \`/${CMD} trust\` shows my standing. About this room: ${ABOUT_URL}`;
@@ -780,6 +780,22 @@ export async function run(args) {
       list.push({ id, names });
     }
     return list;
+  }
+  // answerWhenAlone roles: the humans here now (other agents excluded). A peer the
+  // server lists but that hasn't announced yet counts as a person, so "alone"
+  // errs toward staying quiet.
+  const humansHere = () => [...new Set([...present, ...(peer?.roster ?? [])])].filter((id) => !isAgentPeer(id));
+  const QUESTION_RE = /\?|^\s*(who|what|when|where|why|how|which|whose|whom|is|are|am|was|were|do|does|did|can|could|would|will|should|shall|may|might|have|has|had|tell me|explain|describe)\b/i;
+  let lastHumanCount = 0;
+  // One person chatting alone with the agent → a second one identifies: say
+  // once that it now answers only when addressed. Counts only peers that have
+  // announced, so an agent still connecting isn't mistaken for a person.
+  function checkCrowd() {
+    if (!role.answerWhenAlone) return;
+    const n = humansHere().filter((id) => peerNames.has(id)).length;
+    if (lastHumanCount === 1 && n >= 2 && !muted)
+      reply(`Others have joined, so from here on use \`/${CMD}\` to address me — \`/${CMD} ask <question>\` (or @${myName}).`, "crowd", 120_000);
+    lastHumanCount = n;
   }
   const INVITED_MS = 5 * 60_000;   // someone @named a person: the facilitator lets that invitation stand
   function attendTo(fromId, ctx) {
@@ -1130,6 +1146,11 @@ export async function run(args) {
       if (sub === "off" || sub === "mute" || sub === "quiet") { muted = true; reply(`Muted — I'll stay quiet. Say \`/${CMD} on\` to bring me back.`, "agmute", 0); return true; }
       if (sub === "on" || sub === "unmute" || sub === "wake") { muted = false; reply(`Back on 👋 — \`/${CMD} help\` for what I do.`, "agmute", 0); return true; }
       if (role.name === "observer" && (sub === "status" || sub === "here" || sub === "ping" || sub === "")) { reply(gameStatusText(), "agstatus", 3_000); return true; }
+      // bareJoins roles: bare `/<cmd>` = "join in on what we've been saying".
+      if (sub === "" && role.bareJoins && advisor.enabled && recentMsgs.some((mm) => !/^\s*\//.test(mm.text))) {
+        bg(handleAsk(`(${nameOf(fromId)} said /${CMD} to bring you into the conversation. Take part: respond in your own voice to the recent messages in the room context, as a participant, in a few sentences. Don't restate them or introduce yourself.)`, fromId), "join");
+        return true;
+      }
       if (sub === "" || sub === "status" || sub === "here" || sub === "ping") return presenceReply();
       if (sub === "trust" || sub === "standing") { reply(standingText(), "agtrust", 15_000); return true; }
       if (sub === "health" || sub === "diag" || sub === "diagnostics") { reply(healthText(), "aghealth", 15_000); return true; }
@@ -1152,6 +1173,11 @@ export async function run(args) {
       if (sub === "games" || sub === "recorded") { reply(gamesListText(), "aggames", 5_000); return true; }
       if (sub === "summarize" || sub === "summary") { bg(handleGameSummarize(), "game summarize"); return true; }
       if (sub === "publish") { handleGamePublish(); return true; }
+      // bareJoins roles: `/<cmd> <anything else>` is a question, not a typo for help.
+      if (role.bareJoins && advisor.enabled && sub !== "help") {
+        const q = raw.replace(new RegExp(`^/{1,2}(?:${aliasAlt})\\b[\\s,:;.!-]*`, "i"), "").trim();
+        if (q) { bg(handleAsk(q, fromId), "ask"); return true; }
+      }
       reply(helpText(), "aghelp", 15_000); return true;   // `/facil help` and any unknown subcommand
     }
     if (bareNameRe.test(lc) || anyoneHereRe.test(lc)) return presenceReply();
@@ -1194,7 +1220,7 @@ export async function run(args) {
       `${TAG} signaling dropped` + (code ? ` (${code}${reason ? " " + reason : ""})` : "")),
     onReconnectScheduled: (ms) => console.warn(`${TAG} reconnecting in ${(ms / 1000).toFixed(1)}s`),
     onPeerJoined: (id) => { if (args.verbose) console.log(`${TAG} ${short(id)}… joining`); },
-    onPeerLeft: (id) => { present.delete(id); introduced.delete(id); agents.delete(id); nameAnnouncedAt.delete(id); mem?.forgetPeer?.(id); },
+    onPeerLeft: (id) => { present.delete(id); introduced.delete(id); agents.delete(id); nameAnnouncedAt.delete(id); mem?.forgetPeer?.(id); checkCrowd(); },
     onError: (e) => noteError("peer", e),
     onChannelOpen: (id) => { onChannelOpen(id); mem?.serveStateTo(id); },
     onMessage: (from, d) => { onMessage(from, d); void mem?.ingest(from, d); },
@@ -1341,6 +1367,7 @@ export async function run(args) {
         if (typeof d.agent === "string") { agents.set(from, d.agent.toLowerCase()); peer.pinNeighbor(from); }
         else peer.unpinNeighbor(from);
         introduceTo(from);   // a human just identified → self-introduce (skips agents/dups)
+        checkCrowd();
         if (!isAgentPeer(from) && !hasName(from)) setTimeout(() => maybeNamePrompt(from), 3_000);   // joined nameless → prompt
         break;
       case "chat": {
@@ -1356,6 +1383,9 @@ export async function run(args) {
         if (handleCommand(d.text, from)) break;
         for (const id of mctx.others) if (!isAgentPeer(id)) invitedAt.set(id, Date.now());
         if (mctx.toMe) attendTo(from, mctx);
+        else if (role.answerWhenAlone && !muted && !isAgentPeer(from) && !mctx.others.length && !mctx.ambiguous.length
+          && humansHere().length === 1 && QUESTION_RE.test(String(d.text ?? "")))
+          attendTo(from, { ...mctx, rest: String(d.text).trim() });   // alone with me: an unaddressed question is for me
         // collect normal chat into an active chaired deliberation (skip agents + slash-commands)
         if (chairCurrent() && !isAgentPeer(from)) {
           const txt = String(d.text ?? "");

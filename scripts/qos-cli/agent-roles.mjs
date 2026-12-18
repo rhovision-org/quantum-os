@@ -144,6 +144,12 @@ ROLES.jim = {
   // only what Jim approves joins its grounding.
   visitorMemory: true,
   // Speaks when spoken to: an intro once, then only `/jim ask`, `@jimbot` and `/ask`.
+  // Exception: while one person is alone with it, it answers their questions
+  // unaddressed; when a second person joins it says to use `/jim` (agent.mjs).
+  answerWhenAlone: true,
+  // Bare `/jim` invites it into the conversation: it responds to the recent
+  // messages (presence check moves to `/jim here`).
+  bareJoins: true,
   duties: {
     intro: true, greet: false, namePrompt: false, silentQuarter: false,
     dominator: false, discrepancy: false, stimulate: false, synthesize: false,
