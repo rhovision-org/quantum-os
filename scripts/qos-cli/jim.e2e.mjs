@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { QOSPeer } from "./qospeer.mjs";
 import { generateCapability } from "./zfa.mjs";
 import { run } from "./agent.mjs";
+import { VisitorMemory } from "./visitor-memory.mjs";
 
 const PORT = 4471;
 const ROOM = generateCapability("room");
@@ -31,15 +32,18 @@ writeFileSync(provider, `export default {
   name: "stub", describe: "test", keyEnv: null, defaultModel: null,
   unavailable() { return null; },
   async complete({ system, prompt }) {
+    if (/I knew Jim/.test(prompt) && !/about bicycles/.test(prompt)) return { text: "Thanks for telling me.\\nREMEMBER: Alice says Jim fixed her bicycle in 1975." };
+    const approved = /<approved-memories>[\\s\\S]*bicycle[\\s\\S]*<\\/approved-memories>/.test(system);
     const story = /<jims-story>[\\s\\S]*crystal radio[\\s\\S]*<\\/jims-story>/.test(system);
     const honest = /not Jim himself/.test(system);
     const missing = /could not be loaded/.test(system);
-    return { text: "stub story=" + story + " honest=" + honest + " missing=" + missing };
+    return { text: "stub story=" + story + " honest=" + honest + " missing=" + missing + " approved=" + approved };
   },
 };`);
 
+const states = {};
 const start = (name, source) => {
-  const state = mkdtempSync(join(dir, name + "-"));
+  const state = states[name] = mkdtempSync(join(dir, name + "-"));
   run({ signal: `ws://127.0.0.1:${PORT}`, room: ROOM, role: "jim", name, state, sources: [source], ai: true, aiBackend: provider, verbose: false })
     .catch((e) => { console.error("jim crashed:", e); process.exit(1); });
 };
@@ -86,6 +90,24 @@ try {
   r = await say("@lostbot where did you go to college?");
   ok(r.some((h) => h.who === "lostbot" && /missing=true/.test(h.text) && /story=false/.test(h.text)),
     "a bot whose source can't be read is told so, rather than left to guess");
+
+  // What visitors tell it about Jim waits for Jim's review.
+  r = await say("/jim remember Jim taught me to solder.");
+  ok(r.some((h) => h.who === "jimbot" && /review list/.test(h.text)), "/jim remember is acknowledged as queued for review");
+  await sleep(6_500);
+  r = await say("@jimbot I knew Jim in college.");
+  const told = r.filter((h) => h.who === "jimbot");
+  ok(told.some((h) => /Thanks for telling me/.test(h.text)) && !told.some((h) => /REMEMBER/.test(h.text)), "a REMEMBER: line is held back from the room");
+  const mem = new VisitorMemory(states.jimbot);
+  const pending = mem.list("pending");
+  ok(pending.length === 2 && pending.every((x) => x.from === "Alice"), "both memories wait as pending, credited to who said them");
+  await sleep(6_500);
+  r = await say("@jimbot anything about bicycles?");
+  ok(r.some((h) => h.who === "jimbot" && /approved=false/.test(h.text)), "a pending memory is not treated as fact");
+  for (const x of pending.filter((x) => /bicycle/.test(x.text))) mem.decide(x.id, "approved");
+  await sleep(6_500);
+  r = await say("@jimbot anything about bicycles now?");
+  ok(r.some((h) => h.who === "jimbot" && /approved=true/.test(h.text)), "once Jim approves it, it reaches the model without a restart");
 } finally {
   try { driver.disconnect(); } catch {}
   try { wss.close(); } catch {}

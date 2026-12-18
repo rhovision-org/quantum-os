@@ -210,7 +210,9 @@ export function makeAdvisor({ ai = false, backend = "anthropic", provider = null
     return skillText ? `${base}\n\n${skillText}` : base;
   };
   const sysBase = (mode) => {
-    const who = persona || DEFAULT_PERSONA;
+    // A persona may be a function, so grounding that changes while the agent runs
+    // (a person approving what visitors told it) is read on every call.
+    const who = (typeof persona === "function" ? persona() : persona) || DEFAULT_PERSONA;
     if (mode === "ask") return `${who}\n\n${askKnowledge(cmd, faucetActive)}`;
     if (mode === "optimize") return `${who}\n\n${optimizeKnowledge(cmd)}`;
     if (mode === "chair") return `${who}\n\n${chairKnowledge(cmd)}`;

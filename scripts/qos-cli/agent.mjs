@@ -40,6 +40,7 @@ import { createGameRecorder, compactForPrompt, trustWeightsFromGroups } from "./
 import { ROLES, DEFAULT_ROLE, resolveRole, dutiesOf, attendOf } from "./agent-roles.mjs";
 import { mentionContext } from "./mentions.mjs";
 import { loadPersonaSource, personaWithSource } from "./persona-source.mjs";
+import { VisitorMemory, splitRemember, withApprovedMemories } from "./visitor-memory.mjs";
 import { trustLevels, discreditedMembers, isMember, groupHasRatings, normalizeGroup, TRUST_MAX } from "./gov.mjs";
 import { MACROS } from "./rholang-macros.mjs";
 import { DEFAULT_CONFIG as REV_DEFAULT_CONFIG, revAddressOf, deployTerm as revDeployTerm } from "./rholang-client.mjs";
@@ -218,6 +219,7 @@ export async function run(args) {
   // leading `/` in some clients, and it can reach the room as literal text.
   const cmdRe = new RegExp(`^/{1,2}(?:${aliasAlt})\\b\\s*(\\w+)?`, "i");
   const askStripRe = new RegExp(`^/{1,2}(?:${aliasAlt})\\s+ask\\b\\s*`, "i");
+  const rememberStripRe = new RegExp(`^/{1,2}(?:${aliasAlt})\\s+(?:remember|tell)\\b\\s*`, "i");
   const optStripRe = new RegExp(`^/{1,2}(?:${aliasAlt})\\s+(?:optimize|opt)\\b\\s*`, "i");
   const chairStripRe = new RegExp(`^/{1,2}(?:${aliasAlt})\\s+(?:chair|deliberate)\\b\\s*`, "i");
   const gameStartStripRe = new RegExp(`^/{1,2}(?:${aliasAlt})\\s+(?:start|record|begin)\\b\\s*`, "i");
@@ -392,6 +394,12 @@ export async function run(args) {
     }
     if (!found) persona = `${role.persona}\n\nYour source text could not be loaded this run, so you know nothing specific about the person's life: say so, and do not guess.`;
   }
+  // What visitors tell a person-bot about the person waits on a review list;
+  // only what the person approves (visitor-memory.mjs, on this machine) is read
+  // into the persona, on every answer, so approving needs no restart.
+  const visitorMem = role.visitorMemory ? new VisitorMemory(args.state ?? "./.qos-agent") : null;
+  const basePersona = persona;
+  if (visitorMem) persona = () => withApprovedMemories(basePersona, visitorMem);
   const advisor = makeAdvisor({ ai: args.ai, backend: args.aiBackend, provider: aiProvider, skills, skillIndex: availableSkills, model: args.aiModel, persona, roleName: role.name, cmd: CMD, faucetActive: !!facilKey, log: console.log });
   const aiFailure = () => advisor.lastError
     ? `The AI backend did not answer — ${advisor.lastError.slice(0, 240)}.`
@@ -816,12 +824,33 @@ export async function run(args) {
       reply(`I can answer basics about QuantumOS and group decisions without AI, but that one needs AI mode — start me with \`--ai\` and a provider (\`--ai-backend claude-code\` for a Claude plan, \`deepseek\` with \`DEEPSEEK_API_KEY\`, or \`ANTHROPIC_API_KEY\`). Try \`/${CMD} ask what is /poll\` or \`/${CMD} help\` for commands.`, "asknoai", 20_000);
       return;
     }
-    const text = await advisor.advise("ask", { question: q, transcript: recentMsgs.slice(-12).map((mm) => ({ name: mm.name, text: mm.text })) });
+    let text = await advisor.advise("ask", { question: q, transcript: recentMsgs.slice(-12).map((mm) => ({ name: mm.name, text: mm.text })) });
+    if (text && visitorMem) {
+      const { said, remember } = splitRemember(text);
+      const queued = remember.map((t) => queueMemory(t, fromId)).filter((r) => r.ok);
+      text = said || (queued.length ? `Thank you — I've put that on ${personName()}'s review list. I won't treat it as true until he approves it.` : "");
+    }
     if (text) { reply(text, null, 0); return; }
     // Never degrade to "I don't have a good answer" with no reason: every null
     // from the advisor is a backend/no-answer event, and aiFailure() names it
     // (including "returned no answer" when the model literally replied NONE).
     reply(`${aiFailure()} I can still answer basics about QuantumOS and group decisions; try \`/${CMD} ask what is /poll\` or \`/${CMD} help\`.`, null, 0);
+  }
+  const personName = () => role.name === "jimbot" ? "Jim" : "the person";
+  function queueMemory(text, fromId) {
+    const r = visitorMem.add({ from: fromId ? nameOf(fromId) : "someone", text });
+    console.log(`${TAG} memory ${r.ok ? `queued ${r.item.id}` : `not queued (${r.why})`}: ${String(text).slice(0, 120)}`);
+    return r;
+  }
+  // `/<cmd> remember <text>`: put something on the review list without the model.
+  function handleRemember(text, fromId) {
+    if (!visitorMem) { reply(`I don't keep memories — that's for a bot that speaks for a person.`, "agremno", 15_000); return; }
+    if (!text) { reply(`Tell me something about ${personName()} with \`/${CMD} remember <what you know>\`. It goes on his review list; I treat it as true only once he approves it.`, "agremhelp", 12_000); return; }
+    const r = queueMemory(text, fromId);
+    const who = fromId ? nameOf(fromId) : "friend";
+    if (r.ok) reply(`Thank you, ${who} — that's on ${personName()}'s review list. I won't treat it as true until he approves it.`, null, 0);
+    else if (r.why === "already on the list") reply(`Thanks, ${who} — that one is already on ${personName()}'s list.`, null, 0);
+    else reply(`I couldn't keep that one (${r.why}).`, null, 0);
   }
   // Facilitate one step of a collective-optimization round (the room as a quantum-
   // annealing-style optimizer). Stateless: re-reads the recent discussion each call,
@@ -1105,6 +1134,7 @@ export async function run(args) {
       if (sub === "trust" || sub === "standing") { reply(standingText(), "agtrust", 15_000); return true; }
       if (sub === "health" || sub === "diag" || sub === "diagnostics") { reply(healthText(), "aghealth", 15_000); return true; }
       if (sub === "list" || sub === "log" || sub === "history" || sub === "transcript") { listReply(); return true; }
+      if (sub === "remember" || sub === "tell") { handleRemember(raw.replace(rememberStripRe, "").trim(), fromId); return true; }
       if (sub === "ask") { bg(handleAsk(raw.replace(askStripRe, "").trim(), fromId), "ask"); return true; }
       if (sub === "play" || sub === "move") { bg(handlePlay(raw.replace(playStripRe, "").trim(), fromId), "play"); return true; }
       if (sub === "skills" || sub === "skill") { reply(skillsText(), "agskills", 5_000); return true; }
