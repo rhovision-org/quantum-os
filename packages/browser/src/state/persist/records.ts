@@ -54,8 +54,20 @@ function looksLikeEnvelope(value: unknown): value is { v: number; kind?: string;
   return isObject(value) && typeof value.v === "number" && Number.isSafeInteger(value.v) && value.v >= 0;
 }
 
-function quarantine<T>(storage: StorageLike, spec: RecordSpec<T>, raw: string, reason: string): LoadRecordResult<T> {
+function quarantine<T>(
+  storage: StorageLike,
+  spec: RecordSpec<T>,
+  raw: string,
+  reason: string,
+  write: boolean,
+): LoadRecordResult<T> {
   const qKey = quarantineKeyFor(spec.key);
+  if (!write) {
+    // Validation-only read: report the corruption without writing a quarantine
+    // copy or removing the primary record. A caller that owns a lock performs
+    // the actual quarantine under that lock.
+    return { status: "quarantined", reason, quarantineKey: qKey };
+  }
   let saved = false;
   try {
     const body = JSON.stringify({
@@ -82,6 +94,12 @@ export interface LoadRecordOptions {
    * read-modify-write path persists the migration.
    */
   persistMigration?: boolean;
+  /**
+   * On corrupt/invalid/legacy-unmigratable data, write a quarantine copy and
+   * remove the primary key. Validation-only reads set this false so they never
+   * mutate storage; the owning lock path performs the quarantine instead.
+   */
+  quarantineWrites?: boolean;
 }
 
 export function loadRecord<T>(
@@ -101,7 +119,7 @@ export function loadRecord<T>(
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    return quarantine(storage, spec, raw, `invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    return quarantine(storage, spec, raw, `invalid JSON: ${error instanceof Error ? error.message : String(error)}`, options.quarantineWrites !== false);
   }
 
   let version: number;
@@ -112,7 +130,7 @@ export function loadRecord<T>(
     envelopeKind = parsed.kind;
     data = parsed.data;
     if (envelopeKind !== undefined && envelopeKind !== spec.kind) {
-      return quarantine(storage, spec, raw, `kind mismatch: expected ${spec.kind}, got ${String(envelopeKind)}`);
+      return quarantine(storage, spec, raw, `kind mismatch: expected ${spec.kind}, got ${String(envelopeKind)}`, options.quarantineWrites !== false);
     }
   } else {
     // Legacy plain value: treated as version 0.
@@ -123,7 +141,7 @@ export function loadRecord<T>(
   if (version > spec.version) {
     const reason = `record version ${version} is newer than supported ${spec.version}`;
     if ((spec.newerPolicy ?? "preserve") === "quarantine") {
-      return quarantine(storage, spec, raw, reason);
+      return quarantine(storage, spec, raw, reason, options.quarantineWrites !== false);
     }
     return { status: "newer", reason, version };
   }
@@ -132,18 +150,18 @@ export function loadRecord<T>(
   while (version < spec.version) {
     const migrate = spec.migrations[version];
     if (!migrate) {
-      return quarantine(storage, spec, raw, `no migration from version ${version}`);
+      return quarantine(storage, spec, raw, `no migration from version ${version}`, options.quarantineWrites !== false);
     }
     try {
       data = migrate(data);
     } catch (error) {
-      return quarantine(storage, spec, raw, `migration from version ${version} failed: ${error instanceof Error ? error.message : String(error)}`);
+      return quarantine(storage, spec, raw, `migration from version ${version} failed: ${error instanceof Error ? error.message : String(error)}`, options.quarantineWrites !== false);
     }
     version++;
   }
 
   if (!spec.validate(data)) {
-    return quarantine(storage, spec, raw, "record failed validation");
+    return quarantine(storage, spec, raw, "record failed validation", options.quarantineWrites !== false);
   }
 
   if (originalVersion !== spec.version && options.persistMigration !== false) {

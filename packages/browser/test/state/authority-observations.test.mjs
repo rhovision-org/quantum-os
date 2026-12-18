@@ -189,18 +189,79 @@ await runner.test("persistence failure before release prevents signing and leave
   assertEqual(ok.nonce, 1);
 });
 
-await runner.test("newer authority record is preserved read-only; corrupt record quarantines", async () => {
+await runner.test("newer authority record is preserved read-only; corrupt record quarantines under lock and refuses until recovery", async () => {
   const newerRaw = JSON.stringify({ v: 4, kind: AUTHORITY_RECORD_KIND, data: { keys: {}, reservations: [] } });
   const storage = new FaultyStorage({ "qos-signing-authority": newerRaw });
   const auth = makeAuthority(storage);
   assertEqual(auth.loadStatus, "newer");
   await assertRejects(() => auth.setSecret(SECRET_A), /read-only|newer/, "write refused");
 
-  const corrupt = new FaultyStorage({ "qos-signing-authority": "{bad" });
-  const q = makeAuthority(corrupt);
+  const corruptRaw = "{bad";
+  const corrupt = new FaultyStorage({ "qos-signing-authority": corruptRaw });
+  const writesBefore = corrupt.writes;
+  const locks = fakeLocks();
+  // Record storage repairs in the same event log as lock acquire/release so
+  // the test can assert quarantine happened inside the authority lease.
+  const originalSet = corrupt.setItem.bind(corrupt);
+  corrupt.setItem = (key, value) => { locks.log.push(`set:${key}`); return originalSet(key, value); };
+  const originalRemove = corrupt.removeItem.bind(corrupt);
+  corrupt.removeItem = (key) => { locks.log.push(`remove:${key}`); return originalRemove(key); };
+  const q = makeAuthority(corrupt, makeClock(100), { locks });
   assertEqual(q.loadStatus, "quarantined");
-  await q.setSecret(SECRET_A);
-  assert(corrupt.getItem("qos-signing-authority:quarantine") !== null, "corrupt record kept");
+  assert(/invalid JSON/.test(q.loadReason ?? ""), "validation-only read reports the corruption");
+  // Ordinary reads must be side-effect-free: no quarantine write, no removal,
+  // no migration write, and no secret/reservations from a corrupt record.
+  assertEqual(q.secret, undefined);
+  assertEqual(q.hasSecret(), false);
+  assertEqual(q.reservations, []);
+  assertEqual(q.unresolved(), []);
+  assertEqual(corrupt.writes, writesBefore, "validation-only reads do not write storage");
+  assertEqual(corrupt.getItem("qos-signing-authority"), corruptRaw, "corrupt primary preserved by reads");
+  assertEqual(corrupt.getItem("qos-signing-authority:quarantine"), null, "no quarantine written by reads");
+
+  // A locked mutation quarantines the corrupt primary under the authority lock
+  // and refuses the mutation (never treats the record as a fresh ledger).
+  await assertRejects(() => q.setSecret(SECRET_A), /quarantined/, "key change refused while corrupt");
+  assert(locks.log.some((x) => x.startsWith("acquire:")), "quarantine ran under the authority lock");
+  assert(locks.log.some((x) => x.startsWith("release:")), "authority lock released");
+  assertEqual(corrupt.getItem("qos-signing-authority"), null, "corrupt primary moved under lock");
+  assert(corrupt.getItem("qos-signing-authority:quarantine") !== null, "corrupt record kept in quarantine");
+  const acquireAt = locks.log.findIndex((x) => x.startsWith("acquire:"));
+  const releaseAt = locks.log.findLastIndex((x) => x.startsWith("release:"));
+  const quarantineSetAt = locks.log.indexOf("set:qos-signing-authority:quarantine");
+  const primaryRemoveAt = locks.log.indexOf("remove:qos-signing-authority");
+  assert(acquireAt >= 0 && acquireAt < quarantineSetAt && quarantineSetAt < releaseAt,
+    "quarantine write occurs inside the authority lock");
+  assert(acquireAt < primaryRemoveAt && primaryRemoveAt < releaseAt,
+    "corrupt primary removal occurs inside the authority lock");
+
+  // A fresh authority (or reloaded tab) sees the quarantine artifact and
+  // refuses signing/key changes until explicit recovery.
+  const fresh = makeAuthority(corrupt, makeClock(100), { locks });
+  assertEqual(fresh.loadStatus, "quarantined");
+  const freshWrites = corrupt.writes;
+  assertEqual(fresh.secret, undefined);
+  assertEqual(fresh.reservations, []);
+  assertEqual(corrupt.writes, freshWrites, "reads after quarantine are nonmutating");
+  await assertRejects(() => fresh.setSecret(SECRET_A), /quarantined|explicit recovery/, "fresh authority refuses key change");
+  let signed = false;
+  await assertRejects(
+    () => fresh.reserveAndSign({ nodeUrl: "https://a", shard: "/root", slotNonce: 0 }, () => { signed = true; return 1; }),
+    /quarantined|explicit recovery/,
+    "fresh authority refuses signing",
+  );
+  assertEqual(signed, false, "signer callback never ran while quarantined");
+
+  // Explicit recovery clears the quarantine under the lock; only then may a
+  // key be set and a reservation allocated.
+  const recovered = await fresh.recoverQuarantined();
+  assertEqual(recovered.recovered, true);
+  assert(typeof recovered.raw === "string" && recovered.raw.includes("{bad"), "explicit recovery returns the discarded raw evidence");
+  assertEqual(corrupt.getItem("qos-signing-authority:quarantine"), null, "quarantine cleared by explicit recovery");
+  await fresh.setSecret(SECRET_A);
+  assertEqual(fresh.secret, SECRET_A);
+  const ok = await fresh.reserveAndSign({ nodeUrl: "https://a", shard: "/root", slotNonce: 0 }, (secret, nonce) => nonce);
+  assertEqual(ok.nonce, 1);
 });
 
 await runner.test("serialized() preserves order across async operations", async () => {

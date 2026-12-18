@@ -13,7 +13,7 @@
 // per-tab queue.
 
 import {
-  loadRecord, saveRecord, type RecordSpec, type StorageLike,
+  loadRecord, saveRecord, quarantineKeyFor, type RecordSpec, type StorageLike,
 } from "../state/persist/records.js";
 import {
   browserLockManager, withExclusiveLease, type LockManagerLike,
@@ -198,13 +198,21 @@ export interface SignedReservation<T> {
 
 export class SigningAuthority {
   readonly keyId: string;
-  readonly loadStatus: "ok" | "empty" | "quarantined" | "newer" | "unavailable";
-  readonly loadReason: string | undefined;
+  private _loadStatus: "ok" | "empty" | "quarantined" | "newer" | "unavailable";
+  private _loadReason: string | undefined;
   private state: SigningAuthorityState;
   private readonly record: RecordSpec<SigningAuthorityState>;
   private readonly now: () => number;
   private readonly idSource: IdSource;
   private readonly locks: LockManagerLike | null;
+
+  get loadStatus(): "ok" | "empty" | "quarantined" | "newer" | "unavailable" {
+    return this._loadStatus;
+  }
+
+  get loadReason(): string | undefined {
+    return this._loadReason;
+  }
 
   constructor(private readonly options: AuthorityOptions) {
     this.keyId = options.keyId ?? DEFAULT_KEY_ID;
@@ -214,12 +222,13 @@ export class SigningAuthority {
     this.record = authorityRecordSpec({ key: options.recordKey, now: this.now });
     let loaded;
     try {
-      loaded = loadRecord(options.storage, this.record, { persistMigration: false });
+      // Validation-only read: never migrate, quarantine, or remove anything.
+      loaded = loadRecord(options.storage, this.record, { persistMigration: false, quarantineWrites: false });
     } catch (error) {
       loaded = { status: "unavailable" as const, reason: error instanceof Error ? error.message : String(error) };
     }
     let state = emptyAuthorityState();
-    let status: SigningAuthority["loadStatus"];
+    let status: "ok" | "empty" | "quarantined" | "newer" | "unavailable";
     let reason: string | undefined;
     switch (loaded.status) {
       case "ok": status = "ok"; state = loaded.value; break;
@@ -228,28 +237,71 @@ export class SigningAuthority {
       case "newer": status = "newer"; reason = loaded.reason; break;
       case "unavailable": status = "unavailable"; reason = loaded.reason; break;
     }
-    this.loadStatus = status;
-    this.loadReason = reason;
+    let quarantinePresent = false;
+    try {
+      quarantinePresent = options.storage.getItem(quarantineKeyFor(this.record.key)) !== null;
+    } catch {
+      /* storage read error is already reflected by loadRecord */
+    }
+    if (quarantinePresent) {
+      // A quarantined authority is never treated as an empty/fresh ledger.
+      status = "quarantined";
+      reason = loaded.status === "quarantined"
+        ? loaded.reason
+        : "unresolved signing-authority quarantine; explicit recovery required";
+      state = emptyAuthorityState();
+    }
+    this._loadStatus = status;
+    this._loadReason = reason;
     this.state = state;
   }
 
-  /** Read the latest committed record for display/config reads. */
+  /** Read the latest committed record for display/config reads without writing. */
   private readSnapshot(): SigningAuthorityState {
+    let loaded;
     try {
-      const loaded = loadRecord(this.options.storage, this.record, { persistMigration: false });
-      if (loaded.status === "ok") {
-        this.state = loaded.value;
-      } else if (loaded.status === "empty") {
-        this.state = emptyAuthorityState();
-      }
+      loaded = loadRecord(this.options.storage, this.record, { persistMigration: false, quarantineWrites: false });
     } catch {
       // Keep the last known snapshot when storage is temporarily unavailable.
+      return this.state;
+    }
+    let quarantinePresent = false;
+    try {
+      quarantinePresent = this.options.storage.getItem(quarantineKeyFor(this.record.key)) !== null;
+    } catch {
+      // A read failure is handled as unavailable below.
+    }
+    if (quarantinePresent || loaded.status === "quarantined") {
+      this.state = emptyAuthorityState();
+      return this.state;
+    }
+    if (loaded.status === "ok") {
+      this.state = loaded.value;
+    } else if (loaded.status === "empty") {
+      this.state = emptyAuthorityState();
     }
     return this.state;
   }
 
   /** Load the latest committed record inside the lock, refusing unsafe states. */
   private readLive(): SigningAuthorityState {
+    const qKey = quarantineKeyFor(this.record.key);
+    let quarantinePresent: boolean;
+    try {
+      quarantinePresent = this.options.storage.getItem(qKey) !== null;
+    } catch (error) {
+      throw new Error(`signing authority storage unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (quarantinePresent) {
+      // An earlier locked repair quarantined the record. Refuse signing/key
+      // mutations until recoverQuarantined() explicitly resolves it.
+      this.state = emptyAuthorityState();
+      this._loadStatus = "quarantined";
+      this._loadReason = "quarantine artifact present; explicit recovery required";
+      throw new Error("signing authority record is quarantined; explicit recovery required before signing or key changes");
+    }
+    // Called only from inside the origin-wide lock: migration/quarantine
+    // repairs are serialized with allocation and key changes.
     const loaded = loadRecord(this.options.storage, this.record);
     switch (loaded.status) {
       case "ok":
@@ -259,10 +311,17 @@ export class SigningAuthority {
         this.state = emptyAuthorityState();
         return this.state;
       case "quarantined":
-        throw new Error(`signing authority record is quarantined: ${loaded.reason}`);
+        this.state = emptyAuthorityState();
+        this._loadStatus = "quarantined";
+        this._loadReason = loaded.reason;
+        throw new Error(`signing authority record is quarantined (${loaded.reason}); explicit recovery required before signing or key changes`);
       case "newer":
+        this._loadStatus = "newer";
+        this._loadReason = loaded.reason;
         throw new Error(`signing authority record is newer (version ${loaded.version}); refusing to overwrite`);
       case "unavailable":
+        this._loadStatus = "unavailable";
+        this._loadReason = loaded.reason;
         throw new Error(`signing authority storage unavailable: ${loaded.reason}`);
     }
   }
@@ -281,6 +340,73 @@ export class SigningAuthority {
     return withExclusiveLease(this.record.key, async () => {
       const current = this.readLive();
       return fn(current);
+    }, { locks: this.locks });
+  }
+
+  /**
+   * Explicit recovery from a quarantined/corrupt record. Runs under the same
+   * origin-wide lock as signing and key changes. The corrupt primary (if still
+   * present) is quarantined under the lock, the quarantine artifact is cleared,
+   * and the returned raw value is the evidence the caller chose to discard.
+   * Signing and key changes remain refused until this is called.
+   */
+  async recoverQuarantined(): Promise<{ recovered: boolean; raw?: string; reason?: string }> {
+    return withExclusiveLease(this.record.key, async () => {
+      const storage = this.options.storage;
+      const qKey = quarantineKeyFor(this.record.key);
+      const primaryRaw = storage.getItem(this.record.key);
+      const quarantineRaw = storage.getItem(qKey);
+      if (primaryRaw === null && quarantineRaw === null) {
+        this.state = emptyAuthorityState();
+        this._loadStatus = "empty";
+        this._loadReason = undefined;
+        return { recovered: false };
+      }
+      if (primaryRaw !== null) {
+        const pure = loadRecord(storage, this.record, { persistMigration: false, quarantineWrites: false });
+        switch (pure.status) {
+          case "ok":
+            if (quarantineRaw === null) return { recovered: false };
+            storage.removeItem?.(qKey);
+            this.state = pure.value;
+            this._loadStatus = "ok";
+            this._loadReason = undefined;
+            return { recovered: true, raw: quarantineRaw };
+          case "empty":
+            if (quarantineRaw === null) return { recovered: false };
+            storage.removeItem?.(qKey);
+            this.state = emptyAuthorityState();
+            this._loadStatus = "empty";
+            this._loadReason = undefined;
+            return { recovered: true, raw: quarantineRaw };
+          case "quarantined": {
+            let raw = quarantineRaw;
+            if (raw === null) {
+              const moved = loadRecord(storage, this.record, { persistMigration: true, quarantineWrites: true });
+              raw = storage.getItem(qKey);
+              if (moved.status !== "quarantined" || raw === null) {
+                throw new Error(`failed to quarantine corrupt signing authority record during recovery: ${moved.status}`);
+              }
+            } else {
+              storage.removeItem?.(this.record.key);
+            }
+            storage.removeItem?.(qKey);
+            this.state = emptyAuthorityState();
+            this._loadStatus = "empty";
+            this._loadReason = undefined;
+            return { recovered: true, raw, reason: pure.reason };
+          }
+          case "newer":
+            throw new Error(`signing authority record is newer (version ${pure.version}); refusing recovery overwrite`);
+          case "unavailable":
+            throw new Error(`signing authority storage unavailable: ${pure.reason}`);
+        }
+      }
+      if (quarantineRaw !== null) storage.removeItem?.(qKey);
+      this.state = emptyAuthorityState();
+      this._loadStatus = "empty";
+      this._loadReason = undefined;
+      return { recovered: true, ...(quarantineRaw !== null ? { raw: quarantineRaw } : {}) };
     }, { locks: this.locks });
   }
 

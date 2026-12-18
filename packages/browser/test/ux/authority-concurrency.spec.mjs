@@ -37,6 +37,29 @@ window.__qosAuthorityHarness = {
     create();
   },
   hasWebLocks() { return !!(navigator.locks && typeof navigator.locks.request === "function"); },
+  storageState() {
+    return {
+      primary: localStorage.getItem("qos-signing-authority"),
+      quarantine: localStorage.getItem("qos-signing-authority:quarantine"),
+    };
+  },
+  read() {
+    const authority = window.__qosAuthority;
+    return {
+      loadStatus: authority.loadStatus,
+      loadReason: authority.loadReason,
+      secret: authority.secret ?? null,
+      reservations: authority.reservations.map((r) => ({ ...r })),
+      unresolved: authority.unresolved().map((r) => ({ ...r })),
+    };
+  },
+  async recover() {
+    try {
+      return { ok: true, result: await window.__qosAuthority.recoverQuarantined() };
+    } catch (error) {
+      return { ok: false, error: error.message };
+    }
+  },
   async setSecret(secretHex) {
     try {
       await window.__qosAuthority.setSecret(secretHex);
@@ -316,6 +339,65 @@ test("authority operation IDs and key changes stay safe across tabs and reload",
     expect(finalRecord.data.reservations).toHaveLength(4);
     const finalSnapshot = await snapshot(pageA);
     expect(finalSnapshot.secret).toBeUndefined();
+  } finally {
+    await context.close();
+  }
+});
+
+test("authority corrupt record reads are nonmutating and quarantine refuses until explicit recovery", async ({ browser }) => {
+  const { context, pageA, pageB } = await openTabs(browser);
+  try {
+    await clear(pageA);
+    await pageA.evaluate(() => {
+      localStorage.setItem("qos-signing-authority", "{bad");
+      localStorage.removeItem("qos-signing-authority:quarantine");
+    });
+    await Promise.all([create(pageA), create(pageB)]);
+
+    const before = await pageA.evaluate(() => window.__qosAuthorityHarness.storageState());
+    for (const page of [pageA, pageB]) {
+      const read = await page.evaluate(() => window.__qosAuthorityHarness.read());
+      expect(read.loadStatus).toBe("quarantined");
+      expect(read.secret).toBeNull();
+      expect(read.reservations).toEqual([]);
+      expect(read.unresolved).toEqual([]);
+      const after = await page.evaluate(() => window.__qosAuthorityHarness.storageState());
+      expect(after).toEqual(before);
+    }
+
+    const options = { nodeUrl: "https://node.example", shard: "/root", slotNonce: 0 };
+    const deniedA = await reserve(pageA, options, 0);
+    expect(deniedA.ok).toBe(false);
+    expect(deniedA.error).toMatch(/quarantined/);
+    expect(deniedA.calls).toBe(0);
+    const afterLocked = await pageA.evaluate(() => window.__qosAuthorityHarness.storageState());
+    expect(afterLocked.primary).toBeNull();
+    expect(afterLocked.quarantine).toContain("{bad");
+
+    // Reloading the other tab does not turn the quarantine into a fresh ledger.
+    await pageB.reload({ waitUntil: "domcontentloaded" });
+    await create(pageB);
+    const setB = await setSecret(pageB, SECRET_A);
+    expect(setB.ok).toBe(false);
+    expect(setB.error).toMatch(/quarantined|explicit recovery/);
+    const deniedB = await reserve(pageB, options, 0);
+    expect(deniedB.ok).toBe(false);
+    expect(deniedB.calls).toBe(0);
+    expect(deniedB.error).toMatch(/quarantined|explicit recovery/);
+
+    // Explicit recovery under the lock clears quarantine and returns the discarded raw evidence.
+    const recovered = await pageB.evaluate(() => window.__qosAuthorityHarness.recover());
+    expect(recovered.ok).toBe(true);
+    expect(recovered.result.recovered).toBe(true);
+    expect(recovered.result.raw).toContain("{bad");
+    expect((await pageB.evaluate(() => window.__qosAuthorityHarness.storageState())).quarantine).toBeNull();
+    expect((await setSecret(pageB, SECRET_A)).ok).toBe(true);
+    const next = await reserve(pageB, options, 0);
+    expect(next.ok).toBe(true);
+    expect(next.calls).toBe(1);
+    const final = await record(pageB);
+    expect(final.data.keys.deploy.secretHex).toBe(SECRET_A);
+    expect(final.data.reservations).toHaveLength(1);
   } finally {
     await context.close();
   }
