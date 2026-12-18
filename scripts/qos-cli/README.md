@@ -401,9 +401,10 @@ proactive duties it performs.
 **The Jim bot (`--role jim`).** A role that speaks for a real person: Jim
 Whitescarver, in the first person, from his own story. Its persona is grounded in
 a **source** (`persona-source.mjs`) — by default his
-[MyStory.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyStory.md),
-fetched at startup so a restart picks up new chapters, and cached in `--state` for
-when it can't be fetched; `--source <path|url>` points it elsewhere. It says it is
+[MyStory.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyStory.md)
+and the pages of his website (jimscarver.com's Current Work, including the
+[Jimbot](https://jimscarver.com/view/jimbot/) page), fetched at startup so a restart picks up new chapters, and cached in `--state` for
+when it can't be fetched; `--source <path|url>` (repeatable) points it elsewhere. It says it is
 a bot whenever asked, states life facts only from the source, never promises,
 votes or pays on Jim's behalf, and — with no readable source — says it knows
 nothing of his life rather than guessing. It introduces itself once and then speaks

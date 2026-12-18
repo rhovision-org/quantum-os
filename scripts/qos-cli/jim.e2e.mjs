@@ -40,7 +40,7 @@ writeFileSync(provider, `export default {
 
 const start = (name, source) => {
   const state = mkdtempSync(join(dir, name + "-"));
-  run({ signal: `ws://127.0.0.1:${PORT}`, room: ROOM, role: "jim", name, state, source, ai: true, aiBackend: provider, verbose: false })
+  run({ signal: `ws://127.0.0.1:${PORT}`, room: ROOM, role: "jim", name, state, sources: [source], ai: true, aiBackend: provider, verbose: false })
     .catch((e) => { console.error("jim crashed:", e); process.exit(1); });
 };
 start("jimbot", story);

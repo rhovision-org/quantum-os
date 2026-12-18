@@ -97,8 +97,9 @@ Options:
                      or a path to your own .md (skills/README.md). Repeatable or
                      comma-separated. Players use \`/<cmd> play <move>\`. Needs --ai.
   --source <s>       A file path or http(s) URL whose text grounds the role's
-                     persona (the jim role defaults to Jim's MyStory.md). Read
-                     at startup and cached in --state for when it can't be.
+                     persona; repeatable (the jim role defaults to Jim's
+                     MyStory.md and his website's pages). Read at startup and
+                     cached in --state for when it can't be.
   --fork-of <id>     Set by a fork grant when this agent is a copy started for
                      another room (fork-host.mjs). A copy gives no grants itself.
                      The owner capability comes from QOS_AGENT_OWNER (env), set by
@@ -155,7 +156,7 @@ export function parseArgs(argv) {
     else if (x === "--ai-model") a.aiModel = argv[++i];
     else if (x === "--skill") (a.skills ??= []).push(...String(argv[++i] ?? "").split(",").map((v) => v.trim()).filter(Boolean));
     else if (x === "--about") a.about = argv[++i];
-    else if (x === "--source") a.source = argv[++i];
+    else if (x === "--source") (a.sources ??= []).push(argv[++i]);
     else if (x === "--turn") a.turn = true;
     else if (x === "--key") a.key = argv[++i];
     else if (x === "--faucet-http") a.faucetHttp = Number(argv[++i]);
@@ -378,16 +379,18 @@ export async function run(args) {
   // A role that speaks for a real person grounds its persona in that person's own
   // writing (persona-source.mjs). No readable source → it says so rather than guess.
   let persona = role.persona;
-  const sourceSpec = args.source ?? role.source;
-  if (sourceSpec) {
-    const src = await loadPersonaSource(sourceSpec, { cacheFile: path.join(args.state ?? "./.qos-agent", "persona-source.md"), log: console.log });
-    if (src) {
-      persona = personaWithSource(role.persona, src, role.sourceLabel ?? "source");
-      console.log(`${TAG} persona source: ${sourceSpec} (${src.from}, ${src.text.length} chars${src.truncated ? ", cut" : ""})`);
-    } else {
-      persona = `${role.persona}\n\nYour source text could not be loaded this run, so you know nothing specific about the person's life: say so, and do not guess.`;
-      console.log(`${TAG} persona source ${sourceSpec} unavailable — answering without it`);
+  const sourceSpecs = args.sources?.length ? args.sources : [].concat(role.source ?? []);
+  if (sourceSpecs.length) {
+    const label = role.sourceLabel ?? "source";
+    let found = 0;
+    for (const [i, spec] of sourceSpecs.entries()) {
+      const src = await loadPersonaSource(spec, { cacheFile: path.join(args.state ?? "./.qos-agent", `persona-source-${i}.md`), log: console.log });
+      if (!src) { console.log(`${TAG} persona source ${spec} unavailable — answering without it`); continue; }
+      persona = personaWithSource(persona, src, label);
+      found++;
+      console.log(`${TAG} persona source: ${spec} (${src.from}, ${src.text.length} chars${src.truncated ? ", cut" : ""})`);
     }
+    if (!found) persona = `${role.persona}\n\nYour source text could not be loaded this run, so you know nothing specific about the person's life: say so, and do not guess.`;
   }
   const advisor = makeAdvisor({ ai: args.ai, backend: args.aiBackend, provider: aiProvider, skills, skillIndex: availableSkills, model: args.aiModel, persona, roleName: role.name, cmd: CMD, faucetActive: !!facilKey, log: console.log });
   const aiFailure = () => advisor.lastError
