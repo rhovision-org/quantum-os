@@ -17,6 +17,7 @@ export const AGENT_ROLES: ReadonlyArray<{ role: string; what: string }> = [
   { role: "scribe", what: "keeps notes and summarizes" },
   { role: "greeter", what: "welcomes newcomers and asks their names, nothing more" },
   { role: "observer", what: "records live games (/observer start … stop)" },
+  { role: "jim", what: "the Jim bot: answers as Jim Whitescarver from his own story and writing, and says it is a bot" },
 ];
 
 /**

@@ -198,6 +198,7 @@ node dyncap.selftest.mjs # dyncap: sign→verify chain, canonicalization, fork d
 node facilitator-faq.mjs --selftest          # /facil ask answers QOS/decision basics without AI
 node facilitator-advisor.selftest.mjs        # advisor failures surface (incl. a Claude session limit)
 node skills.selftest.mjs                     # activity skills parse, load by name/path, reach the advisor's prompt
+node persona-source.mjs --selftest           # a role's grounding text: file, URL, cache fallback, never a guess
 node skill-play.e2e.mjs                      # an agent with a skill answers /greeter rules and /greeter play over a relay
 node fork-host.selftest.mjs                  # fork grants: owner check, use limits, expiry, revoke + stop, restart
 node fork.e2e.mjs                            # a real fork: the owner's grant, a request from outside, a copy in room B, revoke stop
@@ -234,6 +235,7 @@ and checks the replies (and, for the observer, the files it writes):
 ```bash
 node list-cmd.e2e.mjs    # `/scribe list N` — the room's screen history
 node mentions.e2e.mjs    # `@skeptic` / `@scribe` in plain chat: each robot reads the mention for its own role (#341)
+node jim.e2e.mjs         # the Jim bot: its story reaches the model, it answers only when addressed, a missing story is said aloud
 node mentions.mjs --selftest   # the `@name` parser: word boundaries, ambiguity, lemmas, code, emails
 node cooperative-closure-experiment.mjs --selftest   # #354 experiment harness: frozen bank, arms A–D, E unavailable (docs/cooperative-closure-experiment.md)
 node history.e2e.mjs    # a joiner is handed the conversation the facilitator heard (sync-chat)
@@ -391,10 +393,23 @@ needs a certificate of its own there.
 nudges, dis/agreement synthesis), `scribe` (quietly tracks decisions, offers to
 record them as `/lemma`), `greeter` (welcomes newcomers, helps set a name), and
 `skeptic` (surfaces the unexamined assumption and asks for evidence before the group
-closes — the Room Best Practices Skeptic), and `observer` (records a live game —
-see below — and never steers). Each role picks a default name, a command
-prefix (`/facil`, `/scribe`, `/greeter`, `/skeptic`, `/observer`), an AI persona, and which
-proactive duties it performs. `facilitator.mjs` remains as a
+closes — the Room Best Practices Skeptic), `observer` (records a live game —
+see below — and never steers), and `jim` (below). Each role picks a default name, a command
+prefix (`/facil`, `/scribe`, `/greeter`, `/skeptic`, `/observer`, `/jim`), an AI persona, and which
+proactive duties it performs.
+
+**The Jim bot (`--role jim`).** A role that speaks for a real person: Jim
+Whitescarver, in the first person, from his own story. Its persona is grounded in
+a **source** (`persona-source.mjs`) — by default his
+[MyStory.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyStory.md),
+fetched at startup so a restart picks up new chapters, and cached in `--state` for
+when it can't be fetched; `--source <path|url>` points it elsewhere. It says it is
+a bot whenever asked, states life facts only from the source, never promises,
+votes or pays on Jim's behalf, and — with no readable source — says it knows
+nothing of his life rather than guessing. It introduces itself once and then speaks
+only when addressed (`/jim ask …`, `@jimbot …`, `/ask`), and with `--ai` every
+question goes to the model in his voice rather than the canned FAQ. Needs `--ai`
+to be more than an intro: `node agent.mjs --room <cap> --role jim --ai --ai-backend claude-code`. `facilitator.mjs` remains as a
 thin back-compat shim (`--role facilitator`, historical `--state ./.qos-facilitator`).
 
 **Recording a live game (`--role observer`).** An observer is a perspective, not a
