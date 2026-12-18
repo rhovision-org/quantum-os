@@ -611,6 +611,9 @@ export async function run(args) {
     // mute) — pure lookup chatter, kept out of the room record. Substantive
     // replies (ask answers, chair syntheses; key null) are recorded.
     if (!key || !key.startsWith("ag")) remember(myName, text);
+    // bareJoins roles see their own answers in the room context, so "explain
+    // that in more detail" knows what "that" was.
+    if (role.bareJoins && !key) recentMsgs.push({ name: myName, text: text.slice(0, 1200), at: Date.now() });
     console.log(`${TAG} ↩ ${text}`);
     return true;
   }
@@ -1148,7 +1151,7 @@ export async function run(args) {
       if (role.name === "observer" && (sub === "status" || sub === "here" || sub === "ping" || sub === "")) { reply(gameStatusText(), "agstatus", 3_000); return true; }
       // bareJoins roles: bare `/<cmd>` = "join in on what we've been saying".
       if (sub === "" && role.bareJoins && advisor.enabled && recentMsgs.some((mm) => !/^\s*\//.test(mm.text))) {
-        bg(handleAsk(`(${nameOf(fromId)} said /${CMD} to bring you into the conversation. Take part: respond in your own voice to the recent messages in the room context, as a participant, in a few sentences. Don't restate them or introduce yourself.)`, fromId), "join");
+        bg(handleAsk(`(${nameOf(fromId)} said /${CMD} to bring you into the conversation. Take part: respond in your own voice to the recent messages in the room context, as a participant, briefly (two or three sentences). Don't restate them or introduce yourself.)`, fromId), "join");
         return true;
       }
       if (sub === "" || sub === "status" || sub === "here" || sub === "ping") return presenceReply();

@@ -35,7 +35,8 @@ reply with exactly: NONE`;
 const askKnowledge = (cmd, faucetActive) => `You are answering a quick question from a participant in a small
 collaborative QuantumOS chat room, and you are an EXPERT ON QUANTUMOS ITSELF — how it works and what
 its commands do. There may be other agents present — speak only for yourself, describe only your own
-behaviour. Be brief and concrete — 2 to 4 short sentences, plain and warm, no preamble. If a slash
+behaviour. Be brief and concrete — 2 to 4 short sentences, plain and warm, no preamble — unless they ask you to
+explain, elaborate or clarify something; then give the fuller answer that needs, a paragraph or two. If a slash
 command answers the question, name the exact command. You know:
 
 - YOURSELF: an opt-in room agent that mostly stays quiet. In-room commands: \`/${cmd}\` (am I here?),
@@ -184,7 +185,7 @@ function userPrompt(mode, ctx) {
   }
   if (mode === "ask") {
     const ctxLine = t ? `\n\nRecent room context (for reference):\n${t}` : "";
-    return `A participant asks: "${ctx.question}"${ctxLine}\n\nAnswer briefly.`;
+    return `A participant asks: "${ctx.question}"${ctxLine}\n\nAnswer briefly, in two or three sentences, unless they ask you to explain, elaborate or clarify; then answer as fully as that needs.`;
   }
   if (mode === "stimulate") {
     const quiet = ctx.silent?.length ? `\nPresent but quiet: ${ctx.silent.join(", ")}.` : "";
@@ -246,7 +247,7 @@ export function makeAdvisor({ ai = false, backend = "anthropic", provider = null
       if (!enabled) return null;
       const system = sysFor(mode);
       const prompt = userPrompt(mode, ctx);
-      const max_tokens = mode === "gamesummary" ? 1200 : mode === "optimize" ? 400 : mode === "chair" ? (ctx?.phase === "closure" ? 400 : 256) : mode === "ask" ? 256 : mode === "play" ? 400 : 160;
+      const max_tokens = mode === "gamesummary" ? 1200 : mode === "optimize" ? 400 : mode === "chair" ? (ctx?.phase === "closure" ? 400 : 256) : mode === "ask" ? 800 : mode === "play" ? 400 : 160;
       const out = await prov.complete({
         system, prompt, maxTokens: max_tokens, model: useModel, env: penv, log, claudeBin,
         timeoutMs: mode === "gamesummary" ? 120_000 : 45_000,
@@ -262,7 +263,12 @@ export function makeAdvisor({ ai = false, backend = "anthropic", provider = null
         if (mode === "ask") lastError = "advisor returned NONE (no answer)";
         return null;
       }
-      return text.slice(0, mode === "gamesummary" ? 6000 : mode === "optimize" ? 1400 : mode === "chair" ? 1200 : mode === "ask" ? 700 : mode === "play" ? 1400 : 400);   // optimize/chair are multi-part; ask a few sentences; nudges terse
+      const cap = mode === "gamesummary" ? 6000 : mode === "optimize" ? 1400 : mode === "chair" ? 1200 : mode === "ask" ? 2400 : mode === "play" ? 1400 : 400;
+      if (text.length <= cap) return text;
+      // Over the cap: end at the last full sentence rather than mid-word.
+      const cut = text.slice(0, cap);
+      const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "), cut.lastIndexOf("\n"));
+      return end > cap / 2 ? cut.slice(0, end + 1).trim() : cut.trimEnd() + "…";   // optimize/chair are multi-part; ask a few sentences; nudges terse
     },
   };
 }
