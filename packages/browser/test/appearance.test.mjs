@@ -27,6 +27,7 @@ async function bundle(entry, extra = "") {
 
 const app = await bundle("appearance.ts");
 const tiers = await bundle("tiers.ts");
+const settingsOwner = await bundle("state/owners/settings-preferences.ts");
 
 let failed = 0;
 const check = (label, cond, detail = "") => {
@@ -113,6 +114,14 @@ function prePaintFor(storage) {
   return { tier: de.dataset.tier, style: de.dataset.style, scheme: de.dataset.scheme, colorScheme: de.style.colorScheme };
 }
 
+const expRecord = (value) => JSON.stringify({
+  v: 1, kind: "qos.experience",
+  data: { revision: 1, value, updatedAt: 1, tabId: "tab-a" },
+});
+const appRecord = (value) => JSON.stringify({
+  v: 1, kind: "qos.appearance",
+  data: { revision: 1, value, updatedAt: 1, tabId: "tab-a" },
+});
 const fixtures = [
   ["empty", {}],
   ["simple", { "qos-tier": "simple" }],
@@ -124,11 +133,26 @@ const fixtures = [
   ["legacy low", { "qos-geek-level": "low" }],
   ["legacy medium", { "qos-geek-level": "medium" }],
   ["legacy other state", { "qos-name": "Ann" }],
+  ["versioned records beat legacy keys", {
+    "qos-tier": "simple", "qos-style": "ide", "qos-scheme": "dark",
+    "qos-experience": expRecord({ tier: "advanced", packs: ["value", "automation"], showAllCommands: true }),
+    "qos-appearance": appRecord({ style: "consumer", follows: false, scheme: "light" }),
+  }],
+  ["versioned appearance follows expert", {
+    "qos-tier": "simple",
+    "qos-experience": expRecord({ tier: "expert", packs: [], showAllCommands: false }),
+    "qos-appearance": appRecord({ style: "consumer", follows: true, scheme: "neutral" }),
+  }],
+  ["corrupt versioned record falls back to legacy", {
+    "qos-tier": "advanced", "qos-style-follows": "no", "qos-style": "ide", "qos-scheme": "light",
+    "qos-experience": "{bad", "qos-appearance": appRecord({ style: "consumer", follows: false, scheme: "dark" }),
+  }],
 ];
 for (const [label, obj] of fixtures) {
   const s = fake(obj);
-  const exp = tiers.resolveExperience(s);
-  const look = app.resolveAppearance(s);
+  const owner = new settingsOwner.SettingsPreferences({ storage: s, locks: null, now: () => 1, tabId: "tab-a" });
+  const exp = owner.loadExperience().experience;
+  const look = owner.loadAppearance().appearance;
   const want = {
     tier: exp.tier,
     style: app.effectiveStyle(look, exp.tier),
