@@ -10,6 +10,51 @@
 does and does not give us, which of our tools a trial can test, and how to take part. Nothing here is
 evidence yet. No trial has produced a result we would act on.
 
+## Keep a Decide together pre-registration
+
+Ordinary **Decide together** rounds open without a forecast prompt. For a
+trial, use Other → Group → Forecast preference, or
+`/ideate forecast off|ask|required`. The explicit choice is remembered locally
+with this room's preset. Explicitly setting a forecast mode in a room without
+a preset also enables its local Decide together preset, even when choosing
+`off`. Accepting a suggested forecast in an invite uses that same preset.
+In ask mode, leaving the prediction blank or cancelling opens without a forecast. In required mode, cancelling or leaving it blank
+stops the opening. A supplied prediction must still pass the original validation
+(up to 512 UTF-8 bytes) and private persistence checks.
+
+An invite may carry a forecast suggestion for its room. The recipient must
+accept it before it changes their local preference. Neither an invite nor this
+preference is a signed, group-binding rule: it affects only rounds that this
+browser opens. The signed opening format is unchanged, and peers do not reject
+an opening merely because their preferences differ. A group-wide requirement
+would need a separately authorized and versioned shared-policy mechanism.
+
+After opening with a prediction, choose **export pre-registration** on the
+opener's card. Keep the JSON before clearing site data or starting many more
+rounds. The room retains at most 16 rounds. Share the file after independent
+answers, since it discloses the prediction and a room-specific public key.
+
+Participants receive the normal signed question with a random-looking nonce.
+The nonce commits to a salted prediction and the local start time. Keep the
+original signed opening to compare with the later disclosure. In
+`packages/browser/src/trial-registration.ts`, call
+`verifyTrial(parsedFile, ideationScope(roomId), originalOpening.signature)`
+using the signature received at the start. Leading and trailing whitespace
+in a new prediction is removed before commitment; internal whitespace is
+preserved. The original pre-registration command already trimmed the prediction
+before preparing the commitment. The optional prompt now does so earlier to
+recognize blank answers. This does not change the commitment format or the
+bytes committed by that earlier command for the same nonblank input.
+For an existing export, verify the exact stored disclosure, including its
+prediction, salt and start time: do not trim or otherwise normalize the file
+before verification. The verifier uses those stored bytes and the original
+opening signature. A file alone cannot establish when other people saw it
+or authenticate wall-clock time.
+
+This browser record covers the opening only. The observer commands below
+remain available for game logs. Later decisions and outcomes are separate.
+No file is published automatically.
+
 ## The mission
 
 > *"The aim is humanity acting with collective intelligence rather than collective stupidity."*

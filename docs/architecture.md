@@ -4,10 +4,15 @@ The systems-engineering parent document (quantum-os#116): the monorepo layout, t
 security model as the code enforces it, the browser peer API, the Rust kernel, the
 signaling wire protocol, and the WASM boundary. Everything here is **executable today**;
 designs that are not are listed under *Roadmap* in the [README](../README.md#roadmap--what-is-design-not-code).
+The exception is [state-management.md](state-management.md), a **target specification**:
+it is normative for future work and its clauses are not claims that the code already
+conforms.
 Detail pages hang off this one:
 
 | Page | Covers |
 |---|---|
+| [state-management.md](state-management.md) | **target specification** — state classes, ownership, purity, persistence, convergence, async jobs, projection, and component boundaries across browser, daemons, signaling, and chain |
+| [participation.md](participation.md) | **core participation modules + stories at every Experience level** — design justification, normative requirements, and real-browser UX traceability |
 | [connection.md](connection.md) | signaling trust model, room capacity, the bounded-degree overlay, leased peer ids, `/ice`, the default TURN relay, reconnect fixes |
 | [rholang.md](rholang.md) | the `$`/`+` macro language, the `%` capability-macro registry, the `/rholang` chain client |
 | [commands.md](commands.md) | every slash command |
@@ -156,5 +161,6 @@ wasm_spectral_gap(twists: Uint8Array): number
 wasm_div_b(twists: Uint8Array): number
 wasm_charge(twists: Uint8Array): number
 wasm_capability_from_entropy(bytes: Uint8Array, label: string): string
+wasm_capability_generate(label: string): string
 wasm_capability_valid(hex: string): boolean
 ```

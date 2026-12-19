@@ -718,17 +718,15 @@ the agent uses the `$` half yet.
 ### Browser side (the zero-trust signing loop)
 
 The agent only *expands*; the browser validates and signs. `packages/browser/src/rholang-pipeline.ts`
-provides the client half of the pipeline:
+provides linting and local macro expansion:
 
 - `lintRholang(source)` — runs the WASM linter (`crates/zfa-core/src/lint.rs`,
   exposed as `wasm_lint_ok` / `wasm_lint_errors`) on the expanded rholang.
-- `generateKeyPair` / `storeKeyPair` / `loadKeyPair` — a passphrase-wrapped
-  (PBKDF2 → AES-GCM) ECDSA keypair persisted in IndexedDB; the private key never
-  leaves the browser.
-- `signPayload` / `deployToNode` — sign and POST the deploy to the target node.
-- `runDeployPipeline(source, { nodeUrl, passphrase })` — preview → lint → sign →
-  deploy, returning a staged result the UI can display.
+- `expandBareMacro` / `expandMacroProgram` / `macroMode` / `listMacros` — the
+  browser's copy of the `%` macro engine.
 
-> Signing is ECDSA P-256 (Web Crypto has no secp256k1); swap `generateKeyPair` /
-> `signPayload` for secp256k1 (`@noble/curves` or a WASM secp256k1) for real
-> RChain deploys. The key-storage + lint + deploy flow is unchanged.
+Signing and nonce allocation are owned by `packages/browser/src/chain/authority.ts`
+(one serialized authority per browser; durable nonce reservations; key material
+kept out of the node preference config), and real secp256k1 signing/deploy lives
+in `packages/browser/src/rholang.ts`. The old ECDSA P-256 placeholder key store
+was removed so there is a single signing authority.
