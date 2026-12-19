@@ -210,3 +210,37 @@ test("scoped capability and canonical journal replay do not independently authen
   assert.ok(observed.forkedSources.has(b.anchor));
   assert.ok(!observed.events().some(event=>event.source===b.anchor));
 });
+
+test("the card view follows one identity through seal, reveal and close", () => {
+  const host = new IdeationCommand(room, storage());
+  const guest = new IdeationCommand(room, storage());
+  const sent = [];
+  const command = (node, seed, arg, at) => node.handle(arg, seed, r => sent.push(r), () => {}, () => {}, at);
+  command(host, alice, "open Where to meet? | 10", now);
+  const id = sent[0].data.id;
+  assert.ok(guest.receive(sent[0], now));
+  let v = guest.view(id, bob, now + 1);
+  assert.equal(v.phase, "commit");
+  assert.ok(v.canCommit && !v.sealed && !v.opener);
+  assert.equal(host.view(id, alice, now + 1).opener, true);
+  command(guest, bob, `commit ${id} The library`, now + 1);
+  assert.ok(host.receive(sent[1], now + 1));
+  v = guest.view(id, bob, now + 2);
+  assert.ok(!v.canCommit && v.sealed && v.canWithdraw && !v.canReveal);
+  assert.equal(host.view(id, alice, now + 2).commits, 1);
+  assert.deepEqual(host.view(id, alice, now + 2).ideas, [], "nothing is visible before the reveal");
+  command(host, alice, `lock ${id}`, now + 3);
+  assert.ok(guest.receive(sent.at(-1), now + 3));
+  v = guest.view(id, bob, now + 4);
+  assert.equal(v.phase, "reveal");
+  assert.ok(v.canReveal);
+  command(guest, bob, `reveal ${id}`, now + 4);
+  assert.ok(host.receive(sent.at(-1), now + 4));
+  command(host, alice, `close ${id}`, now + 5);
+  assert.ok(guest.receive(sent.at(-1), now + 5));
+  v = guest.view(id, bob, now + 6);
+  assert.equal(v.phase, "closed");
+  assert.deepEqual(v.ideas, ["The library"]);
+  assert.ok(v.revealed && !v.canReveal && !v.canWithdraw);
+  assert.equal(guest.view("f".repeat(24), bob, now), null);
+});

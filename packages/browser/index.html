@@ -16,24 +16,40 @@
     (function () {
       var de = document.documentElement;
       try {
-        var t = localStorage.getItem("qos-tier");
+        function prefValue(key) {
+          try {
+            var raw = localStorage.getItem(key);
+            if (!raw) return null;
+            var obj = JSON.parse(raw);
+            if (obj && obj.v === 1 && obj.data && obj.data.value && typeof obj.data.value === "object") return obj.data.value;
+          } catch (e) {}
+          return null;
+        }
+        var exp = prefValue("qos-experience");
+        var app = prefValue("qos-appearance");
+        var t = exp && typeof exp.tier === "string" ? exp.tier : null;
         if (t !== "simple" && t !== "advanced" && t !== "expert") {
-          var g = localStorage.getItem("qos-geek-level");
-          if (g === "low") t = "simple";
-          else if (g || localStorage.getItem("qos-name")
-                   || localStorage.getItem("qos-joined-rooms")
-                   || localStorage.getItem("qos-dyncap-state")
-                   || localStorage.getItem("qos-active-room")) t = "expert";
-          else t = "simple";
+          t = localStorage.getItem("qos-tier");
+          if (t !== "simple" && t !== "advanced" && t !== "expert") {
+            var g = localStorage.getItem("qos-geek-level");
+            if (g === "low") t = "simple";
+            else if (g || localStorage.getItem("qos-name")
+                     || localStorage.getItem("qos-joined-rooms")
+                     || localStorage.getItem("qos-dyncap-state")
+                     || localStorage.getItem("qos-active-room")) t = "expert";
+            else t = "simple";
+          }
         }
 
-        var follows = localStorage.getItem("qos-style-follows") !== "no";
-        var stored = localStorage.getItem("qos-style");
+        var follows = app && typeof app.follows === "boolean"
+          ? app.follows
+          : localStorage.getItem("qos-style-follows") !== "no";
+        var stored = app && typeof app.style === "string" ? app.style : localStorage.getItem("qos-style");
         if (stored !== "consumer" && stored !== "standard" && stored !== "ide") stored = null;
         var style = follows
           ? (t === "simple" ? "consumer" : t === "advanced" ? "standard" : "ide")
           : (stored || "standard");
-        var scheme = localStorage.getItem("qos-scheme");
+        var scheme = app && typeof app.scheme === "string" ? app.scheme : localStorage.getItem("qos-scheme");
         if (scheme !== "light" && scheme !== "neutral" && scheme !== "dark") scheme = "neutral";
 
         de.dataset.tier = t;
@@ -484,6 +500,11 @@
       padding: 0.3rem 0.5rem;
       cursor: pointer;
     }
+
+    /* Elements toggled with the hidden property must disappear even when an
+       author rule sets display (flex/grid); otherwise that display wins over
+       the browser's [hidden] default and the element stays on screen. */
+    [hidden] { display:none !important; }
 
     .tab-bar {
       display: flex;
@@ -1056,6 +1077,7 @@
       position:fixed; inset:0; z-index:400; background:var(--overlay);
       display:flex; align-items:flex-start; justify-content:center; padding:1rem; overflow:auto;
     }
+    .settings-overlay[hidden] { display:none; }   /* `display:flex` above otherwise overrides the [hidden] attribute */
     .settings-card {
       width:min(660px, 100%); margin:auto; background:var(--panel); border:1px solid var(--border);
       border-radius: var(--radius-xl); padding:1rem 1.1rem; color:var(--text); font-size: var(--fs-md); line-height: var(--lh-body);
@@ -1084,6 +1106,17 @@
     .settings-chip { border:1px solid var(--accent-border); border-radius: var(--radius-sm); background:var(--accent-soft); color:var(--accent); padding:0.15rem 0.45rem; font-size: var(--fs-xs); }
     .settings-btn-sm { background:var(--panel); border:1px solid var(--border); border-radius: var(--radius-sm); color:var(--muted); font-family:inherit; font-size: var(--fs-xs); padding:0.2rem 0.5rem; cursor:pointer; }
     .settings-btn-sm:hover { border-color:var(--accent-border); color:var(--accent); }
+    .settings-actions { display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.75rem; }
+    .settings-save {
+      background:var(--accent-soft); border:1px solid var(--accent-border); border-radius:var(--radius-md);
+      color:var(--accent); font-family:inherit; font-size:var(--fs-sm); font-weight:600;
+      padding:0.35rem 0.9rem; cursor:pointer;
+    }
+    .settings-save:hover { border-color:var(--accent); }
+    .settings-error {
+      border:1px solid var(--danger-border); background:var(--danger-soft); color:var(--danger);
+      border-radius:var(--radius-md); padding:0.45rem 0.6rem; margin:0 0 0.6rem; font-size:var(--fs-sm);
+    }
     .settings-footer { border-top:1px solid var(--border); margin-top:0.75rem; padding-top:0.5rem; color:var(--faint); font-size: var(--fs-xs); }
     .settings-footer a { color:var(--accent); }
 
@@ -1228,6 +1261,12 @@
     .estimate-row { display:flex; gap:0.4rem; margin-top:0.4rem; }
     .estimate-input { flex:1; background:var(--chrome); border:1px solid var(--border); border-radius: var(--radius-sm); color:var(--text); font-family:inherit; font-size: var(--fs-sm); padding:0.25rem 0.45rem; }
     .estimate-input:focus { outline:none; border-color:var(--accent-border); }
+    /* Decide together — sealed-idea and objection cards (app.ts, quantum-os#420 A2). */
+    .decide-ideas { margin:0.4rem 0 0; padding-left:1.1rem; font-size: var(--fs-sm); color:var(--text); }
+    .decide-ideas li { margin:0.2rem 0; }
+    .decide-ideas li .poll-ctlbtn { margin-left:0.5rem; }
+    .decide-ideas li.decide-withdrawn { color:var(--muted); text-decoration: line-through; }
+    .decide-ctrls { margin-top:0.4rem; display:flex; flex-wrap:wrap; gap:0.3rem 0; }
 
     /* Onboarding / empty state */
     .welcome { color:var(--muted); font-size: var(--fs-md); line-height: var(--lh-loose); border:1px dashed var(--code-border); border-radius: var(--radius-lg); padding:1rem 1.1rem; margin:0.5rem 0; }
@@ -1237,6 +1276,13 @@
     .welcome li { margin:0.2rem 0; }
     .welcome code { background:var(--border-subtle); border:1px solid var(--code-border); border-radius: var(--radius-xs); padding:0 0.25rem; color:var(--accent); }
     .welcome .tip { color:var(--faint); margin-top:0.5rem; }
+    .welcome-actions { display:flex; flex-wrap:wrap; gap:0.4rem; margin-top:0.7rem; }
+    .welcome-action {
+      background:var(--panel); border:1px solid var(--border); border-radius:var(--radius-md);
+      color:var(--text); font-family:inherit; font-size:var(--fs-sm); padding:0.35rem 0.65rem;
+      cursor:pointer;
+    }
+    .welcome-action:hover { border-color:var(--accent-border); color:var(--accent); }
   </style>
 </head>
 <body>

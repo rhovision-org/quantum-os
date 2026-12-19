@@ -7,7 +7,7 @@ on screen, never what you are allowed to do.
 
 | Tier | For | What it feels like |
 |---|---|---|
-| **Simple** (default for new browsers) | Someone arriving from Slack, Discord or Mattermost | People, files, chat, calls, and click-through **Poll · Estimate · Decision · Ask**. No capability tokens, hex ids or twist counts. |
+| **Simple** (default for new browsers) | Someone arriving from Slack, Discord or Mattermost | People, files, chat, calls, and click-through **Decide together · Poll · Estimate · Decision · Ask**. No capability tokens, hex ids or twist counts. |
 | **Advanced** | A responsible, non-technical super-user | Simple plus notes/value, governance and delegation, room and file management, identity recovery, and **feature packs** for automation, AI agents and chain. |
 | **Expert** | Someone who has mastered the room | Everything, including the QLF/kernel commands, chain tooling, diagnostics, ids and the room process. |
 
@@ -17,6 +17,15 @@ Simple already shows.
 ## Switching
 
 - **Settings → Experience** changes the tier immediately. No reload.
+- The Settings modal closes with its **✕**, **Escape**, or a backdrop click (the
+  overlay is really hidden, not just marked `hidden` under a `display:flex`
+  rule). It has a **Save settings** button that commits the current Experience
+  and Appearance and closes; if storage refuses the commit, the modal stays open
+  with the error and lets you retry.
+- Experience and Appearance are stored as versioned per-browser records
+  (`qos-experience`, `qos-appearance`) with a cross-tab lease/last-writer-wins
+  rule and a legacy flat-key fallback/migration. The live product behaviour is
+  specified in [participation.md](participation.md).
 - A **new browser** starts Simple.
 - A browser that has been used before the tiers existed gets a **one-time
   "Choose your experience" dialog**, with its current page pre-selected
@@ -84,6 +93,17 @@ commands** checkbox.
 
 The "quantum magic" in Simple is click-through, and only where a group needs it:
 
+- **Decide together** — the trial flow ([#420](https://github.com/rhovision-org/quantum-os/issues/420) A2).
+  Pose a question; everyone seals an idea privately (sealed ideation, #369) so the
+  first speaker cannot anchor the rest. The opener starts and finishes the
+  reveal, then any revealed idea can be **proposed**: it is safe enough to try
+  unless someone raises a reasoned objection before the window closes (#372).
+  Objection reasons, withdrawn ones included, stay on the card after the
+  decision, and a safe-enough proposal can be recorded as the room's decision.
+  Both steps are cards backed by the same signed `/ideate` and `/consent` records
+  as the typed commands; below Expert the cards replace the terse round-id lines.
+  An invite link carrying `preset=decide` (added automatically once a room has
+  run a round) suggests Simple and shows the joiner how the flow works.
 - **Poll** — approval or ranked-choice, with an interactive card; the creator
   closes it for a deterministic, joiner-local result.
 - **Estimate** — ask the room for a number; the card shows the median, range and

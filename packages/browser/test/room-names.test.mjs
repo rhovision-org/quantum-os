@@ -98,5 +98,12 @@ ok("a bare cap has no tier", m.tierFromInvite("cap:room:1") === null);
   ok("setInviteTier removes it", tp.get("tier") === null);
 }
 
+// Decide-together preset (preset=decide on the invite)
+ok("invite carries the decide preset",
+  m.presetFromInvite("https://x.io/q/#/r?room=cap:room:1&tier=simple&preset=decide") === "decide");
+ok("an unknown preset is ignored",
+  m.presetFromInvite("https://x.io/q/#/r?room=cap:room:1&preset=council") === null);
+ok("a bare cap has no preset", m.presetFromInvite("cap:room:1") === null);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

@@ -414,6 +414,10 @@ interface QuickAction {
  * one. Peers, decisions, notes and groups need no rnode, no key and no phlo.
  */
 const OTHER_ACTIONS: QuickAction[] = [
+  { label: "Propose", ico: "✋", kind: "command", cmd: "/consent open", section: "Group", feature: "consent",
+    args: [{ prompt: "What do you propose? Anyone may object, with a reason, for five minutes",
+             example: "Hold the retreat at the lake house" }],
+    hint: "adopted as safe enough to try unless someone raises a reasoned objection; reasons stay on the record" },
   { label: "Groups", ico: "🏛", kind: "command", cmd: "/gov", section: "Group", feature: "governance",
     hint: "the groups in this room, and the one you are focused on — members, issues, delegation, trust" },
   { label: "Start a group", ico: "⚖", kind: "command", cmd: "/gov new", section: "Group", feature: "governance",
@@ -480,6 +484,15 @@ const OTHER_ACTIONS: QuickAction[] = [
 
 const QUICK_ACTIONS: QuickAction[] = [
   { label: "Call", ico: "📞", kind: "call", feature: "calls", hint: "start or leave a call" },
+  // The trial flow (quantum-os#420 A2): ideas sealed before anyone sees
+  // another's, then a proposal tested for reasoned objections (Other ▸ Propose,
+  // or the card's own propose button). Both are click-through cards, so nothing
+  // after this prompt needs typing.
+  { label: "Decide together", ico: "🤝", kind: "command", cmd: "/ideate open", feature: "ideation",
+    args: [{ prompt: "What should the group decide? Everyone writes an idea privately first",
+             example: "Where should we hold the spring retreat?" }],
+    hint: "everyone seals an idea before seeing anyone else's, so the first speaker cannot anchor the rest; "
+        + "then reveal, discuss, and propose one" },
   { label: "Poll", ico: "🗳", kind: "command", cmd: "/poll new", feature: "polls",
     args: [
       { prompt: "What are you deciding?", example: "Lunch — pizza, burgers or salad?" },

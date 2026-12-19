@@ -34,6 +34,23 @@ const compare = (a: RoomRecord<ConsentEvent>, b: RoomRecord<ConsentEvent>) =>
 export const consentScope = (roomId: string) => digest(["quantum-os/room-consent/1", roomId]);
 export const consentId = (scope: string, author: string, nonce: string) => digest([scope, author, nonce]).slice(0, 24);
 
+export interface ConsentView {
+  id: string;
+  proposal: string;
+  status: ConsentStatus;
+  deadline: number;
+  opener: boolean;
+  /** Objections still standing, with their reasons. Withdrawn ones are listed separately. */
+  objections: { author: string; reason: string }[];
+  withdrawn: { author: string; reason: string }[];
+  abstentions: number;
+  /** This identity has already responded (object or abstain) in this round. */
+  responded: boolean;
+  canRespond: boolean;
+  canWithdraw: boolean;
+  canClose: boolean;
+}
+
 export const CONSENT_HELP = [
   "/consent open <proposal> [| seconds, default 300]",
   "/consent object <id> <reason> · withdraw <id> · abstain <id>",
@@ -158,6 +175,54 @@ export class RoomConsent {
       ? "objection outstanding" : "safe enough to try";
   }
 
+  /** What the click-through card shows for one round, from this identity's view. */
+  view(id: string, seed: Uint8Array, now = Date.now()): ConsentView | null {
+    const round = this.rounds.get(id);
+    if (!round) return null;
+    const me = roomSigner(seed, this.scope).author;
+    const { proposal, deadline } = round.opening.data;
+    const responses = [...round.responses.values()].sort(compare);
+    const withdrawnSigs = new Set(responses.flatMap(r => r.data.kind === "withdraw" ? [r.data.objection] : []));
+    const objections: ConsentView["objections"] = [], withdrawn: ConsentView["withdrawn"] = [];
+    let abstentions = 0;
+    for (const r of responses) {
+      if (r.data.kind === "object") (withdrawnSigs.has(r.signature) ? withdrawn : objections).push({ author: r.author, reason: r.data.reason });
+      else if (r.data.kind === "abstain") abstentions++;
+    }
+    const mine = responses.filter(r => r.author === me);
+    const open = !round.close && now < deadline;
+    const myObjection = mine.find(r => r.data.kind === "object");
+    return {
+      id, proposal, deadline,
+      status: this.status(round, now),
+      opener: round.opening.author === me,
+      objections, withdrawn, abstentions,
+      responded: mine.length > 0,
+      canRespond: open && mine.length === 0,
+      canWithdraw: open && !!myObjection && !withdrawnSigs.has(myObjection.signature),
+      canClose: !round.close && round.opening.author === me && now >= deadline,
+    };
+  }
+
+  /**
+   * Open a round with exactly this proposal text: nothing in it is parsed, so a
+   * `|` stays part of the proposal. `/consent open` splits its line and calls
+   * this; the idea card's propose button calls it with the revealed idea.
+   */
+  open(proposal: string, seconds: number, seed: Uint8Array, publish: (r: RoomRecord<ConsentEvent>) => void,
+    now = Date.now()): { id: string | null; message: string } {
+    if (!text(proposal, 768) || !Number.isInteger(seconds) || seconds < 10 || seconds > 86_400) {
+      return { id: null, message: "Enter a proposal and a window from 10 to 86,400 seconds." };
+    }
+    const signer = roomSigner(seed, this.scope);
+    const nonce = randomHex(16);
+    const id = consentId(this.scope, signer.author, nonce);
+    const record = signer.sign({ kind: "open", id, nonce, proposal, at: now, deadline: now + seconds * 1000 } as ConsentEvent);
+    if (!this.receive(record, false, now)) return { id: null, message: "This room has reached its active consent round limit." };
+    publish(record);
+    return { id, message: "Consent round " + id + " is open. Use /consent status " + id + "." };
+  }
+
   handle(arg: string, seed: Uint8Array, publish: (r: RoomRecord<ConsentEvent>) => void,
     say: (line: string) => void, now = Date.now()): void {
     const [op, ...words] = arg.trim().split(/\s+/);
@@ -171,16 +236,7 @@ export class RoomConsent {
     if (!op || op === "help") { CONSENT_HELP.forEach(say); return; }
     if (op === "open") {
       const [proposal = "", duration = "300"] = words.join(" ").split("|", 2).map(s => s.trim());
-      const seconds = Number(duration);
-      if (!text(proposal, 768) || !Number.isInteger(seconds) || seconds < 10 || seconds > 86_400) {
-        say("Enter a proposal and a window from 10 to 86,400 seconds.");
-        return;
-      }
-      const nonce = randomHex(16);
-      const id = consentId(this.scope, signer.author, nonce);
-      say(emit({ kind: "open", id, nonce, proposal, at: now, deadline: now + seconds * 1000 })
-        ? "Consent round " + id + " is open. Use /consent status " + id + "."
-        : "This room has reached its active consent round limit.");
+      say(this.open(proposal, Number(duration), seed, publish, now).message);
       return;
     }
     const round = words[0] ? this.rounds.get(words[0]) : [...this.rounds.values()].at(-1);
