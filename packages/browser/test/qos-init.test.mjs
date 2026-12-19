@@ -14,7 +14,7 @@ const {QosCommand,QOS_RIGHTS:R,replayQosKernel,QosEventLog,canonicalJson,newDynC
 const hex=b=>Buffer.from(b).toString("hex"),key=new Uint8Array(32).fill(160),publisher=hex(ed25519.getPublicKey(key));
 const sign=(name,overrides={})=>{
  const manifest={schema:"qos.package/1",name,version:"1.0.0",publisher,capabilities:[],entrypoint:{kind:"builtin",source:"echo ready"},dependencies:[],restart:"never",health:"true",...overrides};
- return {manifest,signature:hex(ed25519.sign(new TextEncoder().encode(canonicalJson(manifest)),key))};
+ return {manifest,signature:hex(ed25519.sign(new TextEncoder().encode("qos.package/1\n"+canonicalJson(manifest)),key))};
 };
 const roomId="cap:room:03010563656127610341634101250325",identity=await newDynCapState(new Uint8Array(32).fill(161));
 let journal=null;const lines=[];

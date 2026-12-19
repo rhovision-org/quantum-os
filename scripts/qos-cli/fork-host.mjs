@@ -120,8 +120,8 @@ export function createForkHost({ stateDir, ownerToken = null, signal, makePeer, 
     fs.renameSync(tmp, p);
   };
 
-  // Only the owner's digest is kept, so the state directory cannot be used to
-  // act as the owner. A new owner token (a fresh `/agent add`) replaces it.
+  // Only the digest is kept. It verifies fork-owner tokens and authenticates
+  // separate role-control requests. A fresh owner token replaces it.
   let ownerHash = read(ownerPath, {})?.hash ?? null;
   if (ownerToken) {
     if (!isOwnerToken(ownerToken)) log("QOS_AGENT_OWNER is not an owner capability (cap:owner:…) — ignored");
@@ -218,6 +218,8 @@ export function createForkHost({ stateDir, ownerToken = null, signal, makePeer, 
 
   return {
     handleCtl,
+    // Role grants use the same local owner identity and a separate store.
+    roleSponsor: { id: () => ownerHash },
     get hasOwner() { return !!ownerHash; },
     /** Reopen the inbox of every grant that can still make forks. */
     start() { for (const g of Object.values(state.grants)) openInbox(g); },
