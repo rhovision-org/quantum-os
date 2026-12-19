@@ -460,8 +460,7 @@ Broadcasting: commands that broadcast their output via `{kind: "qlf", cmd, arg, 
 ### Branch model: one branch, `main`
 
 **Every PR targets `main`.** There is no gateway branch. A PR is cut from `main`, reviewed,
-and merged into `main` once its checks pass; that merge is what deploys. The rules for a PR are in
-[CONTRIBUTING.md](CONTRIBUTING.md) — read them before opening one.
+and merged into `main` once its checks pass; that merge is what deploys.
 
 The `work` gateway (2026-09 → 2026-12) was retired on 2026-12-19: every change took two PRs, a
 sync PR could sit blocked for days while finished fixes stayed off the live site, and nobody could
@@ -479,8 +478,7 @@ coordinate any replacement pin with RhoGov before #143 lands.
 
 **Stacked PRs: retargeting is not re-testing.** A PR's checks are attached to its head commit, so
 changing its base with `gh pr edit <n> --base main` does **not** re-run CI. After retargeting,
-**rebase and push** (a new commit re-triggers CI), then merge. Stacks are at most two deep
-(CONTRIBUTING.md).
+**rebase and push** (a new commit re-triggers CI), then merge.
 
 ### Local dev
 
