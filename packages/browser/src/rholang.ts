@@ -118,39 +118,67 @@ export function loadConfig(): NodeConfig {
   } catch {
     parsed = {};
   }
-  // One-time scrub: a legacy plaintext deploy key in the preference config is
-  // moved into the signing authority's secret record before the preference
-  // record is rewritten without it.
-  let legacyKey: string | undefined = typeof parsed.key === "string" ? parsed.key : undefined;
-  if (legacyKey && auth) {
-    try {
-      auth.setSecret(legacyKey);
-      if (auth.secret === validateSecretHex(legacyKey)) {
-        const { key: _legacy, ...rest } = parsed;
-        parsed = rest;
-        try { storage?.setItem(CONFIG_KEY, JSON.stringify(rest)); } catch { /* next save retries */ }
-        legacyKey = undefined;
-      }
-    } catch { /* keep legacy value if authority storage refused */ }
-  }
+  const legacyKey: string | undefined = typeof parsed.key === "string" ? parsed.key : undefined;
   const cfg: NodeConfig = { ...DEFAULT_CONFIG, ...(parsed as Partial<NodeConfig>) };
+  // The authority record is the source of truth once a key is stored. A legacy
+  // plaintext key in the preference config is only a read fallback until
+  // migrateLegacyConfig() moves and scrubs it.
   const secret = auth?.secret ?? legacyKey;
   if (secret) cfg.key = secret;
   else delete cfg.key;
   return cfg;
 }
 
+/**
+ * Move a legacy plaintext deploy key out of the preference config into the
+ * signing authority under its cross-tab lock. Never overwrites a key another
+ * tab already replaced; scrubs the legacy value only because the authority
+ * holds a valid secret.
+ */
+export async function migrateLegacyConfig(): Promise<void> {
+  const storage = browserStorage();
+  const auth = signingAuthority();
+  if (!storage || !auth) return;
+  let parsed: Partial<NodeConfig> & { key?: string };
+  try {
+    const raw = storage.getItem(CONFIG_KEY);
+    if (!raw) return;
+    parsed = JSON.parse(raw) as Partial<NodeConfig> & { key?: string };
+  } catch {
+    return;
+  }
+  if (typeof parsed.key !== "string") return;
+  try {
+    await auth.adoptSecretIfAbsent(parsed.key);
+    if (auth.secret) {
+      const { key: _legacy, ...rest } = parsed;
+      try { storage.setItem(CONFIG_KEY, JSON.stringify(rest)); } catch { /* next save retries */ }
+    }
+  } catch { /* keep legacy value if the authority refused the migration */ }
+}
+
+/** Explicit deploy-key change, serialized across tabs by the signing authority. */
+export async function setDeployKey(secretHex: string): Promise<void> {
+  const normalized = validateSecretHex(secretHex);
+  const auth = signingAuthority();
+  if (!auth) throw new Error("signing authority storage unavailable");
+  await auth.setSecret(normalized);
+}
+
+export async function clearDeployKey(): Promise<void> {
+  const auth = signingAuthority();
+  if (!auth) throw new Error("signing authority storage unavailable");
+  await auth.clearSecret();
+}
+
+/**
+ * Non-secret node configuration only. Key material is owned by the signing
+ * authority and changed through setDeployKey/clearDeployKey, so a stale config
+ * save can never resurrect a replaced key.
+ */
 export function saveConfig(cfg: NodeConfig): void {
   const storage = browserStorage();
   if (!storage) throw new Error("localStorage unavailable");
-  const auth = signingAuthority();
-  if (typeof cfg.key === "string") {
-    const normalized = validateSecretHex(cfg.key);
-    if (!auth) throw new Error("signing authority storage unavailable");
-    if (auth.secret !== normalized) auth.setSecret(normalized);
-  } else if (auth?.hasSecret()) {
-    auth.clearSecret();
-  }
   const { key: _drop, ...persisted } = cfg;
   storage.setItem(CONFIG_KEY, JSON.stringify(persisted));
 }
@@ -327,11 +355,46 @@ export function encodeDeployData(d: DeployData): Uint8Array {
   ]);
 }
 
-/** Sign deploy data the way rnode verifies it: DER secp256k1 over blake2b256. */
-export function signDeployData(d: DeployData, secretHex: string): { deployer: string; signature: string } {
-  const digest = blake2b(encodeDeployData(d), { dkLen: 32 });
+const DEPLOY_SIGNATURE_TAG = new TextEncoder().encode("rchain-deploy-signature-v1");
+
+/** Sign deploy data the way rnode verifies it: DER secp256k1 over blake2b256.
+ * When `genesisHash` is supplied, use the D-1 genesis-bound preimage; without
+ * it, keep the legacy preimage for nodes that predate genesis-bound signing. */
+export function signDeployData(
+  d: DeployData, secretHex: string, genesisHash?: string,
+): { deployer: string; signature: string } {
+  let preimage = encodeDeployData(d);
+  if (genesisHash !== undefined) {
+    if (!/^[a-f0-9]{64}$/i.test(genesisHash)) throw new Error("deploy signing requires a 32-byte genesis hash");
+    const tag = DEPLOY_SIGNATURE_TAG;
+    const proto = preimage;
+    const bytes = new Uint8Array(2 + tag.length + 1 + 32 + proto.length);
+    new DataView(bytes.buffer).setUint16(0, tag.length);
+    bytes.set(tag, 2);
+    bytes[2 + tag.length] = 1; // DeployDomain::Chain
+    bytes.set(unhex(genesisHash), 3 + tag.length);
+    bytes.set(proto, 35 + tag.length);
+    preimage = bytes;
+  }
+  const digest = blake2b(preimage, { dkLen: 32 });
   const sig = secp256k1.sign(digest, unhex(secretHex), { prehash: false, format: "der" });
   return { deployer: publicKeyOf(secretHex), signature: hex(sig) };
+}
+
+/** Query the shard's explicit genesis hash when the node advertises one (D-1).
+ * Older nodes omit the field; they keep the legacy signing path. */
+async function deploySigningGenesis(cfg: NodeConfig, shardId: string): Promise<string | null> {
+  try {
+    const topology = await getJson(cfg, "/api/v1/shards") as {
+      shards?: { shardId?: string; genesisHash?: string }[];
+    };
+    const shard = topology?.shards?.find((row) => row.shardId === shardId);
+    return typeof shard?.genesisHash === "string" && /^[a-f0-9]{64}$/i.test(shard.genesisHash)
+      ? shard.genesisHash
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -734,6 +797,7 @@ export interface DeployOutcome {
 /** What a block says happened to a deploy, once one carries it. */
 export interface DeployFate {
   blockNumber: number;
+  blockHash?: string;
   errored: boolean;
   cost?: number;
   systemDeployError?: string;
@@ -783,8 +847,9 @@ export async function readName(cfg: NodeConfig, name: string): Promise<string[]>
  * that fix reports nothing there.
  */
 export async function deployFate(cfg: NodeConfig, sig: string, depth = 12): Promise<DeployFate | null> {
-  const blocks = (await getJson(cfg, `/api/blocks/${depth}`)) as { blockHash?: string }[];
-  for (const b of blocks ?? []) {
+  const response = await getJson(cfg, `/api/blocks/${depth}`) as { blockHash?: string }[] | { blocks?: { blockHash?: string }[] };
+  const blocks = Array.isArray(response) ? response : response?.blocks ?? [];
+  for (const b of blocks) {
     if (!b.blockHash) continue;
     const full = (await getJson(cfg, `/api/block/${b.blockHash}`)) as {
       blockInfo?: { blockNumber?: number };
@@ -794,6 +859,7 @@ export async function deployFate(cfg: NodeConfig, sig: string, depth = 12): Prom
     if (hit) {
       return {
         blockNumber: full?.blockInfo?.blockNumber ?? -1,
+        blockHash: b.blockHash,
         errored: hit.errored === true,
         cost: hit.cost,
         systemDeployError: hit.systemDeployError || undefined,
@@ -898,7 +964,9 @@ export async function syncResultNonce(cfg: NodeConfig): Promise<number | null> {
 }`).catch(() => null);
   const n = Number(r?.values?.[0]);
   if (!Number.isFinite(n)) return null;
-  try { signingAuthority()?.reconcileFromSlot({ nodeUrl: cfg.url, slotNonce: n }); } catch { /* evidence still returned */ }
+  try {
+    await signingAuthority()?.reconcileFromSlot({ nodeUrl: cfg.url, slotNonce: n });
+  } catch { /* evidence still returned */ }
   saveConfig({ ...cfg, resultNonce: n + 1 });
   return n;
 }
@@ -906,6 +974,13 @@ export async function syncResultNonce(cfg: NodeConfig): Promise<number | null> {
 export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployOutcome> {
   if (!cfg.key) {
     return { ok: false, message: "no deploy key — /rholang key generate, or /rholang key <hex>" };
+  }
+  await migrateLegacyConfig();
+  let expectedSecretHex: string;
+  try {
+    expectedSecretHex = validateSecretHex(cfg.key);
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
   const [status, priorRecord] = await Promise.all([
     nodeStatus(cfg).catch(() => ({} as NodeStatus)),
@@ -925,16 +1000,12 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
   // requiring it as a manual recovery step.
   const auth = signingAuthority();
   if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
-  try {
-    if (auth.secret !== validateSecretHex(cfg.key)) auth.setSecret(cfg.key);
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : String(error) };
-  }
   const shardId = shardIdFor(status, cfg);
+  const genesisHash = await deploySigningGenesis(cfg, shardId);
   let signed;
   try {
     signed = await auth.reserveAndSign(
-      { nodeUrl: cfg.url, shard: shardId, slotNonce: priorRecord.nonce ?? 0 },
+      { nodeUrl: cfg.url, shard: shardId, slotNonce: priorRecord.nonce ?? 0, expectedSecretHex },
       (secret, nonce) => {
         const data: DeployData = {
           term: wrapProgram(term, "deploy", nonce),
@@ -952,7 +1023,7 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
           // node's shards: [/root]") — the same fallback deployToNode already uses.
           shardId,
         };
-        const { deployer, signature } = signDeployData(data, secret);
+        const { deployer, signature } = signDeployData(data, secret, genesisHash ?? undefined);
         return { data, deployer, signature };
       },
     );
@@ -980,8 +1051,8 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
   const text = typeof reply === "string" ? reply : JSON.stringify(reply);
   const ok = /success/i.test(text);
   try {
-    if (ok) auth.markSubmitted(opId);
-    else auth.markFailed(opId, text.slice(0, 120));
+    if (ok) await auth.markSubmitted(opId);
+    else await auth.markFailed(opId, text.slice(0, 120));
   } catch { /* reservation status update is best-effort after the node answered */ }
   return { ok, message: text, resultNonce: ok ? nonce : undefined, sig: ok ? result.signature : undefined };
 }
@@ -1002,23 +1073,26 @@ export async function deployToNode(
   baseCfg: NodeConfig, url: string, term: string, waitAttempts = 20,
 ): Promise<DeployOutcome & { value?: string }> {
   if (!baseCfg.key) return { ok: false, message: "no deploy key — /rholang key generate, or /rholang key <hex>" };
-  const cfg: NodeConfig = { ...baseCfg, url };
-  const auth = signingAuthority();
-  if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
+  await migrateLegacyConfig();
+  let expectedSecretHex: string;
   try {
-    if (auth.secret !== validateSecretHex(baseCfg.key)) auth.setSecret(baseCfg.key);
+    expectedSecretHex = validateSecretHex(baseCfg.key);
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
+  const cfg: NodeConfig = { ...baseCfg, url };
+  const auth = signingAuthority();
+  if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
   const [status, slot] = await Promise.all([
     nodeStatus(cfg).catch(() => ({} as NodeStatus)),
     readResultRecord(cfg).catch(() => ({ nonce: null as number | null })),
   ]);
   const shardId = shardIdFor(status, cfg);
+  const genesisHash = await deploySigningGenesis(cfg, shardId);
   let signed;
   try {
     signed = await auth.reserveAndSign(
-      { nodeUrl: url, shard: shardId, slotNonce: slot.nonce ?? 0 },
+      { nodeUrl: url, shard: shardId, slotNonce: slot.nonce ?? 0, expectedSecretHex },
       (secret, nonce) => {
         const data: DeployData = {
           term: wrapProgram(term, "deploy", nonce),
@@ -1028,7 +1102,7 @@ export async function deployToNode(
           validAfterBlockNumber: Math.max(0, (status.latestBlockNumber ?? 0) - 1),
           shardId,
         };
-        const { deployer, signature } = signDeployData(data, secret);
+        const { deployer, signature } = signDeployData(data, secret, genesisHash ?? undefined);
         return { data, deployer, signature };
       },
     );
@@ -1047,8 +1121,8 @@ export async function deployToNode(
   const text = typeof reply === "string" ? reply : JSON.stringify(reply);
   const ok = /success/i.test(text);
   try {
-    if (ok) auth.markSubmitted(opId);
-    else auth.markFailed(opId, text.slice(0, 120));
+    if (ok) await auth.markSubmitted(opId);
+    else await auth.markFailed(opId, text.slice(0, 120));
   } catch { /* best effort */ }
   if (!ok) return { ok, message: text };
   const value = await readResultsFresh(cfg, nonce, waitAttempts);

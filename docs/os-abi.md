@@ -57,7 +57,7 @@ creation; it says nothing about another room or another process's handles.
 | `name` | human label |
 | `owner` | dyncap anchor that created/owns the process |
 | `parent` | creating process, or null for init |
-| `state` | `running` · `exited` · `reaped` |
+| `state` | `running` · `suspended` · `exited` · `reaped` |
 | `exitCode` | set on exit; negative signal number for a signal kill |
 | `root` | handle id of the process's namespace root |
 | `handles` | live handle ids |
@@ -85,8 +85,8 @@ lands.
 | `cap_revoke` | `handle` | revoked count | v0 |
 | `cap_close` | `handle` | — | v0 |
 | `open` | `object`, `rights`, `parent?` | handle | v0 (object handles) |
-| `read` | `handle` | bytes/text | reserved — memory #279 |
-| `write` | `handle`, `data` | bytes written | reserved — memory #279 |
+| `read` | `handle` | bytes/text | reserved generic ABI; bounded memory below |
+| `write` | `handle`, `data` | bytes written | reserved; immutable content uses mem_put |
 | `stat` | `handle` | object metadata | reserved — VFS #280 |
 | `mkdir` / `unlink` / `rename` | path/handle args | — | reserved — VFS #280 |
 | `mount` / `unmount` | handle/path | — | reserved — VFS #280 |
@@ -241,6 +241,69 @@ not an instruction executor or preemptive scheduler. Cooperation is required
 for liveness. Late conflicting histories may invalidate unfinalized receipts.
 The ordinary room root is not a distributed scheduler/finality authority.
 
+## Content-addressed memory (#279)
+
+Three distinct contracts:
+
+- **Identity:** SHA-256 of exact bytes, at most 64 KiB per object in this slice.
+- **History:** `qos.event/1` holds descriptors, handles and graph mutations,
+  never payload bytes. Replayed metadata is a claim, not a byte-possession
+  proof. `mem_put` declares a descriptor through the caller root; same content ID
+  and size deduplicate, conflicting lengths fail closed. `mem_get` and
+  `mem_stat` return metadata; byte retrieval is a separate availability API.
+  `mem_ref` attenuates an existing handle and `mem_drop` closes it.
+  `mem_link` / `mem_unlink` use a WRITE source handle and READ destination
+  handle in the caller namespace, with process-scoped edge ownership.
+- **Availability:** `QosMemoryBytes.prepare` hashes a detached byte snapshot,
+  optionally publishes explicitly to a configured `RholoRegistryMemory`,
+  requires verified readback, then caches and returns descriptor metadata.
+  Durable publication writes the complete object bytes (up to 64 KiB,
+  hex-encoded) into the public Rholo registry via `insertArbitrary`; they are
+  public and cost phlo, so durable storage is not confidentiality.
+  `get` takes a current kernel callback plus caller PID and handle; it verifies
+  length/hash on both local and remote paths, rechecks authorization after I/O,
+  and never reconstructs bytes from a hash. OPFS and room-memory caches are
+  scoped adapters; `scripts/qos-cli/memory-byte-cache.mjs` is a filesystem
+  adapter for memory carriers (daemon message wiring remains open).
+
+Memory requests use exact sorted `memoryFrontier` (maximum 4096 receipts),
+plus handle-version references for both handles when linking. Successful
+mutations compact the frontier; other kernel transitions that change the
+live root set add receipts. Replay checks versions before request and
+result, commits only matching outcomes, and hashes graph state and roots.
+Independent concurrent mutations may invalidate speculative receipts:
+the conservative frontier is not a distributed conflict-resolution protocol.
+
+Reachability is an iterative mark traversal from all locally known live,
+unrevoked memory handles. Cycles are safe; orphan cycles are logically
+unreachable. Dropping one handle cannot collect an object reachable through
+another known handle or edge. Edges and descriptors remain in journal history
+after dereferencing. Local GC removes only known unreachable cached bytes,
+honors staging and caller-supplied pins, does not issue durable deletes, and
+does not infer global unreachability. Unknown cache entries are retained.
+Collector/read operations are serialized per service; multiple services/tabs
+need external coordination and fresh local snapshots. Cache loss and GC do
+not change the canonical digest.
+
+The registry adapter uses immutable insertArbitrary, signed deploy verdict
+and hash-verified lookup; no automatic deployment. The stored wire value
+is a quoted ASCII literal `qos.memory/1:<sha256>:<lowercase hex>`, avoiding
+escaped quotes unsupported by the bundled Rholo parser. Readback rehashes
+decoded bytes; legacy JSON records are accepted only after the same checks. The production locator
+also includes the signed deployment's actual carrying block hash, obtained
+by inclusion lookup after execution. Registry reads use the pinned POST
+state endpoint and the documented `@"out"` reply channel (Rholo #447/#449).
+A confirmed immutable record at that block is not a finality proof.
+Legacy URI-only locators use an explicitly named current block; a pinned
+locator is never silently redirected to a different block. Browser SDK and disk
+adapter are exposed, not automatically wired into the daemon or application
+UI. Registry readback against a real disposable Rholo node and multi-peer
+offline availability remain integration gates; the dedicated CI fixture
+uses an independent in-memory durable backend, not a live chain. Content IDs
+and journal locators are public room metadata, not confidentiality or proof
+of possession. The API enforces handle ownership, not secrecy of content
+published to a public registry.
+
 ## Security invariants
 
 1. A handle never outlives its process.
@@ -277,3 +340,15 @@ The ordinary room root is not a distributed scheduler/finality authority.
 `QOS_ABI_VERSION = 0` for this model. A breaking change to object semantics, a syscall's
 arguments, or the error set bumps the version and updates this page in the same PR.
 Adding a reserved syscall implementation does not bump it.
+
+
+### Integrated process control (#325 / #276)
+
+`proc_suspend` and `proc_resume` are canonical embedded syscall operations
+with explicit target SIGNAL handle, its current version and target process
+version. A running caller may transition another running/suspended
+process respectively; self-control, missing capability and invalid states
+are refused. The ordinary owner-attributed lifecycle events remain supported.
+Queued shell jobs require their own sh_control boundary. Scheduler,
+services and device leases reconcile from the same kernel state.
+Suspended children remain active for wait; termination clears handles.

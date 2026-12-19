@@ -4,7 +4,7 @@ on:
   push:
     # `work` is where changes land first; `main` is what is deployed. Both are
     # checked, so a merge to main is never the first time anything is run.
-    branches: [main, work]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -69,6 +69,14 @@ jobs:
 
       - name: Typecheck browser
         run: pnpm --filter @quantum-os/browser typecheck
+      - name: Parse CI witness scripts
+        run: |
+          for script in packages/browser/test/qos-*.mjs scripts/qos-cli/qos-boot.mjs; do
+            node --check "$script" || exit 1
+          done
+
+      - name: Capability wire parity
+        run: node packages/browser/test/capability-wire.test.mjs
 
       # State-management specification traceability (docs/state-management.md):
       # doc↔registry, locator uniqueness, evidence-strength rules, gap links,
@@ -175,6 +183,8 @@ jobs:
       # half is scripts/localnet/rgov-core-check.mjs, which needs a chain.
       - name: rgov core contracts selftest
         run: node packages/browser/src/rgov-core.js --selftest
+      - name: Council version 5 source checks
+        run: node --test scripts/localnet/issue-consent.test.mjs
 
       # The redesigned master dictionary (MasterDictionary.md). Checks the
       # shape rules the design rests on — names rooted in the caller's derived
@@ -212,6 +222,9 @@ jobs:
       - name: Note closure and split regression test
         run: node packages/browser/test/notes.test.mjs
 
+      - name: Candidate capability profile compatibility
+        run: node packages/browser/test/capability-profile.test.mjs
+
       - name: Exchange 2PC recovery test
         run: node packages/browser/test/exchange-2pc.test.mjs
 
@@ -228,6 +241,20 @@ jobs:
         run: node packages/browser/test/qos-kernel.test.mjs
       - name: QOS deterministic scheduler test
         run: node packages/browser/test/qos-scheduler.test.mjs
+      - name: QOS content-addressed memory test
+        run: node packages/browser/test/qos-memory.test.mjs
+      - name: QOS capability VFS test
+        run: node packages/browser/test/qos-vfs.test.mjs
+      - name: QOS deterministic shell and job control test
+        run: node packages/browser/test/qos-shell.test.mjs
+      - name: QOS identity, attenuation and mediated proxy test
+        run: node packages/browser/test/qos-identity.test.mjs
+      - name: QOS capability device and observation replay test
+        run: node packages/browser/test/qos-device.test.mjs
+      - name: QOS signed packages and deterministic init test
+        run: node packages/browser/test/qos-init.test.mjs
+      - name: QOS snapshot, branch isolation and quota test
+        run: node packages/browser/test/qos-observe.test.mjs
       - name: QOS isolated syscall trace test
         run: node packages/browser/test/qos-syscall-journal.test.mjs
 
@@ -302,6 +329,13 @@ jobs:
       - name: Goal store test
         run: node packages/browser/test/goal-store.test.mjs
 
+      # Compact panel: identity-private data and safe read-only group projection.
+      - name: Success overview panel test
+        run: node packages/browser/test/success-panel.test.mjs
+
+      - name: Private habits and review log test
+        run: node packages/browser/test/success-habits.test.mjs
+
       # The required RhoGov handoff artifact: canonical hashing, signature rules,
       # hash mismatch detection, and refusal to export a raw room capability.
       - name: Success charter test
@@ -318,6 +352,21 @@ jobs:
       - name: Calls test
         run: node packages/browser/test/calls.test.mjs
 
+      # The structured RhoQu process executor: ordering, nested sequences,
+      # failure isolation, and binding semantics.
+      - name: RhoQu process IR test
+        run: node packages/browser/test/rhoqu-process.test.mjs
+
+      # RhoQu bind syntax through parser, IR, and structured runtime IDs.
+      - name: RhoQu binding integration test
+        run: node packages/browser/test/rhoqu-binding.test.mjs
+
+      - name: RhoQu process package test
+        run: node packages/browser/test/rhoqu-package.test.mjs
+
+      - name: RhoQu approval boundary test
+        run: node packages/browser/test/rhoqu-approval.test.mjs
+
       # The browser peer against a stubbed clock, socket and RTCPeerConnection:
       # the retry sweep (wrong twice from live rooms), and the relayed control
       # plane — sealed frames, in-order queueing through a socket blip,
@@ -325,6 +374,8 @@ jobs:
       # being a departure.
       - name: Peer transport test
         run: node packages/browser/test/peer.test.mjs
+      - name: Sync resource limits (#387)
+        run: node --test packages/browser/test/sync-bounds.test.mjs
 
       # The posix-net socket macro layer (connect/listen/accept/send/close),
       # against a fake two-peer mesh — no WebRTC or QOSPeer involved, since

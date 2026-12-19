@@ -10,6 +10,51 @@
 does and does not give us, which of our tools a trial can test, and how to take part. Nothing here is
 evidence yet. No trial has produced a result we would act on.
 
+## Keep a Decide together pre-registration
+
+Ordinary **Decide together** rounds open without a forecast prompt. For a
+trial, use Other → Group → Forecast preference, or
+`/ideate forecast off|ask|required`. The explicit choice is remembered locally
+with this room's preset. Explicitly setting a forecast mode in a room without
+a preset also enables its local Decide together preset, even when choosing
+`off`. Accepting a suggested forecast in an invite uses that same preset.
+In ask mode, leaving the prediction blank or cancelling opens without a forecast. In required mode, cancelling or leaving it blank
+stops the opening. A supplied prediction must still pass the original validation
+(up to 512 UTF-8 bytes) and private persistence checks.
+
+An invite may carry a forecast suggestion for its room. The recipient must
+accept it before it changes their local preference. Neither an invite nor this
+preference is a signed, group-binding rule: it affects only rounds that this
+browser opens. The signed opening format is unchanged, and peers do not reject
+an opening merely because their preferences differ. A group-wide requirement
+would need a separately authorized and versioned shared-policy mechanism.
+
+After opening with a prediction, choose **export pre-registration** on the
+opener's card. Keep the JSON before clearing site data or starting many more
+rounds. The room retains at most 16 rounds. Share the file after independent
+answers, since it discloses the prediction and a room-specific public key.
+
+Participants receive the normal signed question with a random-looking nonce.
+The nonce commits to a salted prediction and the local start time. Keep the
+original signed opening to compare with the later disclosure. In
+`packages/browser/src/trial-registration.ts`, call
+`verifyTrial(parsedFile, ideationScope(roomId), originalOpening.signature)`
+using the signature received at the start. Leading and trailing whitespace
+in a new prediction is removed before commitment; internal whitespace is
+preserved. The original pre-registration command already trimmed the prediction
+before preparing the commitment. The optional prompt now does so earlier to
+recognize blank answers. This does not change the commitment format or the
+bytes committed by that earlier command for the same nonblank input.
+For an existing export, verify the exact stored disclosure, including its
+prediction, salt and start time: do not trim or otherwise normalize the file
+before verification. The verifier uses those stored bytes and the original
+opening signature. A file alone cannot establish when other people saw it
+or authenticate wall-clock time.
+
+This browser record covers the opening only. The observer commands below
+remain available for game logs. Later decisions and outcomes are separate.
+No file is published automatically.
+
 ## The mission
 
 > *"The aim is humanity acting with collective intelligence rather than collective stupidity."*
@@ -373,11 +418,10 @@ report.
 [scripts/qos-cli](../scripts/qos-cli/README.md)), or in the browser `/agent add` with the `observer`
 role. It runs on your own key and provider, like any agent.
 
-**The constraint you have to design around.** An observer joining to watch **counts as a peer**, and
-the public signaling server rate-limits the handshake. Measured there, same room, same code: **7 peers
-→ 0 of 6 channels open**, 5 → 1 of 4, 4 → 3 of 3. Four is the most seen to work. So three humans plus
-an observer is the practical maximum on the free server; beyond that, run your own signaling server or
-stagger the joins.
+**Count the observer as a peer.** A group of eight people plus one observer needs nine seats.
+Earlier public-server tests saw 0 of 6 channels open at seven peers and 3 of 3 at four.
+The current [connection design](connection.md) uses a sealed signaling relay for ordinary
+messages and a ring with skip links for direct WebRTC. Check both paths before scheduling a trial.
 
 A session with no observer is not a trial. It is a rehearsal, and it is worth running as one — but it
 cannot settle anything, because there is no record of what was predicted before the room spoke.
@@ -386,6 +430,39 @@ cannot settle anything, because there is no record of what was predicted before 
 watches several Rholo nodes and reports which finalized block an application should trust. Both are
 called observer; one records a group, the other checks a chain. Do not cite one when you mean the
 other.
+
+### Rehearsing a nine-peer room
+
+From `packages/browser` with workspace dependencies installed, Node 22 or newer and Chromium,
+run the [transport check](../packages/browser/test/nine-peer-trial.mjs) against a server you
+have permission to test. For example, for a local server on port 4444 run
+
+```sh
+CHROMIUM=chromium-browser node test/nine-peer-trial.mjs ws://127.0.0.1:4444 10
+```
+
+To isolate simultaneous first offers locally, run
+`CHROMIUM=chromium-browser node test/nine-peer-trial.mjs --glare 3`.
+This holds both offers until both peers have dialled, then checks direct delivery both ways.
+
+Supply the hosted WSS URL to test hosted signaling. Each attempt starts a fresh browser
+profile and a fresh room. Nine QOSPeer instances join 500 ms apart. The harness stops at
+the first failure. Keep the complete output, including a failed attempt, with the browser
+version and source revision. A complete series has ten consecutive passing rows.
+
+- `roster` and `sealed` each count up to 72 directed pairs. Every participant sees eight
+  others and receives a directed encrypted message from each.
+- `overlay` checks both ends of the 18 links required by the final ring. Extra links may
+  survive earlier joins. `defaultDirections` counts all ready directions before pinning.
+- The harness then pins missing connections. `open` requires all three data channels
+  (qos, stream, dgram) for each direction. `direct` counts messages delivered on qos with
+  the bulk flag, which prevents fallback to signaling. Both must reach 72.
+- Times are cumulative milliseconds from the first join. They include the deliberate
+  stagger and exclude Chromium startup.
+
+This is a single-device rehearsal with host ICE candidates only. The extra pins exercise
+full connectivity beyond the default topology. Check actual devices, networks, TURN,
+invite flow and observer participation separately before counting a team trial.
 
 ## Use cases a trial can carry
 

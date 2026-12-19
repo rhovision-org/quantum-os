@@ -6,11 +6,11 @@ Project context for Claude Code sessions. Read this before making any changes.
 
 ## Project overview
 
-**QuantumOS (QOS) is an intelligent gateway to each other and everything — the rho ZFA peer-to-peer layer, proven secure.** Framed for a technical reader: zero-trust p2p where a capability token (not an ACL, session, or TLS cert) is the sole unit of authorization, and its validity is a machine-checked algebraic fact, Lean-verified in QLF, not a policy any party has to trust. Framed for anyone else: reaching another person and reaching the truth, agreement, or value between you are the same one verified act, so one substrate serves as the gateway to both.
+**QuantumOS (QOS) is an intelligent gateway to each other and everything — the rho ZFA-inspired peer-to-peer layer.** Framed for a technical reader: zero-trust p2p where a capability token (not an ACL, session, or TLS cert) is the sole unit of authorization, and its algebraic validity is a machine-checked fact anchored in QLF (not an end-to-end security proof). Framed for anyone else: reaching another person and reaching the truth, agreement, or value between you are the same one verified act, so one substrate serves as the gateway to both.
 
 That model is **off-chain by default across every layer** — rooms (each its own Markov-blanket-isolated process; see Multi-room below), capability tokens, lemmas, notes, polls, rendezvous, and governance are all verified p2p by the ZFA algebra, with no chain in the loop. This is a security and privacy property, not just a cost saving: nothing about ordinary room activity is written to a public ledger for anyone to correlate, and nothing costs gas. `/rholang` and its chain macros (`$x*`, `$w*`) are the deliberate exception — reached for only when something specifically needs a durable public record, or a currency/exchange that must federate across rchain **shards** on-chain (`rho:*` shard ids, `$xlink`/`$xprepare`/`$xcommit`) — never a dependency of the core security model. When touching chain-adjacent code, don't assume a room-level feature needs rnode; check whether the off-chain primitive (lemma, note, poll, gov) already covers it.
 
-The off-chain layer is also **quantum-secure by construction**: capability tokens (`getRandomValues` entropy), dyncap identity (SHA-256 only), and the identity vault (PBKDF2-SHA256 → AES-256-GCM) use no factoring/discrete-log keypair for Shor's algorithm to attack — only Grover's quadratic-speedup brute force applies. Only `/rholang deploy` (secp256k1 ECDSA, to interoperate with the shipped rnode) carries classical exposure, and it's opt-in/off-chain-by-default like everything else on the chain path. Full detail: [`SECURITY.md`](SECURITY.md#quantum-security). Keep this true when adding crypto: don't introduce an RSA/ECC keypair into the core p2p path (tokens, dyncap, vault) without flagging the quantum-security tradeoff explicitly.
+The off-chain layer avoids factoring/discrete-log keypairs: capability tokens (`getRandomValues` entropy), dyncap identity (SHA-256 only), and the identity vault (PBKDF2-SHA256 → AES-256-GCM) use no RSA/ECC public key for Shor's algorithm to attack, so only Grover's quadratic speedup applies. Tokens are issued with the 34-byte profile (~134-bit idealized output min-entropy, about 67 bits under generic Grover search) and are long-lived bearer capabilities; the docs make no application-wide post-quantum security claim. Only `/rholang deploy` (secp256k1 ECDSA, to interoperate with the shipped rnode) carries classical exposure, and it's opt-in/off-chain-by-default like everything else on the chain path. Full detail: [`SECURITY.md`](SECURITY.md#quantum-security). Keep this true when adding crypto: don't introduce an RSA/ECC keypair into the core p2p path (tokens, dyncap, vault) without flagging the quantum-security tradeoff explicitly.
 
 **QuantumOS** is a peer-to-peer browser application that makes ZFA (Zero Free Action) capability tokens the live security model of a collaborative computing room. Two or more browser peers connect via WebRTC, share a room identified by a ZFA capability token, and run QLF slash commands (`/qucalc`, `/lemma`, `/braket`, `/zfa`, …) whose results broadcast to all peers.
 
@@ -82,8 +82,8 @@ cap:peer:024602460246024602460246…
            ZFA: count balance ∧ Pauli closure (see below)
 ```
 
-- Generated with `crypto.getRandomValues()` (browser) or `getrandom` crate (Rust); since v0.17, `from_entropy` uses rejection sampling to guarantee Pauli closure (~4 iterations expected per token).
-- 128-bit entropy; ZFA constraint still leaves astronomically large space.
+- Generated with `crypto.getRandomValues()` (browser) or `getrandom` crate (Rust); the issuer draws 34 random bytes and `from_entropy` uses rejection sampling to guarantee Pauli closure (~4 iterations expected per token).
+- The alternating pos/neg encoding keeps 4 bits per byte and Pauli closure removes 2 bits, giving ~134-bit idealized output min-entropy (~67 bits under generic Grover search); the ZFA constraint still leaves a large space. Existing 16-byte tokens and links are not migrated—they are re-minted.
 - `validateCapability(token)` — checks format, count balance, AND Pauli closure.
 - `tokenTwists(token)` — extracts `Uint8Array` of twist values from hex.
 - Knowing a room token IS the capability to join (bearer token in URL hash).
@@ -457,63 +457,29 @@ Broadcasting: commands that broadcast their output via `{kind: "qlf", cmd, arg, 
 
 ## Development workflow
 
-### Branch model: one gateway, one exit
+### Branch model: one branch, `main`
 
-**Nothing targets `main` except the periodic sync.** Feature work lands on `work`, and `work` is
-merged into `main` in one reviewed batch — the pattern in the history as `Merge pull request #NNN
-from rhovision-org/work` (#353, #368, #408).
+**Every PR targets `main`.** There is no gateway branch. A PR is cut from `main`, reviewed,
+and merged into `main` once its checks pass; that merge is what deploys. The rules for a PR are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-| Branch | Takes | Protected |
-|---|---|---|
-| `work` | every feature PR, stacked or not | no — but CI must be green before merging |
-| `main` | only `work`, via a sync PR | **yes** — ruleset "main: PR plus the three checks" |
+The `work` gateway (2026-09 → 2026-12) was retired on 2026-12-19: every change took two PRs, a
+sync PR could sit blocked for days while finished fixes stayed off the live site, and nobody could
+tell from a PR's base whether it would ever ship. Composition is still tested — a PR's CI runs
+against the `main` it targets, and a PR that has fallen behind is rebased before it merges.
 
-Why the gateway exists rather than merging feature PRs straight to `main`: the batch is the first
-place that *composition* is tested. #374 (charter notice) and #382 (agent-grants VM sandbox) were
-each green alone and red together — see #407. On `work` that costs a fix; on `main` it would be a
-release regression.
+Rules the ruleset "main: PR plus the three checks" enforces: no deletion, no force-push, a PR is
+required, and the three checks (`Document network`, `Rust tests`, `WASM build + TypeScript`) must
+pass. There are no bypass actors, so this applies to admins too. Auto-merge and
+delete-branch-on-merge are on.
 
-Rules the ruleset enforces on `main`: no deletion, no force-push, a PR is required, and the three
-checks (`Document network`, `Rust tests`, `WASM build + TypeScript`) must pass. There are no bypass
-actors, so this applies to admins too. Auto-merge and delete-branch-on-merge are on.
-
-#### Running a sync: never put `work` on the PR
-
-`delete_branch_on_merge` is on, so **a sync PR whose head is `work` deletes `work` when it merges**.
-That is not hypothetical: #410 did exactly that, and GitHub then auto-retargeted 16 open PRs from
-`work` to `main` (restored by hand, and `work` recreated at `main`'s tip — content was identical
-because the sync had just merged). Sync from a throwaway branch instead:
-
-```bash
-git fetch origin
-git switch -c "sync/main-$(date +%Y%m%d)" origin/work
-git push -u origin HEAD
-gh pr create --base main --head "sync/main-$(date +%Y%m%d)" \
-  --title "Sync work into main" --body "..."
-gh pr merge <n> --merge        # deletes sync/main-YYYYMMDD; work survives
-```
-
-Preserve cross-repository fixture pins when landing feature PRs and release syncs.
-For #419, RhoGov #143 pins `86277d2f2923c6e6dd67c7b0255a7f02e6e0db29`;
-merge rather than squash/rebase that history. Include the pin in the release
-sync PR body and verify it is an ancestor of the proposed sync head. If a
-replacement pin is unavoidable, coordinate it with RhoGov before #143 lands.
-
-
-If `work` is ever deleted anyway, recreate it at `main`'s tip and retarget open PRs back:
-
-```bash
-gh api -X POST repos/rhovision-org/quantum-os/git/refs \
-  -f ref=refs/heads/work -f sha="$(git rev-parse origin/main)"
-gh pr list --state open --json number,baseRefName \
-  -q '.[] | select(.baseRefName=="main") | .number' | xargs -I{} gh pr edit {} --base work
-```
+Preserve cross-repository fixture pins. For #419, RhoGov #143 pins
+`86277d2f2923c6e6dd67c7b0255a7f02e6e0db29`; merge rather than squash/rebase that history, and
+coordinate any replacement pin with RhoGov before #143 lands.
 
 **Stacked PRs: retargeting is not re-testing.** A PR's checks are attached to its head commit, so
-changing its base with `gh pr edit <n> --base work` does **not** re-run CI — a stale green will sit
-next to a base it was never tested against. After retargeting, **rebase and push** (a new commit
-re-triggers CI) or re-run the workflow, then merge. This is how #382 reached `work` green and broke
-it.
+changing its base with `gh pr edit <n> --base main` does **not** re-run CI. After retargeting,
+**rebase and push** (a new commit re-triggers CI), then merge.
 
 ### Local dev
 
@@ -557,33 +523,14 @@ pnpm build:wasm && pnpm build:browser   # output: packages/browser/dist/
 
 ### Branches
 
-`main` is what is **deployed**: a push to it publishes GitHub Pages and redeploys
-the signaling server on Render. So it is not the place to accumulate work.
-
-```
-project branch ──┐
-project branch ──┼──▶  work  ──PR──▶  main   (deploys)
-small change ────┘
-```
-
-- **`work`** — the working branch. Small changes go straight here; project
-  branches are cut from it and merged back into it. CI runs on every push to it,
-  so nothing reaches `main` unrun.
-- **project branches** — one per piece of work, cut from `work`, merged to
-  `work` (a PR if it wants reading, otherwise directly). Delete them the same
-  session.
-- **`main`** — reached only by a PR from `work`, which is the moment the batch
-  goes live and the place to read it as a whole.
+`main` is what is **deployed**: a push to it publishes GitHub Pages. Work happens on short-lived
+branches cut from `main` and merged back by PR; delete them when they merge (automatic).
 
 ```bash
-git checkout work && git pull                 # start from the working branch
-git checkout -b some-feature                  # a project branch off work
-gh pr create --base work                      # …reviewed into work
-gh pr create --base main --head work          # …and work into main, when it should ship
+git switch main && git pull
+git switch -c some-feature
+gh pr create --base main
 ```
-
-An urgent fix still goes straight to `main` — then `git checkout work && git merge main`,
-so the two do not drift.
 
 ### Deployment
 

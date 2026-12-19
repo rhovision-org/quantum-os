@@ -123,3 +123,45 @@ test("the card view keeps reasons, withdrawn ones too, and offers only what this
   assert.deepEqual(v.withdrawn.map(o => o.reason), ["Too far for two of us"], "the reason outlives the decision");
   assert.equal(host.view("0".repeat(24), alice, clock), null);
 });
+
+test("prediction and outcome bind to the signed close and survive replay and reload", () => {
+  const due = Date.parse("2025-04-01T00:00:00Z");
+  const at = due - 86400000;
+  const db = storage();
+  const host = new RoomConsent(room, db);
+  const { id } = run(host, alice, "open Finish the review | 10", at).records[0].data;
+  const predict = (actor, date) => host.predict(id, actor, "Three reviews", date, at + 11000);
+  assert.equal(predict(alice, "2025-04-01"), false);
+  run(host, alice, "close " + id, at + 10000);
+  assert.equal(predict(bob, "2025-04-01"), false);
+  for (const bad of ["2025-03-31", "2025-04-31", "bad"]) assert.equal(predict(alice, bad), false);
+  assert.ok(predict(alice, "2025-04-01"));
+  assert.equal(predict(alice, "2025-04-02"), false);
+  const initial = host.review(id);
+  assert.equal(host.report(id, alice, "Too early", due - 1), false);
+  assert.equal(host.report(id, bob, "Wrong person", due), false);
+  assert.ok(host.report(id, alice, "Two reviews", due));
+  assert.equal(host.report(id, alice, "Revised", due + 1), false);
+  const guest = new RoomConsent(room, storage());
+  for (const rec of host.records()) assert.ok(guest.receive(rec, true, due));
+  const changed = structuredClone(host.review(id));
+  changed.plan.data.prediction = "Two reviews";
+  assert.equal(guest.acceptReview(id, changed, due), false);
+  assert.ok(guest.acceptReview(id, host.review(id), due));
+  assert.equal(guest.acceptReview(id, initial, due), false);
+  assert.deepEqual(new RoomConsent(room, db).review(id), guest.review(id));
+  assert.equal(guest.review(id).result.data.outcome, "Two reviews");
+});
+
+test("outstanding dissent or refused storage prevents recording a prediction", () => {
+  for (const dissent of [true, false]) {
+    const db = storage();
+    const host = new RoomConsent(room, db);
+    const { id } = run(host, alice, "open Ship | 10", clock).records[0].data;
+    if (dissent) run(host, bob, "object " + id + " rollback missing", clock + 1);
+    run(host, alice, "close " + id, clock + 10000);
+    if (!dissent) db.setItem = () => { throw Error("full"); };
+    assert.equal(host.predict(id, alice, "Ready", "2099-01-01", clock + 11000), false);
+    assert.equal(host.review(id), undefined);
+  }
+});

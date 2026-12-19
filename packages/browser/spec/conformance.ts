@@ -212,9 +212,14 @@ const OVERRIDES: Record<string, Override> = {
     locators: [
       { file: "packages/browser/src/chain/authority.ts", contains: "export class SigningAuthority {" },
       { file: "packages/browser/test/state/authority-observations.test.mjs", contains: "reserveAndSign persists a write-ahead reservation before releasing a signature" },
+      { file: "packages/browser/test/state/authority-observations.test.mjs", contains: "two authorities over shared storage serialize allocations with Web Locks" },
+      { file: "packages/browser/test/state/authority-observations.test.mjs", contains: "v1 duplicate operation IDs migrate conservatively and validator rejects duplicates" },
+      { file: "packages/browser/test/state/authority-observations.test.mjs", contains: "newer authority record is preserved read-only; corrupt record quarantines under lock and refuses until recovery" },
       { file: "packages/browser/test/state/rholang-authority.test.mjs", contains: "legacy plaintext key in qos-rnode-config migrates into the authority record and is scrubbed" },
+      { file: "packages/browser/test/ux/authority-concurrency.spec.mjs", contains: "authority concurrent tabs release one signature and preserve unresolved reservation" },
+      { file: "packages/browser/test/ux/authority-concurrency.spec.mjs", contains: "authority corrupt record reads are nonmutating and quarantine refuses until explicit recovery" },
     ],
-    note: "Browser has one signing authority with durable nonce reservations and secrets out of preference config; the CLI test-system port keeps an in-memory nonce map (residual in G-SIGNING-KEYS).",
+    note: "Browser has one signing authority with durable nonce reservations, origin-wide Web Locks serialization with fresh record reads, side-effect-free validation reads, lock-serialized quarantine/repair that refuses signing until explicit recovery, and collision-safe operation IDs; secrets stay out of preference config. The CLI test-system port keeps an in-memory nonce map (residual in G-SIGNING-KEYS).",
   },
   "C-WIRE": {
     verdict: "partial", kind: "test",
