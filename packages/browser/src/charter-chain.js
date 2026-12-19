@@ -1,7 +1,7 @@
 // Cross-repository success-charter/1 → RhoGov Issue/4 binding (#291).
 // Pure, source-reviewable functions. The on-chain RhoGov issue is the durable
 // record, *not* proof that its declared signatures or tally are legitimate.
-import { inspectReference, opening, checkLocalCopy } from "./charter-policy.js";
+import { inspectReference, opening, checkLocalCopy, assertLegacyCharterPolicy } from "./charter-policy.js";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
@@ -111,6 +111,7 @@ export function verifyCharterAuthorizations(charter, members) {
 export function charterIssueTitle(charter) {
   if (!charter || charter.schema !== "success-charter/1" || charter.version !== 1
       || !HEX64.test(charter.charterHash || "")) throw new Error("invalid success-charter/1 artifact");
+  assertLegacyCharterPolicy(charter);
   // Legacy codec for validating the off-chain artifact only.
   if (!Array.isArray(charter.members) || !Array.isArray(charter.signatures) || !charter.group?.id)
     throw new Error("bad charter schema");

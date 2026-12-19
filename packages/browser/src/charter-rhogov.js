@@ -6,7 +6,11 @@ import { verifyRawDeploy, verifyInstallationAncestry } from "./charter-block-evi
 import * as rgov from "./rgov-core.js";
 import { charterProposalId, charterIssueTitle,
          inspectCharterIssue, canonicalJson, revAddressFromPublicKey, verifyCharterAuthorizations } from "./charter-chain.js";
-import { opening, frozenRoll } from "./charter-policy.js";
+import { frozenRoll } from "./charter-policy.js";
+import { charterOpeningPlan } from "./charter-opening-plan.js";
+import { auditCharterVoteV2 } from "./charter-vote-audit.js";
+import { charterStandingProgram, charterStandingOutcome } from "./charter-native-standing.js";
+import { observeCharterV2Issue, readCharterReferenceV2, snapshotCharterV2Artifact } from "./charter-protocol-v2.js";
 
 export function decodeRhoExpr(node) {
   if (node === null || node === undefined || typeof node !== "object") return node;
@@ -134,6 +138,72 @@ async function inspectObservedCharter(record, issueUri, charter) {
 }
 const HASH = /^[a-f0-9]{64}$/i;
 const map = v => !!v && typeof v === "object" && !Array.isArray(v);
+const isV2Charter = charter => charter?.schema === "success-charter/2" || charter?.version === 2;
+
+// Only an explicitly provided local canonicalizer and independent signer
+// roster enable this backend route. Snapshot before any awaited operation.
+function prepareV2Context(artifact, options) {
+  if (typeof options?.projectLegacy !== "function" || !Array.isArray(options.trustedMembers) ||
+      !options.trustedMembers.length)
+    throw new Error("V2 charter requires a canonical projector and independent trusted membership");
+  const charter = snapshotCharterV2Artifact(artifact, options.projectLegacy);
+  const members = options.trustedMembers.map(m => {
+    if (!m || typeof m.anchor !== "string" || !HASH.test(m.anchor) ||
+        typeof m.revAddr !== "string" || !m.revAddr || !["admin", "member"].includes(m.role))
+      throw new Error("Invalid independent charter member");
+    return Object.freeze({ anchor: m.anchor, revAddr: m.revAddr, role: m.role });
+  });
+  if (new Set(members.map(m => m.anchor)).size !== members.length ||
+      new Set(members.map(m => m.revAddr)).size !== members.length)
+    throw new Error("Duplicate independent charter member");
+
+  verifyCharterAuthorizations(charter, members);
+  // The shared codec checked the actual projector against these immutable
+  // bytes. Future reconstructions compare exactly those bytes, rather than
+  // invoking a mutable authoring callback again.
+  const { charterHash: _hash, signatures: _signatures, charterRule: _rule, schema: _schema,
+    version: _version, ...fields } = charter;
+  const legacy = Object.freeze({ ...fields, schema: "success-charter/1", version: 1 });
+  const expected = canonicalJson(legacy);
+  const projectLegacy = body => {
+    if (canonicalJson(body) !== expected) throw new Error("V2 canonical charter body changed");
+    return legacy;
+  };
+  return { charter, projectLegacy, members: Object.freeze(members) };
+}
+
+function verifyV2Group(context, group, artifact = context.charter) {
+  if (!map(group?.members) || !map(group?.admins)) throw new Error("Malformed V2 Group state");
+  const members = new Map(context.members.map(m => [m.anchor, m]));
+  const signers = artifact.signatures.map(signature => {
+    const [, anchor, pub] = signature.split(":");
+    const revAddr = revAddressFromPublicKey(pub);
+    const member = members.get(anchor);
+    if (member?.revAddr !== revAddr || !Object.hasOwn(group.members, revAddr))
+      throw new Error("Charter signer absent from trusted Group membership");
+    return { anchor, revAddr, role: member.role === "admin" && group.admins[revAddr] === true ? "admin" : "member" };
+  });
+  return verifyCharterAuthorizations(artifact, signers).valid === true;
+}
+
+function observeV2Plan(record, issueUri, charter, plan) {
+  if (record.raw == null) return inspectObservedCharter(record, issueUri, charter);
+  const proposalId = charterProposalId(charter.charterHash);
+  if (record.raw.title !== plan.title)
+    throw new Error("CHAIN_V2_REFERENCE_MISMATCH");
+  let observed;
+  try {
+    observed = observeCharterV2Issue(record.raw, { proposalId, groupId: charter.group.id });
+  } catch (error) {
+    throw new Error("CHAIN_V2_REFERENCE_MISMATCH", { cause: error });
+  }
+  if (observed.storedHash !== charter.charterHash ||
+      canonicalJson(frozenRoll(Object.keys(record.raw.voters))) !== canonicalJson(plan.voters))
+    throw new Error("CHAIN_V2_REFERENCE_MISMATCH");
+  return { ...observed, issueUri, chainRef: issueUri + "/" + proposalId,
+    observedBlockHash: record.observedBlockHash, readAt: record.readAt,
+    blockNumber: record.observedHeight ?? record.block?.blockNumber ?? null, chainPhase: record.raw.status };
+}
 async function observedGenesis(nodeUrl) {
   const blocks = await getJson(verifyBase(nodeUrl) + "/api/blocks/0/0");
   const zero = Array.isArray(blocks) ? blocks.filter(b => b?.blockNumber === 0) : [];
@@ -146,9 +216,15 @@ async function observedGenesis(nodeUrl) {
  * Node-reported settlement and end-of-block diagnostic, never a certificate
  * of execution-time electorate, signed term, contract identity or ratification.
  * The expected genesis comes from the caller's pre-submit observation.
+ * @param {unknown} [v2Options] Independent membership and canonical projector for V2 only.
  */
-export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, charter, receipt) {
-  charterIssueTitle(charter);
+export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, charter, receipt, v2Options) {
+  const v2 = isV2Charter(charter) ? prepareV2Context(charter, v2Options) : null;
+  if (v2) {
+    if (receipt?.schema !== "qos-charter-receipt/2")
+      throw new Error("V2 charter requires a signed receipt/2");
+    charter = v2.charter;
+  } else charterIssueTitle(charter);
   if (!/^rho:id:[a-z0-9]+$/.test(groupUri) || !/^rho:id:[a-z0-9]+$/.test(issueUri))
     throw new Error("Invalid charter contract URI");
   if (!receipt?.sig || !HASH.test(receipt.genesis || "") ||
@@ -206,24 +282,39 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
     throw new Error("Malformed opening state");
   if (openingEvidence === "reported-opened" && issue.by !== answer[3])
     throw new Error("Opening result opener mismatch");
-  const signers = charter.signatures.map(signature => {
-    const [,anchor,pub] = signature.split(":");
-    const revAddr = revAddressFromPublicKey(pub);
-    if (!Object.hasOwn(group.members,revAddr)) throw new Error("Signer absent from opening block");
-    return {anchor,revAddr,role:group.admins[revAddr]===true?"admin":"member"};
-  });
-  verifyCharterAuthorizations(charter,signers);
-  if (opening(charter,Object.keys(group.members)).title !== issue.title)
-    throw new Error("Opening electorate or artifact mismatch");
+  if (v2) {
+    verifyV2Group(v2, group);
+  } else {
+    const signers = charter.signatures.map(signature => {
+      const [,anchor,pub] = signature.split(":");
+      const revAddr = revAddressFromPublicKey(pub);
+      if (!Object.hasOwn(group.members,revAddr)) throw new Error("Signer absent from opening block");
+      return {anchor,revAddr,role:group.admins[revAddr]===true?"admin":"member"};
+    });
+    verifyCharterAuthorizations(charter,signers);
+  }
+  const plan = charterOpeningPlan(charter, Object.keys(group.members), v2?.projectLegacy);
+  if (plan.title !== issue.title) throw new Error("Opening electorate or artifact mismatch");
   const signedTermEvidence = receipt.schema === "qos-charter-receipt/2"
     ? authenticateCharterOpening(receipt,nodeUrl,groupUri,issueUri,charter,Object.keys(issue.voters),
-        openingEvidence === "reported-opened" ? issue.by : undefined)
+        openingEvidence === "reported-opened" ? issue.by : undefined,v2?.projectLegacy)
     : "unverified";
-  const status = await inspectObservedCharter({raw:issue,observedBlockHash:row.blockHash,
-    observedHeight:pin.observedHeight,readAt:pin.readAt},issueUri,charter);
+  const observation = {raw:issue,observedBlockHash:row.blockHash,
+    observedHeight:pin.observedHeight,readAt:pin.readAt};
+  let status;
+  if (v2) {
+    const pending = observeV2Plan(observation,issueUri,charter,plan);
+    const checked = readCharterReferenceV2({ ...issue, id, voters: Object.keys(issue.voters),
+      guests: Object.keys(issue.guests) }, charter, v2.projectLegacy,
+      artifact => verifyV2Group(v2, group, artifact));
+    status = { ...pending, ...checked, locator: plan.locator, artifact: "hash-and-wallet-verified",
+      reason: "awaiting verified settlement and tally" };
+  } else status = await inspectObservedCharter(observation,issueUri,charter);
   if (await observedGenesis(nodeUrl) !== receipt.genesis.toLowerCase())
     throw new Error("Receipt genesis changed during read");
-  return {...status,openingEvidence,signedTermEvidence,inclusionEvidence,recordedTrace,
+  return {...status,openingEvidence:status.rollHistory === "not-reported" ? "unverified" : openingEvidence,
+    ...(status.rollHistory === "not-reported" ? { nodeOpeningEvidence: openingEvidence } : {}),
+    signedTermEvidence,inclusionEvidence,recordedTrace,
     executionOrderEvidence:"unverified",contractIdentityEvidence:"unverified",openingReceipt:Object.freeze({sig:receipt.sig,
     genesis:receipt.genesis.toLowerCase(),blockHash:row.blockHash})};
 }
@@ -234,8 +325,20 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
  */
 export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, preview) {
   // Refuse malformed/hash-mismatched input before any read or signing callback.
-  charterIssueTitle(charter);
-  const before = await readCharterStatus(nodeUrl, issueUri, charter);
+  const v2 = isV2Charter(charter) ? prepareV2Context(charter, preview) : null;
+  let previewPlan;
+  if (v2) {
+    charter = v2.charter;
+    if (!/^rho:id:[a-z0-9]+$/.test(preview.groupUri || "") ||
+        typeof preview.wallet !== "string" || !preview.wallet)
+      throw new Error("missing charter electorate preview");
+    previewPlan = charterOpeningPlan(charter, preview.voters, v2.projectLegacy);
+    preview = Object.freeze({ groupUri: preview.groupUri, wallet: preview.wallet, voters: previewPlan.voters });
+  } else charterIssueTitle(charter);
+  const read = async () => v2
+    ? observeV2Plan(await readCharterIssue(nodeUrl,issueUri,charter.charterHash),issueUri,charter,previewPlan)
+    : readCharterStatus(nodeUrl,issueUri,charter);
+  const before = await read();
   if (before.storedHash === charter.charterHash) return { ...before, submitted:false, idempotent:true, openingEvidence:"unverified" };
   if (before.status !== "unknown" || before.reason !== "not found") {
     throw new Error("cannot confirm proposal absence; refusing automatic write");
@@ -244,17 +347,20 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
   if (!preview?.groupUri || !preview.wallet) throw new Error("missing charter electorate preview");
   const {group} = await readRhoGovGroup(nodeUrl, preview.groupUri, charter.group.id);
   const voters = frozenRoll(Object.keys(group.members));
-  if (!voters.includes(preview.wallet) || !group.admins[preview.wallet] ||
-      canonicalJson(voters) !== canonicalJson(preview.voters))
+  if (!voters.includes(preview.wallet) || (v2 ? group.admins[preview.wallet] !== true : !group.admins[preview.wallet]) ||
+      canonicalJson(voters) !== canonicalJson(v2 ? previewPlan.voters : preview.voters))
     throw new Error("Group electorate or admin changed since preview");
-  const plan = opening(charter, voters);
+  if (v2) verifyV2Group(v2, group);
+  const plan = v2 ? previewPlan : charterOpeningPlan(charter, voters);
   const term = rgov.openIssueProgram(issueUri, pid, charter.group.id,
-    plan.title, "approval", plan.options, plan.voters);
+    plan.title, plan.mode, plan.options, plan.voters);
   const genesis = await observedGenesis(nodeUrl);
   const send = await submitTerm(term, genesis);
   if (send?.genesis !== undefined && send.genesis !== genesis)
     throw new Error("Submission genesis differs from preflight; keep receipt, do not resubmit");
   if (!send || !send.ok || !send.sig) throw new Error("RhoGov deploy not accepted: " + String(send?.message ?? "unknown"));
+  if (v2 && send.receipt?.schema !== "qos-charter-receipt/2")
+    throw new Error("V2 charter callback did not return receipt/2; do not resubmit");
   if (send.receipt && (send.receipt.sig !== send.sig || send.receipt.genesis !== genesis))
     throw new Error("Submission receipt mismatch; do not resubmit");
   // A node lacking settlement support can still yield a legacy observation,
@@ -265,10 +371,12 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
   for (let i=0; i<12; i++) {
     await new Promise((resolve)=>setTimeout(resolve,1600));
     try {
-      const after = await readCharterStatus(nodeUrl,issueUri,charter);
+      const after = await read();
       if (after.storedHash === charter.charterHash) {
         try {
-          const bound = await readCharterOpeningReceipt(nodeUrl,preview.groupUri,issueUri,charter,send.receipt ?? {sig:send.sig,genesis});
+          const bound = await readCharterOpeningReceipt(nodeUrl,preview.groupUri,issueUri,charter,
+            send.receipt ?? {sig:send.sig,genesis},
+            v2 ? { projectLegacy:v2.projectLegacy, trustedMembers:v2.members } : undefined);
           return {...bound,submitted:true,idempotent:false,signedDeployReference:send.sig};
         } catch (err) {
           receiptReason = String(err);
@@ -284,10 +392,115 @@ export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, prev
            signedDeployReference:send.sig, openingEvidence:"unverified", observedGenesis:genesis, receiptReason, reason:"accepted but read-back not yet observed" };
 }
 
+/**
+ * @typedef {{nodeUrl:string,groupUri:string,issueUri:string,groupId:string,proposalId:string,observedBlockHash:string,genesis?:string,networkId?:string,shardId?:string,frozenVoters?:ReadonlyArray<string>}} CharterVoteAuditScope
+ * @typedef {CharterVoteAuditScope & {mode:string,ballots:Record<string,string[]>,weights:Record<string,number>,winner:string|null}} CharterNativeTallyObservation
+ */
+/**
+ * Read a V2 closed issue for a diagnostic only. The independent adapter, if
+ * supplied, must query the native tally/weights on exactly the pinned block
+ * and destinations in `scope`. No inferred/fallback native tally.
+ * @param {string} nodeUrl
+ * @param {string} groupUri
+ * @param {string} issueUri
+ * @param {any} charter
+ * @param {{projectLegacy:(body:any)=>any,trustedMembers:Array<{anchor:string,revAddr:string,role:"admin"|"member"}>,openingReceipt?:any,readNativeTally?:(scope:Readonly<CharterVoteAuditScope>)=>CharterNativeTallyObservation|null|Promise<CharterNativeTallyObservation|null>}} options
+ */
+export async function readCharterClosedVoteAuditV2(nodeUrl, groupUri, issueUri, charter, options) {
+  if (!isV2Charter(charter)) throw new Error("Closed vote audit requires a V2 charter");
+  const v2 = prepareV2Context(charter, options);
+  charter = v2.charter;
+  if (!/^rho:id:[a-z0-9]+$/.test(groupUri) || !/^rho:id:[a-z0-9]+$/.test(issueUri))
+    throw new Error("Invalid charter contract URI");
+  if (options.readNativeTally !== undefined && typeof options.readNativeTally !== "function")
+    throw new Error("Invalid native tally supplier");
+  const base = verifyBase(nodeUrl);
+  const record = await readCharterIssue(base,issueUri,charter.charterHash);
+  if (record.raw == null) return inspectObservedCharter(record,issueUri,charter);
+  const plan = charterOpeningPlan(charter,Object.keys(record.raw.voters ?? {}),v2.projectLegacy);
+  const pending = observeV2Plan(record,issueUri,charter,plan);
+  const notAudited = reason => ({ ...pending, voteAudit: { finding:"unverified", reason } });
+  if (record.raw.status !== "closed") return notAudited("issue-not-closed");
+  if (record.readAt !== "latest-block-unfinalized-possible"
+      || !HASH.test(record.observedBlockHash || "") || record.block?.blockHash !== record.observedBlockHash)
+    return notAudited("closed-snapshot-unpinned");
+
+  const supplier = options.readNativeTally;
+  const expected = options.openingReceipt === undefined ? undefined : JSON.parse(JSON.stringify(options.openingReceipt));
+  if (expected !== undefined) {
+    if (typeof record.raw.by !== "string" || !record.raw.by)
+      throw new Error("Missing Issue/4 opener in closed snapshot");
+    authenticateCharterOpening(expected,base,groupUri,issueUri,charter,plan.voters,record.raw.by,v2.projectLegacy);
+    await verifyStandingChainIdentity(base,expected);
+  }
+  const scope = Object.freeze({ nodeUrl:base, groupUri, issueUri,
+    groupId:charter.group.id, proposalId:pending.proposalId, observedBlockHash:record.observedBlockHash,
+    ...(expected ? {genesis:expected.genesis, networkId:expected.networkId, shardId:expected.shardId,
+      frozenVoters:plan.voters} : {}) });
+  const pin = {observedHash:scope.observedBlockHash, observedHeight:record.observedHeight, readAt:record.readAt};
+  const gr = await explore(base,rgov.readProgram(groupUri,"groupOf",[JSON.stringify(scope.groupId)]),pin);
+  if (gr.values.length !== 1) throw new Error("Expected one Group result for vote audit");
+  const group = gr.values[0];
+  verifyV2Group(v2,group);
+  const native = supplier ? await supplier(scope) : null;
+  if (expected) {
+    await verifyStandingChainIdentity(base,expected);
+    if (native && (native.genesis !== expected.genesis || native.networkId !== expected.networkId ||
+        native.shardId !== expected.shardId))
+      throw new Error("Native standing chain identity does not match signed receipt");
+  }
+  const issue = { ...record.raw, id:scope.proposalId, voters:plan.voters,
+    guests:Object.keys(record.raw.guests), observedBlockHash:scope.observedBlockHash, nodeUrl:base, groupUri, issueUri };
+  const audited = auditCharterVoteV2(issue,charter,v2.projectLegacy,artifact => verifyV2Group(v2,group,artifact),native);
+  return { ...pending, ...audited, locator:plan.locator, artifact:"hash-and-wallet-verified",
+    reason:"vote diagnostic only; ratification and finality unverified" };
+}
+
+async function verifyStandingChainIdentity(base, expected) {
+  const observed = await readCharterSigningIdentity(base);
+  if (observed.networkId !== expected.networkId || observed.shardId !== expected.shardId ||
+      observed.genesis !== expected.genesis)
+    throw new Error("Native standing chain identity does not match signed receipt");
+}
+
+/** Explicit production supplier. Reads current standing from a closed snapshot
+ * on the network bound by the original signed receipt, not the opener's
+ * separate proposed result. Does not claim weights at close or finality.
+ */
+export async function readReceiptBoundCharterClosedVoteAuditV2(nodeUrl, groupUri, issueUri, charter, openingReceipt, options) {
+  if (openingReceipt?.schema !== "qos-charter-receipt/2")
+    throw new Error("Native standing requires the original signed receipt/2");
+  let evidence = null;
+  const result = await readCharterClosedVoteAuditV2(nodeUrl,groupUri,issueUri,charter,{
+    projectLegacy:options?.projectLegacy, trustedMembers:options?.trustedMembers, openingReceipt,
+    readNativeTally: async scope => {
+      const pin = {observedHash:scope.observedBlockHash, readAt:"latest-block-unfinalized-possible"};
+      const term = charterStandingProgram(scope.groupUri,scope.groupId,scope.issueUri,scope.proposalId);
+      const standing = await explore(scope.nodeUrl,term,pin);
+      if (standing.values.length === 0) return null;
+      if (standing.values.length !== 1) throw new Error("Expected exactly one pinned native standing response");
+      const outcome = charterStandingOutcome(standing.values[0],scope.frozenVoters ?? []);
+      if (!outcome) return null;
+      evidence = { source:"rho:gov-current-standing", observedBlockHash:scope.observedBlockHash,
+        genesis:scope.genesis,networkId:scope.networkId,shardId:scope.shardId,
+        weightTiming:"observed-post-state-not-close-time",finality:"unverified" };
+      return { ...scope, ...outcome };
+    },
+  });
+  return evidence ? { ...result, nativeStandingEvidence:evidence } : result;
+}
+
 /** Read by hash after a reload; this checks the reference only, without claiming possession of the artifact. */
 export async function readCharterStatusByHash(nodeUrl, issueUri, hash, groupId) {
   const record = await readCharterIssue(nodeUrl, issueUri, hash);
   if (!record.raw) return { status:"unknown", proposalId:charterProposalId(hash),reason:"not found" };
+  if (typeof record.raw.title === "string" && record.raw.title.startsWith("qos/charter-ref/2:")) {
+    const proposalId = charterProposalId(hash);
+    const pending = observeCharterV2Issue(record.raw, { proposalId, groupId });
+    return { ...pending, issueUri, chainRef: issueUri + "/" + proposalId,
+      chainPhase: record.raw.status, observedBlockHash: record.observedBlockHash,
+      readAt: record.readAt, blockNumber: record.observedHeight ?? record.block?.blockNumber ?? null };
+  }
   return inspectObservedCharter(record, issueUri, { charterHash: hash, group: { id: groupId } });
 }
 

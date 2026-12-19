@@ -70,6 +70,29 @@ jobs:
       - name: Typecheck browser
         run: pnpm --filter @quantum-os/browser typecheck
 
+      # State-management specification traceability (docs/state-management.md):
+      # doc↔registry, locator uniqueness, evidence-strength rules, gap links,
+      # purity/storage/mirror/alias checks against the reviewed baseline.
+      - name: State-management spec audit
+        run: pnpm --filter @quantum-os/browser spec
+
+      # Decision/commit kernel, versioned record migrations and crash points,
+      # job epochs, poll-domain convergence, projections and surface host.
+      - name: State-management conformance suite
+        run: pnpm --filter @quantum-os/browser test:state
+
+      # Real-browser user stories for every core participation module at
+      # Simple, Advanced and Expert (docs/participation.md). Drives the built
+      # app in Chromium against a local signaling relay; no external network.
+      - name: Build browser for UX stories
+        run: pnpm build:browser
+
+      - name: Install Chromium for browser UX stories
+        run: pnpm --filter @quantum-os/browser exec playwright install --with-deps chromium
+
+      - name: Browser UX story suite
+        run: pnpm --filter @quantum-os/browser test:ux
+
       # The macro language is plain JS so it runs under node with no build,
       # which is the whole reason it is plain JS: its tests are the only ones
       # covering the two lexers and the expander.
@@ -281,6 +304,27 @@ jobs:
 
       - name: Simple trial funding boundary
         run: node --test packages/browser/test/trial-funding.test.mjs
+
+      - name: Success charter v2 known answers
+        run: node contract/check-success-charter-v2.mjs ./packages/browser/src/charter-protocol-v2.js
+
+      - name: Success charter v2 wallet consumer
+        run: node packages/browser/test/charter-v2-consumer.test.mjs
+
+      - name: Versioned charter opening plan
+        run: node packages/browser/test/charter-opening-plan.test.mjs
+
+      - name: Explicit charter policy preview
+        run: node packages/browser/test/charter-v2-preview.test.mjs
+
+      - name: Explicit signed charter v2 handoff UI
+        run: node --test packages/browser/test/charter-v2-app-handoff.test.mjs
+
+      - name: Signed charter v2 backend and receipt recovery
+        run: node packages/browser/test/charter-v2-backend.test.mjs
+
+      - name: Closed charter v2 audit uses the verified rule
+        run: node packages/browser/test/charter-vote-audit.test.mjs
 
       # The success recipes use only the shipped RhoQu subset. This also pins the
       # honest limits: parallel is sequential, $LAST_ID is not bound, and a raw
