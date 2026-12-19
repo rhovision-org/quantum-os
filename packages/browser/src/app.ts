@@ -67,6 +67,7 @@ import { applyAppearanceToDocument,
 import { SettingsPreferences, type SettingsCommitResult } from "./state/owners/settings-preferences.js";
 import { mountSettings, type SettingsHandle } from "./settings.js";
 import { IdeationCommand } from "./ideation-command.js";
+import { utcDay } from "./decision-review.js";
 import { missingCards, submitDraft } from "./decide-cards.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
@@ -2648,8 +2649,14 @@ function renderLemmas(): void {
   const ordered = [...lemmaStore.entries()]
     .filter(([, entry]) => !simple || entry.decision)
     .sort((a, b) => Number(!!a[1].event) - Number(!!b[1].event));
-  lemmaCountEl.textContent = String(ordered.length);
+  const reviews = [...activeRoom.consent.reviewEntries()];
+  lemmaCountEl.textContent = String(ordered.length + reviews.length);
   lemmaListEl.innerHTML = "";
+  for (const [id] of reviews) {
+    const li = document.createElement("li");
+    li.appendChild(reviewSummary(id, true));
+    lemmaListEl.appendChild(li);
+  }
   for (const [name, entry] of ordered) {
     const li = document.createElement("li");
     li.className = "row-item";
@@ -2672,7 +2679,7 @@ function renderLemmas(): void {
     lemmaListEl.appendChild(li);
   }
   const block = lemmaListEl.closest("[data-feature]");
-  block?.setAttribute("data-has-content", ordered.length ? "true" : "false");
+  block?.setAttribute("data-has-content", (ordered.length + reviews.length) ? "true" : "false");
   syncFeatureVisibility();
 }
 
@@ -3072,7 +3079,7 @@ function applyCommit(state: ProposalState, commitRows: CommitRow[]): boolean {
 // log, session log, input history, or a room broadcast. Self-contained inline
 // styles (no CSS-class dependency); resolves to the field values in order, or
 // null if cancelled. Password fields are masked (type=password).
-interface SecureField { label: string; type: "password" | "text" | "textarea"; placeholder?: string; value?: string }
+interface SecureField { label: string; type: "password" | "text" | "textarea" | "date"; placeholder?: string; value?: string }
 /**
  * Ask yes or no without stopping the page.
  *
@@ -9561,8 +9568,17 @@ async function connect(): Promise<void> {
           }
           return;
         }
+        if (d.kind === "decision-review") {
+          if (d.sync && ignoredForSync.has(from)) return;
+          if (typeof d.id === "string" && ctx.consent.acceptReview(d.id, d.review)) {
+            renderLemmas();
+            refreshDecideCards();
+          }
+          return;
+        }
         if (d.kind === "consent-record") {
           const accepted = ctx.consent.receive(d.record, d.sync === true);
+          if (accepted) renderLemmas();
           if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<ConsentEvent>;
             if (experience.tier === "expert" && (data.kind === "open" || data.kind === "close")) {
@@ -10239,6 +10255,9 @@ async function connect(): Promise<void> {
         }
         for (const record of ctx.evidence.records()) ctx.qpeer?.send(peerId, { kind: "deliberation-evidence", record, sync: true });
         for (const record of ctx.consent.records()) ctx.qpeer?.send(peerId, { kind: "consent-record", record, sync: true });
+        for (const [id, review] of ctx.consent.reviewEntries()) {
+          ctx.qpeer?.send(peerId, { kind: "decision-review", id, review, sync: true });
+        }
         for (const record of ctx.ideation.records()) ctx.qpeer?.send(peerId, { kind: "ideation-record", record, sync: true });
         // Every voice of every wiki page, in envelopes kept well under the
         // relay's frame cap (a page alone may be up to wiki.MAX_PAGE_BYTES).
@@ -11702,6 +11721,70 @@ const CONSENT_STATUS_TEXT: Record<string, string> = {
   "contested": "Peers hold conflicting records for this proposal.",
 };
 
+function reviewSummary(id: string, showProposal: boolean): HTMLElement {
+  const consent = activeRoom.consent;
+  const review = consent.review(id)!;
+  const view = dyncapState && consent.view(id, dyncapState.seed);
+  const { prediction, date } = review.plan.data;
+  const due = utcDay() >= date;
+  const box = document.createElement("div");
+  box.style.overflowWrap = "anywhere";
+  const line = (text: string) => {
+    const row = document.createElement("div");
+    row.textContent = text;
+    box.appendChild(row);
+  };
+  if (showProposal && view) line(view.proposal);
+  if (view && view.status !== "safe enough to try") line("Consent contested — review paused");
+  line("Prediction: " + prediction);
+  line("Review: " + date + " UTC");
+  line("Outcome: " + (review.result?.data.outcome ?? (due ? "due now" : "pending")));
+  if (due && !review.result && view?.opener && view.status === "safe enough to try") {
+    box.appendChild(decideButton("record outcome", () => void editReview(id, true)));
+  }
+  return box;
+}
+
+async function editReview(id: string, reporting: boolean): Promise<void> {
+  const ctx = activeRoom;
+  let text = "", date = utcDay(Date.now() + 86400000);
+  let title = reporting ? "What happened?" : "Record decision with a prediction";
+  while (true) {
+    const fields: SecureField[] = [
+      { label: reporting ? "Observed outcome" : "What do you expect to happen?", type: "text", value: text },
+    ];
+    if (!reporting) fields.push({ label: "Future review date (UTC)", type: "date", value: date });
+    const values = await secureDialog(title, fields, "Sign and share with room");
+    if (!values || ctx !== activeRoom || !isUiActive() || !dyncapState) return;
+    text = values[0];
+    if (!reporting) date = values[1];
+    if (!text.trim() || new TextEncoder().encode(text).length > 512 || (!reporting && (!date || date <= utcDay()))) {
+      title = "Use 1–512 UTF-8 bytes" + (reporting ? "" : " and a future date");
+      continue;
+    }
+    const seed = dyncapState.seed;
+    const saved = reporting ? ctx.consent.report(id, seed, text)
+      : ctx.consent.predict(id, seed, text, date);
+    if (!saved) {
+      title = "Could not save. Check room status and browser storage.";
+      continue;
+    }
+    ctx.qpeer?.broadcast({ kind: "decision-review", id, review: ctx.consent.review(id) });
+    renderLemmas();
+    refreshDecideCards();
+    return;
+  }
+}
+
+let lastReviewDay = utcDay();
+setInterval(() => {
+  const today = utcDay();
+  if (today !== lastReviewDay && isUiActive()) {
+    lastReviewDay = today;
+    renderLemmas();
+  }
+}, 30000);
+
 function buildConsentCard(id: string): HTMLElement | null {
   const v = dyncapState ? activeRoom.consent.view(id, dyncapState.seed) : null;
   if (!v) return null;
@@ -11751,7 +11834,11 @@ function buildConsentCard(id: string): HTMLElement | null {
   if (v.canWithdraw) ctrls.appendChild(decideButton("withdraw my objection", () => runDecide(`/consent withdraw ${id}`)));
   if (v.canClose) ctrls.appendChild(decideButton("close and record", () => runDecide(`/consent close ${id}`), "poll-close"));
   if (v.status === "safe enough to try") {
-    ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+    if (activeRoom.consent.review(id)) card.appendChild(reviewSummary(id, false));
+    else {
+      if (v.opener) ctrls.appendChild(decideButton("record with prediction", () => void editReview(id, false)));
+      ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+    }
   }
   if (ctrls.childElementCount) card.appendChild(ctrls);
   return card;
