@@ -34,6 +34,11 @@ The resulting shape: **state in contracts, computation native, naming in the gen
 `TRUST_MAX = 5`). The on-chain core matches **those** shapes — not rgov's 2021 versions, of which
 10 of 28 client actions answer at all and six do not parse.
 
+The opt-in Issue/5 Council extension has a separate
+[consent policy candidate](docs/council-consent-policy.md). Its explicit,
+versioned round settings preserve opening provenance and signer-derived
+responses; it does not settle the group's default policy.
+
 ## The one interface rule
 
 > **Every verb on a read facet is named after the argument of the native it feeds.**
@@ -533,3 +538,7 @@ this design steers around are laws 38 and 40 in
 a `for` that matches no datum reports no error, and a call at the wrong arity does nothing.
 
 Off-chain semantics: [Governance.md](Governance.md) · [`gov.ts`](packages/browser/src/gov.ts).
+
+## Council consent arguments policy (Issue/5 candidate)
+
+See [the proposed snapshot and optional lock ABI](docs/council-arguments-policy.md).
