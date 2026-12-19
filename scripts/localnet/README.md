@@ -47,7 +47,7 @@ QOS_RNODE_DATA="$fixture_dir/data" bash scripts/localnet/run-node.sh --rhogov --
 
 The first run needs Git, Rust via `rustup`, a C build toolchain and `protoc`
 (`build-essential` and `protobuf-compiler` on Debian/Ubuntu). The runner fetches
-the exact Rholo revision in `build-rhogov-node.sh` (the merge of Rholo #727) and
+the exact Rholo revision in `build-rhogov-node.sh` (the merge of Rholo #727 and #774) and
 builds it with that revision's Rust toolchain and `Cargo.lock`. The binary is
 cached under `${XDG_CACHE_HOME:-$HOME/.cache}/quantum-os/rhogov-rnode` or in
 `QOS_RNODE_CACHE`. The runner checks the embedded commit and prints the binary's
