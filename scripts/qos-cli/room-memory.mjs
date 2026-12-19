@@ -1,3 +1,4 @@
+import { SyncBudget, boundedSyncKind, syncStoreBudget, syncStoreAtLimit, syncBatches } from "../../packages/browser/src/sync-bounds.mjs";
 // The room's memory: the durable half of a QuantumOS room, factored out of
 // qos-daemon.mjs so it can be carried by any peer.
 //
@@ -84,6 +85,7 @@ export function openRoomMemory({ roomId, stateDir, myName, signedSend, log = con
 
 // ---- per-room stores: materialized projections of the commit log ----
 let suppressPersist = true;
+const syncLimitWarned = new Set();
 let booting = true;
 const lemmas = new Map();       // name -> {twists,who,cap?,dyncap?}
 const currencies = new Map();   // token -> {currency,token,issuer,dyncap?}
@@ -155,8 +157,8 @@ function serveStateTo(peerId) {
   // envelope without the field. So a bare name from here would silently strip
   // the marker off the very agent that sent it.
   if (serveName) signedSend(peerId, { kind: "name", name: myName });
-  signedSend(peerId, { kind: "sync-lemmas", entries: [...lemmas.entries()].map(([name, e]) => ({ name, twists: e.twists, who: e.who, cap: e.cap, dyncap: e.dyncap })) });
-  signedSend(peerId, { kind: "sync-currencies", entries: [...currencies.values()] });
+  for(const batch of syncBatches("sync-lemmas",[...lemmas.entries()].map(([name,e])=>({name,twists:e.twists,who:e.who,cap:e.cap,dyncap:e.dyncap})),()=>warn("Oversized lemma retained locally")))signedSend(peerId,batch);
+  for(const batch of syncBatches("sync-currencies",[...currencies.values()],()=>warn("Oversized currency retained locally")))signedSend(peerId,batch);
   if (seriesTerms.size) signedSend(peerId, { kind: "sync-series", entries: [...seriesTerms.values()] });
   for (const group of groups.values()) signedSend(peerId, { kind: "sync-gov", groups: [group] });
 }
@@ -169,25 +171,29 @@ function verifyChain(from, d) {
   if (res.entry) { chains.set(from, res.entry); persistChains(); }
 }
 
-function ingestLemma(e, fromName) {
+function ingestLemma(e, fromName, canAdd=()=>true) {
   if (!e || typeof e.name !== "string" || typeof e.twists !== "string") return false;
   const name = canonLemma(e.name);
   if (!name || retracted.has(name)) return false;        // tombstoned — don't resurrect
   const tw = parseTwists(e.twists);
   if (!tw || !achievesZfa(tw)) return false;
   const existing = lemmas.get(name);
-  if (existing) { return existing.twists === e.twists; } // FWW + immutability
-  lemmas.set(name, { twists: e.twists, who: e.who ?? fromName, cap: e.cap, dyncap: e.dyncap });
+  if (existing) return false; // no redundant durable writes
+  const entry={twists:e.twists,who:e.who??fromName.slice(0,256),cap:e.cap,dyncap:e.dyncap};
+  if(!canAdd(name,entry))return false;
+  lemmas.set(name,entry);
   return true;
 }
-function ingestCurrency(e, fromName) {
+function ingestCurrency(e, fromName, canAdd=()=>true) {
   if (!e || typeof e.token !== "string" || typeof e.currency !== "string") return false;
   // A currency authority token is cap:token-<currency>:<hex> (mintCurrencyToken
   // in notes.ts; the browser checks parseNoteLabel.kind === "token"). The old
   // "cap:currency:" prefix never matched, so currencies were silently dropped.
   if (!e.token.startsWith(`cap:token-${e.currency}:`) || !validateCapability(e.token)) return false;
   if (currencies.has(e.token)) return false; // FWW by token
-  currencies.set(e.token, { currency: e.currency, token: e.token, issuer: e.issuer ?? fromName, dyncap: e.dyncap });
+  const entry={currency:e.currency,token:e.token,issuer:e.issuer??fromName.slice(0,256),dyncap:e.dyncap};
+  if(!canAdd(e.token,entry))return false;
+  currencies.set(e.token,entry);
   return true;
 }
 // Ingest a note terms-series declaration. `senderAnchor` is the sender's
@@ -297,8 +303,28 @@ function applyEnvelope(from, d, silent = false) {
     case "qlf": if (!silent) console.log(`[${peerNames.get(from) ?? from.slice(0, 8)}… /${d.cmd}] ${(d.lines || []).join(" | ")}`); break;
     case "lemma": if (ingestLemma(d, fromName)) { persistLemmas(); log(`+lemma "${d.name}"`); } break;
     case "note-declare": if (ingestCurrency({ currency: d.currency, token: d.token, dyncap: d.dyncap }, fromName)) { persistCurrencies(); log(`+currency "${d.currency}"`); } break;
-    case "sync-lemmas": { let n = 0; for (const e of d.entries || []) if (ingestLemma(e, fromName)) n++; if (n) { persistLemmas(); log(`+${n} lemma(s) via sync`); } break; }
-    case "sync-currencies": { let n = 0; for (const e of d.entries || []) if (ingestCurrency(e, fromName)) n++; if (n) { persistCurrencies(); log(`+${n} currency/ies via sync`); } break; }
+    case "sync-lemmas": {
+      const canAdd = syncStoreBudget(lemmas);
+      let n = 0;
+      for (const e of d.entries) if (ingestLemma(e, fromName, canAdd)) n++;
+      if (n) { persistLemmas(); log(`+${n} lemma(s) via sync`); }
+      else if (!syncLimitWarned.has("lemma") && syncStoreAtLimit(lemmas) && d.entries.length > 0) {
+        syncLimitWarned.add("lemma");
+        warn("local lemma store at sync limit — refusing new snapshot entries");
+      }
+      break;
+    }
+    case "sync-currencies": {
+      const canAdd = syncStoreBudget(currencies);
+      let n = 0;
+      for (const e of d.entries) if (ingestCurrency(e, fromName, canAdd)) n++;
+      if (n) { persistCurrencies(); log(`+${n} currency/ies via sync`); }
+      else if (!syncLimitWarned.has("currency") && syncStoreAtLimit(currencies) && d.entries.length > 0) {
+        syncLimitWarned.add("currency");
+        warn("local currency store at sync limit — refusing new snapshot entries");
+      }
+      break;
+    }
     case "note-series": { const senderAnchor = chains.get(from)?.anchor; if (ingestSeries(d, fromName, senderAnchor, true)) { persistSeries(); log(`+terms-series "${d.seriesKey}"`); } break; }
     case "sync-series": { let n = 0; for (const e of d.entries || []) if (ingestSeries(e, fromName, undefined, false)) n++; if (n) { persistSeries(); log(`+${n} terms-series via sync`); } break; }
     // Governance: persist + re-serve groups so they survive when every browser
@@ -516,12 +542,14 @@ function applyEnvelope(from, d, silent = false) {
           }
           continue;
         }
-        if (INTERNAL_KINDS.has(rec.msg?.kind)) continue;
+        if (INTERNAL_KINDS.has(rec.msg?.kind) || boundedSyncKind(rec.msg?.kind)) continue;
         lines.push(JSON.stringify({ t: new Date(rec.ts).toISOString(), from: rec.from, msg: rec.msg }));
       }
       const tmp = path.join(roomDir, `.transcript.jsonl.${process.pid}.tmp`);
-      fs.writeFileSync(tmp, lines.length ? lines.join("\n") + "\n" : "");
-      fs.renameSync(tmp, transcriptPath);
+      if (lines.length > 0 || fs.existsSync(transcriptPath)) {
+        fs.writeFileSync(tmp, lines.length ? lines.join("\n") + "\n" : "");
+        fs.renameSync(tmp, transcriptPath);
+      }
       if (indexStatus && !indexStatus.fresh) {
         warn(`⚠ rebuilt room projections: ${indexStatus.reason} (log head seq ${commitLog.head().seq})`);
       } else if (commitLog.tornTail) {
@@ -532,7 +560,24 @@ function applyEnvelope(from, d, silent = false) {
   persistAll();
   try { commitLog.writeIndex(); } catch (e) { warn(`⚠ memory index write failed: ${e?.message ?? e}`); }
 
-  async function ingest(from, d) {
+  const syncBudget = new SyncBudget();
+  let syncQueue = Promise.resolve();
+  let pendingSync = 0;
+
+  function ingest(from, d) {
+    if (!boundedSyncKind(d?.kind)) return ingestAccepted(from, d, false);
+    if (pendingSync >= 128 || !syncBudget.admit(from, d)) return Promise.resolve({ committed: false, refused: true });
+    pendingSync++;
+    // Admission happens synchronously before enqueueing. At most the window
+    // budget can queue; serialize durable snapshot updates and avoid writes
+    // for duplicates. Snapshot data is persisted in the stores, not repeated
+    // wholesale in the append-only conversation transcript.
+    const next = syncQueue.then(() => ingestAccepted(from, d, true)).finally(() => { pendingSync--; });
+    syncQueue = next.catch(() => { warn("Bounded sync persistence failed; snapshot not confirmed durable"); });
+    return syncQueue;
+  }
+
+  async function ingestAccepted(from, d, bounded = false) {
     // The overlay's own liveness beacon (qospeer.mjs's periodic flood, kept for
     // isReachable) — every ~30s per present peer, and not room content, so it
     // doesn't belong in a durable transcript meant to capture what happened.
@@ -540,14 +585,14 @@ function applyEnvelope(from, d, silent = false) {
     if (verbose) log(` ⇐ ${from.slice(0, 8)}… ${typeof d === "object" ? JSON.stringify(d).slice(0, 200) : d}`);
     const res = commitLog.commit({ from, msg: d });
     if (!res.committed) return res;
-    if (!INTERNAL_KINDS.has(d?.kind)) appendTranscriptLine(res.record);
+    if (!bounded && !INTERNAL_KINDS.has(d?.kind)) appendTranscriptLine(res.record);
     try { commitLog.writeIndex(); } catch (e) { warn(`⚠ memory index write failed: ${e?.message ?? e}`); }
     return res;
   }
 
   function transcribe(from, msg) {
     const res = commitLog.commit({ from, msg });
-    if (res.committed && !INTERNAL_KINDS.has(msg?.kind)) {
+    if (res.committed && !INTERNAL_KINDS.has(msg?.kind) && !boundedSyncKind(msg?.kind)) {
       appendTranscriptLine(res.record);
       try { commitLog.writeIndex(); } catch { /* best effort */ }
     }
