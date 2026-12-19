@@ -17,6 +17,15 @@ Simple already shows.
 ## Switching
 
 - **Settings → Experience** changes the tier immediately. No reload.
+- The Settings modal closes with its **✕**, **Escape**, or a backdrop click (the
+  overlay is really hidden, not just marked `hidden` under a `display:flex`
+  rule). It has a **Save settings** button that commits the current Experience
+  and Appearance and closes; if storage refuses the commit, the modal stays open
+  with the error and lets you retry.
+- Experience and Appearance are stored as versioned per-browser records
+  (`qos-experience`, `qos-appearance`) with a cross-tab lease/last-writer-wins
+  rule and a legacy flat-key fallback/migration. The live product behaviour is
+  specified in [participation.md](participation.md).
 - A **new browser** starts Simple.
 - A browser that has been used before the tiers existed gets a **one-time
   "Choose your experience" dialog**, with its current page pre-selected
@@ -91,6 +100,16 @@ The "quantum magic" in Simple is click-through, and only where a group needs it:
   unless someone raises a reasoned objection before the window closes (#372).
   Objection reasons, withdrawn ones included, stay on the card after the
   decision, and a safe-enough proposal can be recorded as the room's decision.
+  For a trial, the proposal opener chooses **record with prediction**, enters
+  an expected result and selects a future UTC date. The signed prediction
+  references the exact consent close. Everyone can see it under **Decisions**.
+  On the review date the same opener chooses **record outcome**. The room
+  displays both statements together. Each statement fits 512 UTF-8 bytes.
+  A contested close pauses reporting. The ordinary **record as decision**
+  option still records a plain decision without a scheduled review.
+  These are room records. Dates use device clocks and the opener reports
+  the outcome. Signatures alone cannot establish an independent timestamp,
+  group endorsement of the prediction, or Playground finality.
   Both steps are cards backed by the same signed `/ideate` and `/consent` records
   as the typed commands; below Expert the cards replace the terse round-id lines.
   An invite link carrying `preset=decide` (added automatically once a room has
