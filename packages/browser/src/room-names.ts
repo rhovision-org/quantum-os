@@ -119,6 +119,86 @@ export function parseRoomHash(hash: string): RoomHash {
   return { slug, params: new URLSearchParams(h) };
 }
 
+/** The invite-link parameter that carries a room's suggested experience. */
+export const INVITE_TIER_PARAM = "tier";
+
+/**
+ * The experience an invite link suggests, if any. A suggestion is advisory:
+ * the joiner's browser asks before applying it, and an explicit choice always
+ * wins. (The type is kept loose so this module stays free of tiers.ts.)
+ */
+export function tierFromInvite(input: string): "simple" | "advanced" | "expert" | null {
+  const s = input.trim();
+  const i = s.indexOf("#");
+  if (i === -1) return null;
+  const v = parseRoomHash(s.slice(i)).params.get(INVITE_TIER_PARAM);
+  return v === "simple" || v === "advanced" || v === "expert" ? v : null;
+}
+
+export const INVITE_PRESET_PARAM = "preset";
+/** Room presets an invite can carry. Only "decide" (Decide together) exists today. */
+export type RoomPreset = "decide";
+
+/**
+ * The room preset an invite link names, if any. Like the tier, a preset is a
+ * presentation hint: it changes what the joiner is shown first, never what
+ * they are allowed to do.
+ */
+export function presetFromInvite(input: string): RoomPreset | null {
+  const s = input.trim();
+  const i = s.indexOf("#");
+  if (i === -1) return null;
+  return parseRoomHash(s.slice(i)).params.get(INVITE_PRESET_PARAM) === "decide" ? "decide" : null;
+}
+
+export const INVITE_FORECAST_PARAM = "forecast";
+export type ForecastMode = "off" | "ask" | "required";
+export function parseForecastMode(value: unknown): ForecastMode | null {
+  return value === "off" || value === "ask" || value === "required" ? value : null;
+}
+export interface RoomPresetChoice { preset: RoomPreset; forecast?: ForecastMode; }
+
+/** The old string-valued preset remains readable; malformed values do not enable a prompt. */
+export function readRoomPreset(value: unknown): RoomPresetChoice | null {
+  if (value === "decide") return { preset: "decide" };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (v.preset !== "decide") return null;
+  const forecast = parseForecastMode(v.forecast);
+  return forecast ? { preset: "decide", forecast } : { preset: "decide" };
+}
+
+/** An invite can suggest a local opener preference, not set another peer's policy.
+ * Bind the suggestion to exactly one matching room and one unambiguous preset.
+ */
+export function forecastFromInvite(input: string, roomId: string): ForecastMode | null {
+  const at = input.indexOf("#");
+  if (at < 0) return null;
+  const { params } = parseRoomHash(input.slice(at));
+  const rooms = params.getAll("room"), presets = params.getAll(INVITE_PRESET_PARAM);
+  const modes = params.getAll(INVITE_FORECAST_PARAM);
+  if (rooms.length !== 1 || rooms[0] !== roomId || presets.length !== 1 ||
+      presets[0] !== "decide" || modes.length !== 1) return null;
+  return parseForecastMode(modes[0]);
+}
+
+/** Resolve an opening without touching storage or the wire. Only a supplied
+ * nonblank prediction enters the existing commitment/validation path.
+ */
+export function chooseOpeningForecast(mode: ForecastMode, ask: () => string | null):
+  { open: true; prediction?: string } | { open: false } {
+  if (mode === "off") return { open: true };
+  const answer = ask()?.trim();
+  if (answer) return { open: true, prediction: answer };
+  return mode === "ask" ? { open: true } : { open: false };
+}
+
+/** Add (or remove) the suggested-experience parameter on an invite hash. */
+export function setInviteTier(params: URLSearchParams, tier: "simple" | "advanced" | "expert" | null): void {
+  if (tier) params.set(INVITE_TIER_PARAM, tier);
+  else params.delete(INVITE_TIER_PARAM);
+}
+
 /** Write a hash (including `#`), or "" when there is nothing to carry. */
 export function buildRoomHash(slug: string | null, params: URLSearchParams): string {
   // `:` is legal in a fragment; keep `cap:room:…` readable and matchable by
