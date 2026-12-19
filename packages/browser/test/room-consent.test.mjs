@@ -89,3 +89,79 @@ test("a missing pre-close signed objection contests the closing view across relo
   assert.match(run(witness, alice, "status " + id, clock + 10_000).messages[0], /contested/);
   assert.match(run(host, alice, "status " + id, clock + 10_000).messages[0], /contested/);
 });
+
+test("the card view keeps reasons, withdrawn ones too, and offers only what this identity may do", () => {
+  const host = new RoomConsent(room, storage());
+  const guest = new RoomConsent(room, storage());
+  const open = run(host, alice, "open Try the lake house | 10", clock).records[0];
+  const id = open.data.id;
+  assert.ok(send(guest, open, clock));
+  let v = guest.view(id, bob, clock + 1);
+  assert.equal(v.status, "open");
+  assert.equal(v.opener, false);
+  assert.ok(v.canRespond && !v.canWithdraw && !v.canClose);
+  const objection = run(guest, bob, "object " + id + " Too far for two of us", clock + 1).records[0];
+  assert.ok(send(host, objection, clock + 2));
+  v = guest.view(id, bob, clock + 2);
+  assert.ok(!v.canRespond && v.canWithdraw && v.responded);
+  assert.deepEqual(v.objections.map(o => o.reason), ["Too far for two of us"]);
+  const withdraw = run(guest, bob, "withdraw " + id, clock + 3).records[0];
+  assert.ok(send(host, withdraw, clock + 4));
+  const abstain = run(host, carol, "abstain " + id, clock + 5).records[0];
+  assert.ok(abstain);
+  v = host.view(id, alice, clock + 6);
+  assert.equal(v.opener, true);
+  assert.equal(v.canClose, false, "the window is still open");
+  assert.deepEqual(v.objections, []);
+  assert.deepEqual(v.withdrawn.map(o => o.reason), ["Too far for two of us"]);
+  assert.equal(v.abstentions, 1);
+  assert.equal(host.view(id, alice, clock + 10_000).canClose, true);
+  run(host, alice, "close " + id, clock + 10_000);
+  v = host.view(id, alice, clock + 10_001);
+  assert.equal(v.status, "safe enough to try");
+  assert.equal(v.canClose, false);
+  assert.deepEqual(v.withdrawn.map(o => o.reason), ["Too far for two of us"], "the reason outlives the decision");
+  assert.equal(host.view("0".repeat(24), alice, clock), null);
+});
+
+test("prediction and outcome bind to the signed close and survive replay and reload", () => {
+  const due = Date.parse("2025-04-01T00:00:00Z");
+  const at = due - 86400000;
+  const db = storage();
+  const host = new RoomConsent(room, db);
+  const { id } = run(host, alice, "open Finish the review | 10", at).records[0].data;
+  const predict = (actor, date) => host.predict(id, actor, "Three reviews", date, at + 11000);
+  assert.equal(predict(alice, "2025-04-01"), false);
+  run(host, alice, "close " + id, at + 10000);
+  assert.equal(predict(bob, "2025-04-01"), false);
+  for (const bad of ["2025-03-31", "2025-04-31", "bad"]) assert.equal(predict(alice, bad), false);
+  assert.ok(predict(alice, "2025-04-01"));
+  assert.equal(predict(alice, "2025-04-02"), false);
+  const initial = host.review(id);
+  assert.equal(host.report(id, alice, "Too early", due - 1), false);
+  assert.equal(host.report(id, bob, "Wrong person", due), false);
+  assert.ok(host.report(id, alice, "Two reviews", due));
+  assert.equal(host.report(id, alice, "Revised", due + 1), false);
+  const guest = new RoomConsent(room, storage());
+  for (const rec of host.records()) assert.ok(guest.receive(rec, true, due));
+  const changed = structuredClone(host.review(id));
+  changed.plan.data.prediction = "Two reviews";
+  assert.equal(guest.acceptReview(id, changed, due), false);
+  assert.ok(guest.acceptReview(id, host.review(id), due));
+  assert.equal(guest.acceptReview(id, initial, due), false);
+  assert.deepEqual(new RoomConsent(room, db).review(id), guest.review(id));
+  assert.equal(guest.review(id).result.data.outcome, "Two reviews");
+});
+
+test("outstanding dissent or refused storage prevents recording a prediction", () => {
+  for (const dissent of [true, false]) {
+    const db = storage();
+    const host = new RoomConsent(room, db);
+    const { id } = run(host, alice, "open Ship | 10", clock).records[0].data;
+    if (dissent) run(host, bob, "object " + id + " rollback missing", clock + 1);
+    run(host, alice, "close " + id, clock + 10000);
+    if (!dissent) db.setItem = () => { throw Error("full"); };
+    assert.equal(host.predict(id, alice, "Ready", "2099-01-01", clock + 11000), false);
+    assert.equal(host.review(id), undefined);
+  }
+});

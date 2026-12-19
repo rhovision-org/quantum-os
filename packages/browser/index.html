@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
-  <meta name="description" content="QuantumOS (QOS): an intelligent gateway to each other and everything — the rho ZFA peer-to-peer layer, proven secure. No server, no accounts: possessing a capability token is authorization." />
+  <meta name="description" content="QuantumOS (QOS): an intelligent gateway to each other and everything — a rho ZFA-inspired peer-to-peer layer with capability-oriented authorization. See the security model and limitations." />
   <title>QuantumOS — P2P Room</title>
   <link rel="icon" type="image/svg+xml" href="/qos-icon.svg" />
   <!-- Experience + appearance (src/tiers.ts, src/appearance.ts), applied before
@@ -16,24 +16,40 @@
     (function () {
       var de = document.documentElement;
       try {
-        var t = localStorage.getItem("qos-tier");
+        function prefValue(key) {
+          try {
+            var raw = localStorage.getItem(key);
+            if (!raw) return null;
+            var obj = JSON.parse(raw);
+            if (obj && obj.v === 1 && obj.data && obj.data.value && typeof obj.data.value === "object") return obj.data.value;
+          } catch (e) {}
+          return null;
+        }
+        var exp = prefValue("qos-experience");
+        var app = prefValue("qos-appearance");
+        var t = exp && typeof exp.tier === "string" ? exp.tier : null;
         if (t !== "simple" && t !== "advanced" && t !== "expert") {
-          var g = localStorage.getItem("qos-geek-level");
-          if (g === "low") t = "simple";
-          else if (g || localStorage.getItem("qos-name")
-                   || localStorage.getItem("qos-joined-rooms")
-                   || localStorage.getItem("qos-dyncap-state")
-                   || localStorage.getItem("qos-active-room")) t = "expert";
-          else t = "simple";
+          t = localStorage.getItem("qos-tier");
+          if (t !== "simple" && t !== "advanced" && t !== "expert") {
+            var g = localStorage.getItem("qos-geek-level");
+            if (g === "low") t = "simple";
+            else if (g || localStorage.getItem("qos-name")
+                     || localStorage.getItem("qos-joined-rooms")
+                     || localStorage.getItem("qos-dyncap-state")
+                     || localStorage.getItem("qos-active-room")) t = "expert";
+            else t = "simple";
+          }
         }
 
-        var follows = localStorage.getItem("qos-style-follows") !== "no";
-        var stored = localStorage.getItem("qos-style");
+        var follows = app && typeof app.follows === "boolean"
+          ? app.follows
+          : localStorage.getItem("qos-style-follows") !== "no";
+        var stored = app && typeof app.style === "string" ? app.style : localStorage.getItem("qos-style");
         if (stored !== "consumer" && stored !== "standard" && stored !== "ide") stored = null;
         var style = follows
           ? (t === "simple" ? "consumer" : t === "advanced" ? "standard" : "ide")
           : (stored || "standard");
-        var scheme = localStorage.getItem("qos-scheme");
+        var scheme = app && typeof app.scheme === "string" ? app.scheme : localStorage.getItem("qos-scheme");
         if (scheme !== "light" && scheme !== "neutral" && scheme !== "dark") scheme = "neutral";
 
         de.dataset.tier = t;
@@ -427,6 +443,29 @@
       --accent-border: var(--accent-border-ide);
     }
 
+    /* Brand header — one ground for the logo on every style, scheme and tier.
+       These are set on the header itself and no scheme or style block sets
+       them, so nothing above can change them. Every colour token the header's
+       contents read is pinned here too; otherwise the Light scheme would put
+       dark text on this dark bar. The accent keeps following the style
+       (consumer/standard/ide), using its dark-ground values. */
+    header {
+      --header-bg: #232323;
+      --text: #e0e0e0;
+      --text-strong: #ffffff;
+      --muted: #b8b8b8;
+      --faint: #9a9a9a;
+      --border: #3a3a3a;
+      --border-strong: #4a4a4a;
+      --panel: #2c2c2c;
+      --hover: #303030;
+      --accent: #7fdbca;
+      --accent-border: #2f6a63;
+    }
+    html[data-style="consumer"] header { --accent: #a5b4fc; --accent-border: #4a5275; }
+    html[data-style="standard"] header { --accent: #7fdbca; --accent-border: #2f6a63; }
+    html[data-style="ide"] header      { --accent: #60a5fa; --accent-border: #2e5280; }
+
     /* Scheme swatches are literals on purpose: all three schemes must be
        visible at once in Settings. The token audit exempts this region. */
     :root {
@@ -458,8 +497,17 @@
       flex-direction: column;
     }
 
+    /* Elements toggled with .hidden must disappear even when their own rule
+       sets display (flex/grid); without this, `display:flex` wins over the
+       browser's [hidden] default and the element stays on screen. */
+    [hidden] { display: none !important; }
+
     header {
-      padding: var(--header-pad-y) var(--main-pad-x);
+      /* Fixed, not the style's --header-pad-*: the brand bar is the same on
+         every style. --header-bg is pinned in the token region. */
+      padding: 0.7rem;
+      background: var(--header-bg);
+      color: var(--text);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -484,6 +532,11 @@
       padding: 0.3rem 0.5rem;
       cursor: pointer;
     }
+
+    /* Elements toggled with the hidden property must disappear even when an
+       author rule sets display (flex/grid); otherwise that display wins over
+       the browser's [hidden] default and the element stays on screen. */
+    [hidden] { display:none !important; }
 
     .tab-bar {
       display: flex;
@@ -1056,6 +1109,7 @@
       position:fixed; inset:0; z-index:400; background:var(--overlay);
       display:flex; align-items:flex-start; justify-content:center; padding:1rem; overflow:auto;
     }
+    .settings-overlay[hidden] { display:none; }   /* `display:flex` above otherwise overrides the [hidden] attribute */
     .settings-card {
       width:min(660px, 100%); margin:auto; background:var(--panel); border:1px solid var(--border);
       border-radius: var(--radius-xl); padding:1rem 1.1rem; color:var(--text); font-size: var(--fs-md); line-height: var(--lh-body);
@@ -1084,6 +1138,17 @@
     .settings-chip { border:1px solid var(--accent-border); border-radius: var(--radius-sm); background:var(--accent-soft); color:var(--accent); padding:0.15rem 0.45rem; font-size: var(--fs-xs); }
     .settings-btn-sm { background:var(--panel); border:1px solid var(--border); border-radius: var(--radius-sm); color:var(--muted); font-family:inherit; font-size: var(--fs-xs); padding:0.2rem 0.5rem; cursor:pointer; }
     .settings-btn-sm:hover { border-color:var(--accent-border); color:var(--accent); }
+    .settings-actions { display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.75rem; }
+    .settings-save {
+      background:var(--accent-soft); border:1px solid var(--accent-border); border-radius:var(--radius-md);
+      color:var(--accent); font-family:inherit; font-size:var(--fs-sm); font-weight:600;
+      padding:0.35rem 0.9rem; cursor:pointer;
+    }
+    .settings-save:hover { border-color:var(--accent); }
+    .settings-error {
+      border:1px solid var(--danger-border); background:var(--danger-soft); color:var(--danger);
+      border-radius:var(--radius-md); padding:0.45rem 0.6rem; margin:0 0 0.6rem; font-size:var(--fs-sm);
+    }
     .settings-footer { border-top:1px solid var(--border); margin-top:0.75rem; padding-top:0.5rem; color:var(--faint); font-size: var(--fs-xs); }
     .settings-footer a { color:var(--accent); }
 
@@ -1228,6 +1293,12 @@
     .estimate-row { display:flex; gap:0.4rem; margin-top:0.4rem; }
     .estimate-input { flex:1; background:var(--chrome); border:1px solid var(--border); border-radius: var(--radius-sm); color:var(--text); font-family:inherit; font-size: var(--fs-sm); padding:0.25rem 0.45rem; }
     .estimate-input:focus { outline:none; border-color:var(--accent-border); }
+    /* Decide together — sealed-idea and objection cards (app.ts, quantum-os#420 A2). */
+    .decide-ideas { margin:0.4rem 0 0; padding-left:1.1rem; font-size: var(--fs-sm); color:var(--text); }
+    .decide-ideas li { margin:0.2rem 0; }
+    .decide-ideas li .poll-ctlbtn { margin-left:0.5rem; }
+    .decide-ideas li.decide-withdrawn { color:var(--muted); text-decoration: line-through; }
+    .decide-ctrls { margin-top:0.4rem; display:flex; flex-wrap:wrap; gap:0.3rem 0; }
 
     /* Onboarding / empty state */
     .welcome { color:var(--muted); font-size: var(--fs-md); line-height: var(--lh-loose); border:1px dashed var(--code-border); border-radius: var(--radius-lg); padding:1rem 1.1rem; margin:0.5rem 0; }
@@ -1237,13 +1308,71 @@
     .welcome li { margin:0.2rem 0; }
     .welcome code { background:var(--border-subtle); border:1px solid var(--code-border); border-radius: var(--radius-xs); padding:0 0.25rem; color:var(--accent); }
     .welcome .tip { color:var(--faint); margin-top:0.5rem; }
+    .welcome-actions { display:flex; flex-wrap:wrap; gap:0.4rem; margin-top:0.7rem; }
+    .welcome-action {
+      background:var(--panel); border:1px solid var(--border); border-radius:var(--radius-md);
+      color:var(--text); font-family:inherit; font-size:var(--fs-sm); padding:0.35rem 0.65rem;
+      cursor:pointer;
+    }
+    .welcome-action:hover { border-color:var(--accent-border); color:var(--accent); }
+
+    /* #289: identity-local goals + read-only projection of the room's /gov
+       state. A modal keeps private personal goals off the ambient sidebar. */
+    .success-open { width:100%; border:1px solid var(--accent-border); border-radius:var(--radius-md);
+      padding:0.65rem; text-align:left; background:var(--panel); color:var(--accent);
+      font:inherit; font-size:var(--fs-sm); cursor:pointer; }
+    .success-open:hover, .success-open:focus-visible { background:var(--hover); }
+    .success-dialog { margin:auto; width:min(94vw,740px); max-height:88dvh;
+      border:1px solid var(--dialog-border); border-radius:var(--radius-lg); color:var(--text);
+      background:var(--dialog-bg); box-shadow:var(--dialog-shadow); }
+    .success-dialog::backdrop { background:var(--dialog-overlay); }
+    .success-dialog-head { display:flex; justify-content:space-between; align-items:center;
+      gap:1rem; position:sticky; top:0; padding:1rem 1.2rem;
+      border-bottom:1px solid var(--dialog-border); background:var(--dialog-bg); z-index:1; }
+    .success-dialog-head h2 { font-size:var(--fs-lg); color:var(--accent); }
+    .success-dialog-head button { border:0; background:transparent; color:var(--muted);
+      font-size:var(--fs-lg); padding:0.25rem 0.5rem; cursor:pointer; }
+    .success-content { display:grid; grid-template-columns:1fr 1fr; gap:1rem;
+      overflow-y:auto; max-height:calc(88dvh - 4rem); padding:1rem; }
+    .success-section { min-width:0; background:var(--panel); border:1px solid var(--border);
+      border-radius:var(--radius-lg); padding:1rem; }
+    .success-heading { font-size:var(--fs-base); margin-bottom:0.5rem; color:var(--text-strong); }
+    .success-muted { font-size:var(--fs-sm); line-height:var(--lh-body); color:var(--muted);
+      overflow-wrap:anywhere; margin:0.35rem 0; }
+    .success-add { display:flex; flex-wrap:wrap; gap:0.4rem; margin:0.9rem 0; }
+    .success-input { flex:1 1 180px; min-width:0; }
+    .success-input, .success-select { background:var(--input-bg); border:1px solid var(--input-border);
+      border-radius:var(--radius-sm); padding:0.55rem; color:var(--text); font:inherit; font-size:var(--fs-sm); }
+    .success-select { flex:1 1 145px; }
+    .success-action, .success-minor { border-radius:var(--radius-sm); border:1px solid var(--accent-border);
+      background:var(--accent-soft); color:var(--text); padding:0.5rem 0.7rem; font:inherit;
+      font-size:var(--fs-sm); cursor:pointer; }
+    .success-minor { padding:0.28rem 0.5rem; flex:none; }
+    .success-action:hover, .success-minor:hover { background:var(--hover); }
+    .success-bucket { padding:0.5rem 0; border-top:1px solid var(--border-subtle); }
+    .success-bucket-title { font-size:var(--fs-sm); color:var(--muted); margin-bottom:0.3rem; }
+    .success-goal { display:flex; align-items:start; gap:0.5rem;
+      padding:0.3rem 0; border-bottom:1px solid var(--border-subtle); }
+    .success-goal-text { flex:1; font-size:var(--fs-sm); line-height:var(--lh-body);
+      overflow-wrap:anywhere; }
+    .success-completed { margin-top:0.6rem; font-size:var(--fs-sm); }
+    .success-group { padding:0.7rem 0; border-top:1px solid var(--border); }
+    .success-group-name { font-size:var(--fs-base); color:var(--text-strong); overflow-wrap:anywhere; }
+    .success-issue { font-size:var(--fs-sm); line-height:var(--lh-body); color:var(--muted);
+      margin:0.4rem 0; overflow-wrap:anywhere; }
+    .success-empty { font-size:var(--fs-sm); padding:1rem 0; color:var(--muted); }
+    @media (max-width:640px) {
+      .success-content { grid-template-columns:1fr; }
+      .success-dialog { width:96vw; max-height:92dvh; }
+      .success-content { max-height:calc(92dvh - 4rem); }
+    }
   </style>
 </head>
 <body>
   <header>
     <button id="sidebar-toggle" aria-label="Toggle sidebar">☰</button>
-    <h1><img class="logo" src="/qos-logo.svg" alt="QuantumOS" width="2200" height="500"></h1>
-    <span class="tag" data-feature="chrome" data-tier-min="advanced" title="An intelligent gateway to each other and everything — the rho ZFA p2p layer, proven secure.">gateway to each other and everything · rho ZFA p2p, proven secure</span>
+    <h1><img class="logo" src="/qos-logo.svg" alt="QuantumOS" width="2350" height="500"></h1>
+    <span class="tag" data-feature="chrome" data-tier-min="advanced" title="An intelligent gateway to each other and everything — a rho ZFA-inspired p2p layer.">gateway to each other and everything · rho ZFA-inspired p2p</span>
     <a href="https://github.com/rhovision-org/quantum-os#readme" class="header-link" data-feature="chrome" data-tier-min="advanced"
        target="_blank" rel="noopener">readme ↗</a>
     <a href="https://github.com/rhovision-org/quantum-os/issues/new" class="header-link" data-feature="chrome" data-tier-min="advanced"
@@ -1336,6 +1465,11 @@
         <ul id="macro-list" style="list-style:none; max-height:8rem; overflow-y:auto;"></ul>
       </div>
 
+      <div data-feature="goal" data-tier-min="advanced">
+        <h2>Success framework</h2>
+        <button id="success-open" class="success-open" type="button">Goals & group overview</button>
+      </div>
+
       <div data-feature="governance" data-tier-min="advanced">
         <h2>Governance (<span id="gov-count">0</span>)</h2>
         <ul id="gov-list" style="list-style:none; max-height:8rem; overflow-y:auto;"></ul>
@@ -1391,6 +1525,14 @@
       </div>
     </div>
   </div>
+
+  <dialog id="success-dialog" class="success-dialog" aria-labelledby="success-title">
+    <div class="success-dialog-head">
+      <h2 id="success-title">Success overview</h2>
+      <button id="success-close" type="button" aria-label="Close success overview">✕</button>
+    </div>
+    <div id="success-content" class="success-content"></div>
+  </dialog>
 
   <script type="module" src="/src/app.ts"></script>
 </body>

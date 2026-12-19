@@ -14,7 +14,7 @@ details live. It doesn't repeat those docs — follow the links for depth.
 gear in the header and remembered per browser:
 
 - **Simple** (the default for a new browser) — people, chat, files, calls, and
-  click-through **Poll · Estimate · Decision · Ask**. No capability tokens, hex ids
+  click-through **Decide together · Poll · Estimate · Decision · Ask**. No capability tokens, hex ids
   or twist counts on screen.
 - **Advanced** — adds notes/value, governance and delegation, room and file
   management, identity recovery, and feature packs for custom commands, AI agents
