@@ -4,6 +4,7 @@
 // are projections of the active room's existing /gov state, not an alternative
 // governance store. Nothing here sends messages, signs, or writes to the chain.
 import type { Goal, GoalPriority, Habit, GoalReview, HabitCadence } from "./goal-store.js";
+import { localCalendarDate, habitDoneOn } from "./goal-store.js";
 import type { Group } from "./gov.js";
 
 export const SUCCESS_PRIORITIES: readonly GoalPriority[] = [
@@ -200,12 +201,12 @@ export function renderSuccessPanel(
     });
     journal.appendChild(form);
   }
-  const utcToday = new Date().toISOString().slice(0, 10);
+  const today = localCalendarDate();
   for (const habit of snapshot.habits) {
     const item = element("div", "success-goal");
     item.appendChild(element("span", "success-goal-text",
       habit.text + " · " + habit.cadence + " · " + habit.checkIns.length + " check-ins"));
-    const done = habit.checkIns.includes(utcToday);
+    const done = habitDoneOn(habit, today);
     const btn = element("button", "success-minor", done ? "✓ Today" : "Check in");
     btn.type = "button";
     btn.disabled = done || !actions.tickHabit;

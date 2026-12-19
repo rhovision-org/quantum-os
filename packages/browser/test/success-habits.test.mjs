@@ -49,6 +49,10 @@ assert.equal(reloaded.listHabits()[0].checkIns.length,2);
 assert.equal(reloaded.listReviews()[0].text,review.text);
 assert.equal(reloaded.addHabit("Practice","weekly").id,"h-2");
 assert.equal(reloaded.recordReview("second").id,"r-2");
+const weekly=reloaded.addHabit("Weekly practice","weekly");
+assert.deepEqual(reloaded.checkInHabit(weekly.id,"2026-11-16").checkIns,["2026-11-16"],"weekly first tick");
+assert.deepEqual(reloaded.checkInHabit(weekly.id,"2026-11-22").checkIns,["2026-11-16"],"weekly tick is idempotent across the ISO week");
+assert.deepEqual(reloaded.checkInHabit(weekly.id,"2026-11-23").checkIns,["2026-11-16","2026-11-23"],"weekly accepts the next ISO week");
 assert.equal(new GoalStore(storage,bob,()=>now).listHabits().length,0,"different anchor isolated");
 assert.equal(new GoalStore(storage,bob,()=>now).listReviews().length,0);
 assert.equal(storage.writes.every(([key])=>key===GoalStore.keyFor(alice)),true,
@@ -79,4 +83,4 @@ assert.equal(recovered.listHabits()[0].text,"keep habit");
 assert.doesNotThrow(()=>recovered.listReviews().map(r=>new Date(r.at).toISOString()));
 assert.equal(corruptStorage.writes.length,1,"load does not overwrite stored data");
 assert.equal(new GoalStore(corruptStorage,bob,()=>day).listReviews().length,0);
-console.log("PASS: #289 v1->v2 migration, identity isolation, habits, idempotent UTC check-ins, bounded private review log");
+console.log("PASS: #289 v1->v2 migration, identity isolation, habits, idempotent local-date and weekly check-ins, bounded private review log");

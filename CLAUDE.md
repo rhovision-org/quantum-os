@@ -6,11 +6,11 @@ Project context for Claude Code sessions. Read this before making any changes.
 
 ## Project overview
 
-**QuantumOS (QOS) is an intelligent gateway to each other and everything — the rho ZFA peer-to-peer layer, proven secure.** Framed for a technical reader: zero-trust p2p where a capability token (not an ACL, session, or TLS cert) is the sole unit of authorization, and its validity is a machine-checked algebraic fact, Lean-verified in QLF, not a policy any party has to trust. Framed for anyone else: reaching another person and reaching the truth, agreement, or value between you are the same one verified act, so one substrate serves as the gateway to both.
+**QuantumOS (QOS) is an intelligent gateway to each other and everything — the rho ZFA-inspired peer-to-peer layer.** Framed for a technical reader: zero-trust p2p where a capability token (not an ACL, session, or TLS cert) is the sole unit of authorization, and its algebraic validity is a machine-checked fact anchored in QLF (not an end-to-end security proof). Framed for anyone else: reaching another person and reaching the truth, agreement, or value between you are the same one verified act, so one substrate serves as the gateway to both.
 
 That model is **off-chain by default across every layer** — rooms (each its own Markov-blanket-isolated process; see Multi-room below), capability tokens, lemmas, notes, polls, rendezvous, and governance are all verified p2p by the ZFA algebra, with no chain in the loop. This is a security and privacy property, not just a cost saving: nothing about ordinary room activity is written to a public ledger for anyone to correlate, and nothing costs gas. `/rholang` and its chain macros (`$x*`, `$w*`) are the deliberate exception — reached for only when something specifically needs a durable public record, or a currency/exchange that must federate across rchain **shards** on-chain (`rho:*` shard ids, `$xlink`/`$xprepare`/`$xcommit`) — never a dependency of the core security model. When touching chain-adjacent code, don't assume a room-level feature needs rnode; check whether the off-chain primitive (lemma, note, poll, gov) already covers it.
 
-The off-chain layer is also **quantum-secure by construction**: capability tokens (`getRandomValues` entropy), dyncap identity (SHA-256 only), and the identity vault (PBKDF2-SHA256 → AES-256-GCM) use no factoring/discrete-log keypair for Shor's algorithm to attack — only Grover's quadratic-speedup brute force applies. Only `/rholang deploy` (secp256k1 ECDSA, to interoperate with the shipped rnode) carries classical exposure, and it's opt-in/off-chain-by-default like everything else on the chain path. Full detail: [`SECURITY.md`](SECURITY.md#quantum-security). Keep this true when adding crypto: don't introduce an RSA/ECC keypair into the core p2p path (tokens, dyncap, vault) without flagging the quantum-security tradeoff explicitly.
+The off-chain layer avoids factoring/discrete-log keypairs: capability tokens (`getRandomValues` entropy), dyncap identity (SHA-256 only), and the identity vault (PBKDF2-SHA256 → AES-256-GCM) use no RSA/ECC public key for Shor's algorithm to attack, so only Grover's quadratic speedup applies. Tokens are issued with the 34-byte profile (~134-bit idealized output min-entropy, about 67 bits under generic Grover search) and are long-lived bearer capabilities; the docs make no application-wide post-quantum security claim. Only `/rholang deploy` (secp256k1 ECDSA, to interoperate with the shipped rnode) carries classical exposure, and it's opt-in/off-chain-by-default like everything else on the chain path. Full detail: [`SECURITY.md`](SECURITY.md#quantum-security). Keep this true when adding crypto: don't introduce an RSA/ECC keypair into the core p2p path (tokens, dyncap, vault) without flagging the quantum-security tradeoff explicitly.
 
 **QuantumOS** is a peer-to-peer browser application that makes ZFA (Zero Free Action) capability tokens the live security model of a collaborative computing room. Two or more browser peers connect via WebRTC, share a room identified by a ZFA capability token, and run QLF slash commands (`/qucalc`, `/lemma`, `/braket`, `/zfa`, …) whose results broadcast to all peers.
 
@@ -82,8 +82,8 @@ cap:peer:024602460246024602460246…
            ZFA: count balance ∧ Pauli closure (see below)
 ```
 
-- Generated with `crypto.getRandomValues()` (browser) or `getrandom` crate (Rust); since v0.17, `from_entropy` uses rejection sampling to guarantee Pauli closure (~4 iterations expected per token).
-- 128-bit entropy; ZFA constraint still leaves astronomically large space.
+- Generated with `crypto.getRandomValues()` (browser) or `getrandom` crate (Rust); the issuer draws 34 random bytes and `from_entropy` uses rejection sampling to guarantee Pauli closure (~4 iterations expected per token).
+- The alternating pos/neg encoding keeps 4 bits per byte and Pauli closure removes 2 bits, giving ~134-bit idealized output min-entropy (~67 bits under generic Grover search); the ZFA constraint still leaves a large space. Existing 16-byte tokens and links are not migrated—they are re-minted.
 - `validateCapability(token)` — checks format, count balance, AND Pauli closure.
 - `tokenTwists(token)` — extracts `Uint8Array` of twist values from hex.
 - Knowing a room token IS the capability to join (bearer token in URL hash).
@@ -377,8 +377,8 @@ rholang, explains each rholang statement inline).
 - **`$name(…)` as a room line** (`runDollarLine` in `app.ts`, routed from `runInput` alongside `+`): `$verify(@x)` answers locally; `$balance($me)` runs an unsigned `/rholang eval`; `$transfer(10, "1111…")` and `$anchor(…)` open the deploy path; `$( new x in { $anchor(…) } )` is a full inline program (deploy unless every site is a read). A `$name` the built-in library doesn't know falls through to this room's `/macro`-defined ones.
 - **`$me`** — a client-side token resolved to this browser's own REV address (a quoted rholang string) in `resolveClientTokens` (called by `expandRholangMacros` and `runDollarLine`'s peek), before rnode sees it. Works anywhere a program is built (`$`-line, editor, a bigger program): `$balance($me)`, `$transfer(10, $me)`. Not a call site (no parens); only exists where the key is known (`rho:rchain:deployerId` is unbound in an exploratory deploy). Bare `me` still works in a `$balance(me)` chat line.
 - **`$macro(…) as <pat> { …block… }`** — capture (`expandProgram` in `rholang-macros.js`). A `capture: true` macro (`$balance` / `$transfer` / `$grant`) binds its result by `<pat>` and runs the block instead of `return!`ing: `$balance($me) as bal { … }` → `… *ret) | for (@bal <- ret) { <block> }`. `<pat>` is a name, `_`, a literal, **or** a balanced `(a, b)` / `[a, …rest]` — whatever `for (@<pat> <- …)` accepts — a single arm is a plain bind, the `for` firing only when the reply matches, so match what the macro replies (its `help` states it): `$balance` → the int; `$grant` → the raw capability; `$transfer` → a normalised **`(result, error)`** tuple (`result` = `("transfer ok", amt, to)` / `Nil`; `error` = string / `Nil`) for both capture *and* its default reporting. **Repeat `<pat> { block }` for more arms** — `as (ok,Nil) { … } (Nil,err) { … }` — two or more become `for (@__reply <- <chan>) { match __reply { <pat> => { … } … } }`; `parseCaptureArms` stops arm collection at the first non-`<pat> {`, so the rest of the program is untouched. `expand(args, capture)` — `capture` is `{ arms:[{pattern, block}] }` or null; `captureSink(capture, chan)` builds the `for` (`$transfer` normalises the raw `Nil`/string reply through `__outcome` first). Non-`capture` macros reject `as`.
-- **`/rholang`** (`rholang.ts` + `rholang-pipeline.ts`): verbs `status` / `eval` (exploratory, unsigned, no block) / `deploy` (secp256k1 over blake2b256 of the `DeployDataProto` protobuf) / `explain` (posts program + question to the room's AI agent) / `echo`|`show` (expansion — the answer to *should I sign this*), plus rnode settings (`rnode` · `shard` · `phlo` · `key` · `config`). `eval`/`deploy` open the live-linted `rholang-editor.ts`; every program is wrapped in `new return, stdout, zfa, grant, verify, fuse in { … }` — but `wrapProgram` **merges** those decls into the program's own top-level `new … in { … }` when it has one (a hand-written program, or any `$macro` expansion — `splitTopNew`), deduped by binding name, so a self-contained body is not double-`new`-nested. Over rnode's HTTP API (CORS-open) — no relay, no agent in between. A deploy also writes `return`'s answer to the deployer's registry slot (as `(nonce, value)`); `/rholang read` looks it up and **warns when the slot's nonce is behind your last deploy** (`readResultRecord` / `readResultsFresh` + `lastDeployNonce`) — a program that errored or never `return!`s leaves a leftover value there, and read now says so + checks `deployFate` instead of printing it as the result. `bin/rnode` ships with the repo (`scripts/localnet/run-node.sh`). **Zero-trust split:** the agent only expands, in the open; the browser lints (WASM `lint.rs`), signs (passphrase-wrapped key in IndexedDB), deploys.
-- **Known gaps:** `/rholang deploy` (`rholang.ts` `deployTerm` / `signDeployData`) signs **secp256k1** via `@noble/curves` (DER over blake2b256 of the `DeployDataProto`) — verified end-to-end against the shipped `bin/rnode` (real REV transfers land in blocks). The older `rholang-pipeline.ts` educational pipeline still carries an ECDSA-P-256 placeholder and is not the deploy path. Macros expand to standalone programs, so they don't embed mid-expression. `match` is first-branch-wins; a runaway returns `reduction step budget exceeded (10000 steps)` as a bare JSON string. Every `contract` needs ≥2 params ([rholo#19](https://github.com/rhovision-org/rholo/issues/19)). On the shipped rnode build a *failed* `revVault` transfer may not reply on its return channel at all, so `$transfer … as (result, error)` only ever fires the success arm.
+- **`/rholang`** (`rholang.ts` + `rholang-pipeline.ts`): verbs `status` / `eval` (exploratory, unsigned, no block) / `deploy` (secp256k1 over blake2b256 of the `DeployDataProto` protobuf) / `explain` (posts program + question to the room's AI agent) / `echo`|`show` (expansion — the answer to *should I sign this*), plus rnode settings (`rnode` · `shard` · `phlo` · `key` · `config`). `eval`/`deploy` open the live-linted `rholang-editor.ts`; every program is wrapped in `new return, stdout, zfa, grant, verify, fuse in { … }` — but `wrapProgram` **merges** those decls into the program's own top-level `new … in { … }` when it has one (a hand-written program, or any `$macro` expansion — `splitTopNew`), deduped by binding name, so a self-contained body is not double-`new`-nested. Over rnode's HTTP API (CORS-open) — no relay, no agent in between. A deploy also writes `return`'s answer to the deployer's registry slot (as `(nonce, value)`); `/rholang read` looks it up and **warns when the slot's nonce is behind your last deploy** (`readResultRecord` / `readResultsFresh` + `lastDeployNonce`) — a program that errored or never `return!`s leaves a leftover value there, and read now says so + checks `deployFate` instead of printing it as the result. `bin/rnode` ships with the repo (`scripts/localnet/run-node.sh`). **Zero-trust split:** the agent only expands, in the open; the browser lints (WASM `lint.rs`), signs through the single signing authority (`chain/authority.ts`; durable nonce reservations, key outside the node preference config), deploys.
+- **Known gaps:** `/rholang deploy` (`rholang.ts` `deployTerm` / `signDeployData`) signs **secp256k1** via `@noble/curves` (DER over blake2b256 of the `DeployDataProto`) — verified end-to-end against the shipped `bin/rnode` (real REV transfers land in blocks). The old `rholang-pipeline.ts` ECDSA-P-256 placeholder was removed; that module now only lints and expands macros. Macros expand to standalone programs, so they don't embed mid-expression. `match` is first-branch-wins; a runaway returns `reduction step budget exceeded (10000 steps)` as a bare JSON string. Every `contract` needs ≥2 params ([rholo#19](https://github.com/rhovision-org/rholo/issues/19)). On the shipped rnode build a *failed* `revVault` transfer may not reply on its return channel at all, so `$transfer … as (result, error)` only ever fires the success arm.
 
 ### Room agents + collective optimization (`scripts/qos-cli`)
 
@@ -399,7 +399,7 @@ Headless **agent daemons** join a room as full peers (Node; `werift` + `ws`), re
 
 | Command | Description |
 |---------|-------------|
-| `/help [command]` | List all commands; `/help <command>` shows per-command detail from the `CMD_HELP` registry (e.g. `/help note`) |
+| `/help [command]` | List the commands this Experience offers; `/help <command>` shows per-command detail from the `CMD_HELP` registry (e.g. `/help note`); `/help --all` lists everything at any tier |
 | `/id` | Show your peer ID |
 | `/room` | Show room ID |
 | `/cap [label]` | Mint a random ZFA capability token |
@@ -416,7 +416,8 @@ Headless **agent daemons** join a room as full peers (Node; `werift` + `ws`), re
 | `/rdv <sub>` | N-party atomic rendezvous — `swap`, `accept`, `reject`, `abort`, `list` |
 | `/poll <sub>` | Group decision — `new <q> [\| seeds] [ranked]`, `add <opt>`, `vote [id] <choices>`, `status`, `lock`, `close`, `remove`, `list`. Collect-then-vote with approval / ranked-choice (IRV); deterministic joiner-local tally |
 | `/wiki <sub>` | **Federated Wiki pages** (quantum-os#358 Gate 1, [docs/wiki.md](docs/wiki.md)) — `new <title> [\| para …]`, `show`, `add`/`edit`/`remove`/`move`, `fork`, `diff`, `voices`, `list`, `import <url>` (or a picked `.json`), `export [copy]`. Pages are fedWiki's own JSON kept losslessly; every voice (`canonical/`, a peer's `<name>.<anchor8>/`, `ext-<site>/`) lives side by side, and editing a page you don't own forks it. Signed `wiki-page` / `sync-wiki`. `propose` · `approve`/`reject` · `withdraw` · `proposals` · `rule <page> <n>`: the owner can approve alone or wait for `n` approvals (the owner's included), or `max(2, n)` others (not owner or proposer; counted only as heard first-hand from the voters) approve without the owner; the owner rejecting, or 2 more rejections than approvals, drops it; the owner's browser merges (three-way, conflicts to `dissent/`) |
-| `/estimate <sub>` | Robust group numeric estimate — `new <q>`, `<number>` (submit), `status` (median + IQR), `close`; `--mean` opt. Mesh-synced (`estimate-open`/`-value`/`-close`); median is whale/outlier-resistant |
+| `/estimate <sub>` | Robust group numeric estimate — `new <q>`, `<number>` (submit), `status` (median + IQR), `close`; `--mean` opt. Mesh-synced (`estimate-open`/`-value`/`-close`); median is whale/outlier-resistant. Simple shows it as an interactive card |
+| `/decide <text>` (alias `/decision`) | Record a decision as a room lemma with no twist syntax — the Decision toolbar button and a closed poll's "Record this decision" use the same path. Deterministic auto-allocated twists; first-write-wins by name; the decision flag rides `lemma`/`sync-lemmas` (cosmetic). Simple's Decisions list shows only these |
 | `/coupling [tw …]` | Was the room's closure shared, or several side by side? Cuts a joint history into factors and classifies it `independent` / `product` / `coupled` / `open` against the census baseline. No args = the room's own peers (see the limitation above) |
 | `/qlf-action <tw>` · `/zfa-check <tw>` | Collaborative-study verbs over the `zfa-core-wasm` kernel — propose a history string / verify ZFA closure locally (`is_count_balanced ∧ is_pauli_closed`); used by the colab-study macro |
 | `/search [pos]` | The admissible **next closures** from a QuCalc position — *the search is the experiment* (truth divination). Computed in the browser (`qucalc-enum.ts`, in a Web Worker), no service (qos#119). `pos` = symbolic / `@lemma` / `cap:token`; no arg = a concurrent search over the room's `/qlf-action` proposals (a *meeting of minds*). Each discovered event is saved as an integer-named room lemma (`@1`, `@2`, …); `--no-save`/`--save-cap N` control that. Flags `--depth`/`--limit`/`--events`/`--possibilities`/`--full`. Result is broadcast |
@@ -456,56 +457,29 @@ Broadcasting: commands that broadcast their output via `{kind: "qlf", cmd, arg, 
 
 ## Development workflow
 
-### Branch model: one gateway, one exit
+### Branch model: one branch, `main`
 
-**Nothing targets `main` except the periodic sync.** Feature work lands on `work`, and `work` is
-merged into `main` in one reviewed batch — the pattern in the history as `Merge pull request #NNN
-from rhovision-org/work` (#353, #368, #408).
+**Every PR targets `main`.** There is no gateway branch. A PR is cut from `main`, reviewed,
+and merged into `main` once its checks pass; that merge is what deploys. The rules for a PR are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-| Branch | Takes | Protected |
-|---|---|---|
-| `work` | every feature PR, stacked or not | no — but CI must be green before merging |
-| `main` | only `work`, via a sync PR | **yes** — ruleset "main: PR plus the three checks" |
+The `work` gateway (2026-09 → 2026-12) was retired on 2026-12-19: every change took two PRs, a
+sync PR could sit blocked for days while finished fixes stayed off the live site, and nobody could
+tell from a PR's base whether it would ever ship. Composition is still tested — a PR's CI runs
+against the `main` it targets, and a PR that has fallen behind is rebased before it merges.
 
-Why the gateway exists rather than merging feature PRs straight to `main`: the batch is the first
-place that *composition* is tested. #374 (charter notice) and #382 (agent-grants VM sandbox) were
-each green alone and red together — see #407. On `work` that costs a fix; on `main` it would be a
-release regression.
+Rules the ruleset "main: PR plus the three checks" enforces: no deletion, no force-push, a PR is
+required, and the three checks (`Document network`, `Rust tests`, `WASM build + TypeScript`) must
+pass. There are no bypass actors, so this applies to admins too. Auto-merge and
+delete-branch-on-merge are on.
 
-Rules the ruleset enforces on `main`: no deletion, no force-push, a PR is required, and the three
-checks (`Document network`, `Rust tests`, `WASM build + TypeScript`) must pass. There are no bypass
-actors, so this applies to admins too. Auto-merge and delete-branch-on-merge are on.
-
-#### Running a sync: never put `work` on the PR
-
-`delete_branch_on_merge` is on, so **a sync PR whose head is `work` deletes `work` when it merges**.
-That is not hypothetical: #410 did exactly that, and GitHub then auto-retargeted 16 open PRs from
-`work` to `main` (restored by hand, and `work` recreated at `main`'s tip — content was identical
-because the sync had just merged). Sync from a throwaway branch instead:
-
-```bash
-git fetch origin
-git switch -c "sync/main-$(date +%Y%m%d)" origin/work
-git push -u origin HEAD
-gh pr create --base main --head "sync/main-$(date +%Y%m%d)" \
-  --title "Sync work into main" --body "..."
-gh pr merge <n> --merge        # deletes sync/main-YYYYMMDD; work survives
-```
-
-If `work` is ever deleted anyway, recreate it at `main`'s tip and retarget open PRs back:
-
-```bash
-gh api -X POST repos/rhovision-org/quantum-os/git/refs \
-  -f ref=refs/heads/work -f sha="$(git rev-parse origin/main)"
-gh pr list --state open --json number,baseRefName \
-  -q '.[] | select(.baseRefName=="main") | .number' | xargs -I{} gh pr edit {} --base work
-```
+Preserve cross-repository fixture pins. For #419, RhoGov #143 pins
+`86277d2f2923c6e6dd67c7b0255a7f02e6e0db29`; merge rather than squash/rebase that history, and
+coordinate any replacement pin with RhoGov before #143 lands.
 
 **Stacked PRs: retargeting is not re-testing.** A PR's checks are attached to its head commit, so
-changing its base with `gh pr edit <n> --base work` does **not** re-run CI — a stale green will sit
-next to a base it was never tested against. After retargeting, **rebase and push** (a new commit
-re-triggers CI) or re-run the workflow, then merge. This is how #382 reached `work` green and broke
-it.
+changing its base with `gh pr edit <n> --base main` does **not** re-run CI. After retargeting,
+**rebase and push** (a new commit re-triggers CI), then merge.
 
 ### Local dev
 
@@ -549,33 +523,14 @@ pnpm build:wasm && pnpm build:browser   # output: packages/browser/dist/
 
 ### Branches
 
-`main` is what is **deployed**: a push to it publishes GitHub Pages and redeploys
-the signaling server on Render. So it is not the place to accumulate work.
-
-```
-project branch ──┐
-project branch ──┼──▶  work  ──PR──▶  main   (deploys)
-small change ────┘
-```
-
-- **`work`** — the working branch. Small changes go straight here; project
-  branches are cut from it and merged back into it. CI runs on every push to it,
-  so nothing reaches `main` unrun.
-- **project branches** — one per piece of work, cut from `work`, merged to
-  `work` (a PR if it wants reading, otherwise directly). Delete them the same
-  session.
-- **`main`** — reached only by a PR from `work`, which is the moment the batch
-  goes live and the place to read it as a whole.
+`main` is what is **deployed**: a push to it publishes GitHub Pages. Work happens on short-lived
+branches cut from `main` and merged back by PR; delete them when they merge (automatic).
 
 ```bash
-git checkout work && git pull                 # start from the working branch
-git checkout -b some-feature                  # a project branch off work
-gh pr create --base work                      # …reviewed into work
-gh pr create --base main --head work          # …and work into main, when it should ship
+git switch main && git pull
+git switch -c some-feature
+gh pr create --base main
 ```
-
-An urgent fix still goes straight to `main` — then `git checkout work && git merge main`,
-so the two do not drift.
 
 ### Deployment
 
@@ -657,7 +612,7 @@ before pushing a doc change. Then the review questions, for any new or moved pag
 | `packages/browser/src/rholang.ts` | **The `/rholang` node client** — config (persisted), REV address derivation, DeployDataProto protobuf encoding + secp256k1 signing, `evalTerm` / `deployTerm` / `readResults`, the powerbox table with signatures, and `wrapProgram`. Also `deployToNode(baseCfg, url, term)` — deploy to a *specific* node with a per-node result-slot nonce and no persisted-config write (for a workflow that spans nodes; kept for the CapTP gateway direction, #173) |
 | `scripts/localnet/macro-check.mjs` | **Do the macros still work?** Runs every expansion on a live rnode; a failure gives the macro, the line it died on, and rnode's answer. An expansion test cannot catch this — it only checks a macro produced the rholang it meant to. Not in CI (needs a node) |
 | `scripts/localnet/` | Keys, wallet, and `run-node.sh` that start the **shipped** `bin/rnode` — a checkout of quantum-os alone brings a chain up. `README.md` records the files, `RNODE=` for a candidate build, and why the keys are committed |
-| `packages/browser/src/rholang-pipeline.ts` | Browser half of the macro path — WASM lint (`lintRholang`), passphrase-wrapped key store (IndexedDB), sign, deploy. Binds the shared `%` engine |
+| `packages/browser/src/rholang-pipeline.ts` | Browser half of the macro path — WASM lint (`lintRholang`), local macro expansion; binds the shared `%` engine. Signing lives in `rholang.ts` + `chain/authority.ts` |
 | `packages/browser/src/rhoqu.ts` | RhoQu tokenizer, parser (`process`/`new`/`if`/`on`/`for`/`\|`), AST, and `transpile(source, ctx?)` that emits a `string[]` of `/commands`. `RhoQuContext` interface + `OnHandler` for `on channel(x) { … }` dispatcher registration. |
 | `docs/connection.md` | Networking detail split out of this file — signaling trust, room capacity, ring+skip overlay, leased peer IDs, `/ice`, TURN, signaling-reconnect fixes |
 | `docs/rholang.md` | Rholang + macros detail split out of this file — Interact2 `$`/`+` macros, `%` capability macros, the `/rholang` chain client |
@@ -669,8 +624,10 @@ before pushing a doc change. Then the review questions, for any new or moved pag
 | `packages/browser/src/palette.ts` | The toolbar, the command menu, and `CMD_HELP`. Quick actions **ask for their arguments** (`ArgSpec` → one prompt at a time, Enter continues, Esc cancels) and run the assembled line through the box, so it echoes and lands in history like a typed one. Typing past a command's name shows its syntax from `CMD_HELP` instead of a command list — `isPicking()` keeps that hint out of Enter's way, and `justTouched()` keeps a touch on the panel from dismissing it (the panel closes on the input blurring, and touching the panel is how the input blurs — so on a phone, reading it dismissed it; the menu's own items cancel `mousedown` instead, which the hint cannot do without making its text unselectable). A browsable menu (the command list, Other) closes on a click outside it too — real, but not obvious ("clicking elsewhere works but it's not obvious" — reported live) — so it carries its own sticky ✕ (`addCloseBar`, `position:sticky; top:0` inside the menu's own scroll, no separate scroll container needed) pinned above the list regardless of scroll. Eight buttons, the room first and what outlives it next: **Ask** (a `fill` action — drops `/ask ` into the box and leaves it there to finish typing, no guided prompt and no auto-run, since a question is free text) · Call · Record · Rholang · Poll · Estimate · Commands · **Other**, sectioned: *Group* (the groups you are in, start one, rate a member's trust) · *Value* (mint a note) · *Getting set up* (name, password, login, invite, reset peer ID, help) · *If you use a chain*, last and named as a branch — point at a node, make a signing key, claim the locker record, record where a group lives on chain. **A room is whole with no chain**: peers, decisions, notes and groups need no node, no key and no phlo, so nothing chain-dependent sits in the sequence someone reads as "what I have to do to start". Everything else is still in `⌘ Commands` and `/help` |
 | `packages/browser/vite.config.ts` | Dev server (https, so Web Crypto works off-loopback), the `/signal` and `/rnode` proxies, and the build stamp: `__APP_VERSION__` from package.json plus **`__APP_BUILD__`, the commit** — shown at the foot of the sidebar, because "are you on the new build?" is the first question of every peer-connection puzzle and a static version number cannot answer it |
 | `packages/browser/src/record.ts` | Screen recording — `getDisplayMedia` + mic mixed, `MediaRecorder`, and the two constraints that shape it: chunks stream to an **OPFS scratch file** so memory stays flat (a Blob-at-the-end holds ~1 GB/hour in RAM), and OPFS needs no user gesture where `showSaveFilePicker` would want the one `getDisplayMedia` already consumed. The download is handed the `File`, so the bytes never come back through JS |
-| `packages/browser/src/geek.ts` | **Geek level** — the Low / Medium / High switch at the top right of the header (`qos-geek-level`, per browser). Sets `data-geek` on `<html>`; nearly everything it changes is CSS in `index.html` keyed on that attribute (`.geek-med` = needs medium or above, `.geek-low` = low only). **Medium is the page as it was and the default**; low hides the capability/signaling/lemma/note/governance/chain surfaces (commands still work when typed) and opens calls in speaker view, and otherwise differs **only in background colours** — fonts, buttons and borders are the other levels'; high is reserved and equals medium today. New UI that is technical detail should carry `.geek-med` |
-| `packages/browser/src/calls.ts` | Live calls — media acquisition, tiles (click one to fill the window), screen share as a track swap, and what to do when acquiring fails. Two views: the thumbnail **grid**, and **speaker view** (`setView`; the default at geek level low) — `arrangeStage` puts whoever is talking large (`speakerTracker` over a WebAudio analyser per remote stream; a click pins someone instead), up to `SIDE_MAX` (3) others beside, the rest in a row below, all by class and grid row because a reparented `<video>` restarts. `toggleFull` makes the **call bar** full screen, so the controls come with it. Thumbnails never exceed 16:9. **Leave leaves everyone**: remote tiles go (and with them their audio) while their streams are kept, and while anyone is still in the call a video-shaped box with **Rejoin the call** stands in its place (`paintRejoin`, `hasLeft`); rejoining re-attaches the held streams at once. The connections still carry their media meanwhile — not receiving it would need every sender to renegotiate. `permissionState()` reads the browser's **stored** answer before asking: a prompt appears only when the answer is unknown, so "I allowed it to ask and it never asks" is a stored block or an OS withholding the camera from the browser itself — both silent, and both named rather than waited on |
+| `packages/browser/src/tiers.ts` | **Experience tiers — Simple / Advanced / Expert** (`qos-tier`, `qos-packs`, per browser; `settings.ts` renders the Settings panel). A tier is presentation only: every command still works when typed. One registry (`FEATURES`) gives each surface a `minTier` and an optional `pack`; `COMMAND_FEATURE` maps each command to one (missing = Expert-only, fail closed). `<html data-tier>` drives static CSS in `index.html` (`data-tier-min`/`data-tier-max`/`data-label-tier`); `applyExperienceToDocument` toggles `.qos-hidden` for packs and honors `data-has-content`, so inbound notes/groups are never hidden. Advanced packs: Value & notes and Governance on; Automation, AI agents and Chain off. Simple is the new-user default; an existing browser (legacy `qos-geek-level` or any prior `qos-*` state) gets a one-time chooser with Expert pre-selected. New technical UI carries `data-feature` + `data-tier-min`; cosmetic UI uses the appearance tokens (`data-style`/`data-scheme`). `geek.ts` is a one-release legacy adapter. See `docs/experience-tiers.md` |
+| `packages/browser/src/appearance.ts` | **Appearance — style × colour scheme** (`qos-style`, `qos-style-follows`, `qos-scheme`; per browser). Orthogonal to tiers: `applyAppearanceToDocument` writes `data-style`/`data-scheme`/`colorScheme`, never `data-tier`/`data-packs`; tiers never writes appearance. Style follows the Experience (Simple→Consumer, Advanced→Standard, Expert→IDE) until the user picks one; scheme is independent and defaults Neutral. The marked `qos-appearance-tokens` region in `index.html` holds the palettes: `:root` is the Standard+Dark fallback, scheme blocks own colour and three accent families, style blocks own type/shape and select one accent family, so 3×3 needs two blocks not nine. `test/appearance.test.mjs` covers state, pre-paint parity (the inline script run in `vm`), no colour literals outside the region, WCAG AA, and the 3×3 cascade. See `docs/appearance.md` |
+| `packages/browser/src/settings.ts` | The Settings modal behind the header gear: Experience radio cards, **Appearance** (style cards, Follow my Experience, scheme swatches with a live sample), Advanced feature-pack toggles, the show-all-commands escape hatch, the room's suggested experience, identity save/restore (`/password`, `/login`), and the version footer. Focus-trapped, Esc/backdrop close; presentation only |
+| `packages/browser/src/calls.ts` | Live calls — media acquisition, tiles (click one to fill the window), screen share as a track swap, and what to do when acquiring fails. Two views: the thumbnail **grid**, and **speaker view** (`setView`; the default in the Simple experience) — `arrangeStage` puts whoever is talking large (`speakerTracker` over a WebAudio analyser per remote stream; a click pins someone instead), up to `SIDE_MAX` (3) others beside, the rest in a row below, all by class and grid row because a reparented `<video>` restarts. `toggleFull` makes the **call bar** full screen, so the controls come with it. Thumbnails never exceed 16:9. **Leave leaves everyone**: remote tiles go (and with them their audio) while their streams are kept, and while anyone is still in the call a video-shaped box with **Rejoin the call** stands in its place (`paintRejoin`, `hasLeft`); rejoining re-attaches the held streams at once. The connections still carry their media meanwhile — not receiving it would need every sender to renegotiate. `permissionState()` reads the browser's **stored** answer before asking: a prompt appears only when the answer is unknown, so "I allowed it to ask and it never asks" is a stored block or an OS withholding the camera from the browser itself — both silent, and both named rather than waited on |
 | `packages/browser/test/peer.test.mjs` | **The retry sweep, which has been wrong twice.** Both of the day's connection failures were reported from a live room rather than caught: a failed handshake never retried, then a retry that redialled attempts still negotiating so slow paths (phones) could never finish. Neither needs a browser — a stubbed clock, socket and `RTCPeerConnection` reproduce both. Covers: joining dials the room, an in-flight attempt is left alone, a stuck one is retried, a failed one is redialled, **both** ids retry (deferring to the lower one assumed the other side has the fix — false with mixed builds), a departed peer is not chased, and — a third live report — a peer whose direct connection *fails* while it is still in the signaling roster is kept and retried (not `onPeerLeft`), so a cross-NAT peer reachable only over the relay does not vanish from the roster |
 | `packages/browser/src/peer.ts` | WebRTC connection, signaling reconnect + `wake()`, onPeerJoined/Left/ChannelOpen |
 | `packages/browser/public/render.html` | The `/render` room animation — self-contained canvas (no deps), reads the room's live state (perspective/closure names, group/channel counts) from URL params and draws perspectives bound to the shared room closure, closures (lemmas), and groups. Deploys to `/quantum-os/render.html` |

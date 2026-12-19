@@ -9,11 +9,35 @@ export type GoalPriority = "urgent-important" | "important" | "urgent" | "neithe
 export type GoalStatus = "open" | "done";
 export type HabitCadence = "daily" | "weekly";
 
+/** Local calendar date, so an evening check-in belongs to today rather than UTC tomorrow. */
+export function localCalendarDate(now = Date.now()): string {
+  const d = new Date(now);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function isoWeekKey(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  const at = new Date(Date.UTC(y, m - 1, d));
+  const dow = at.getUTCDay() || 7;
+  at.setUTCDate(at.getUTCDate() + 4 - dow);
+  const start = new Date(Date.UTC(at.getUTCFullYear(), 0, 1));
+  const week = Math.ceil((((at.getTime() - start.getTime()) / 86400000) + 1) / 7);
+  return `${at.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+}
+
+/** Whether a habit is already checked in for the local day (daily) or ISO week (weekly). */
+export function habitDoneOn(habit: Pick<Habit, "cadence" | "checkIns">, date = localCalendarDate()): boolean {
+  return habit.cadence === "weekly"
+    ? habit.checkIns.some((d) => isoWeekKey(d) === isoWeekKey(date))
+    : habit.checkIns.includes(date);
+}
+
 export interface Habit {
   id: string;
   text: string;
   cadence: HabitCadence;
-  /** UTC calendar dates; at most one check-in for a habit on each date. */
+  /** Local calendar dates; daily is idempotent per day, weekly per ISO week. */
   checkIns: string[];
   createdAt: number;
 }
@@ -145,12 +169,12 @@ export class GoalStore {
     return { ...habit, checkIns: [] };
   }
 
-  /** A second check-in on the same UTC date is idempotent. */
-  checkInHabit(id: string, date = new Date(this.now()).toISOString().slice(0, 10)): Habit | null {
-    if (!isDate(date)) throw new Error("invalid ISO UTC calendar date");
+  /** A second check-in in the same local day (or ISO week) is idempotent. */
+  checkInHabit(id: string, date = localCalendarDate(this.now())): Habit | null {
+    if (!isDate(date)) throw new Error("invalid calendar date");
     const habit = this.habits.find(h => h.id === id);
     if (!habit) return null;
-    if (!habit.checkIns.includes(date)) {
+    if (!habitDoneOn(habit, date)) {
       habit.checkIns.push(date);
       habit.checkIns.sort();
       // Bound storage consumption; never silently share check-ins.
@@ -172,12 +196,12 @@ export class GoalStore {
   recordReview(text = ""): GoalReview {
     const note = String(text ?? "").trim();
     if (note.length > 2000) throw new Error("review note exceeds 2000 characters");
-    const today = new Date(this.now()).toISOString().slice(0, 10);
+    const today = localCalendarDate(this.now());
     const item: GoalReview = {
       id: "r-" + this.nextReviewId++, at: this.now(), text: note,
       open: this.goals.filter(g => g.status === "open").length,
       done: this.goals.filter(g => g.status === "done").length,
-      habitsChecked: this.habits.filter(h => h.checkIns.includes(today)).length,
+      habitsChecked: this.habits.filter(h => habitDoneOn(h, today)).length,
     };
     this.reviews.push(item);
     this.reviews = this.reviews.slice(-100);

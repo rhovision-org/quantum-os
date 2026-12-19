@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 
 const bundle = await build({
   stdin: {
-    contents: `export * from './src/ideation-command.ts';
+    contents: `export * from "./src/trial-registration.ts";
+               export * from './src/ideation-command.ts';
                export * from './src/sealed-ideation.ts';
                export * from './src/room-signatures.ts';
                export * from './src/dyncap.ts';
@@ -15,7 +16,7 @@ const bundle = await build({
   },
   bundle: true, format: "esm", platform: "node", write: false,
 });
-const { IdeationCommand, SealedIdeation, ideationScope, roomSigner, roundId, ideaCommitment, roundPhase, newDynCapState, signEnvelope, verifyEnvelope, verifyRoomRecord, QosEventSigner, QosEventLog, QosProcessRoom, newParticipantScope, canonicalJson, sha256Hex } = await import(
+const { verifyTrial, IdeationCommand, SealedIdeation, ideationScope, roomSigner, roundId, ideaCommitment, roundPhase, newDynCapState, signEnvelope, verifyEnvelope, verifyRoomRecord, QosEventSigner, QosEventLog, QosProcessRoom, newParticipantScope, canonicalJson, sha256Hex } = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64")
 );
 
@@ -209,4 +210,93 @@ test("scoped capability and canonical journal replay do not independently authen
   assert.equal(conflict.fork,true);
   assert.ok(observed.forkedSources.has(b.anchor));
   assert.ok(!observed.events().some(event=>event.source===b.anchor));
+});
+
+test("the card view follows one identity through seal, reveal and close", () => {
+  const host = new IdeationCommand(room, storage());
+  const guest = new IdeationCommand(room, storage());
+  const sent = [];
+  const command = (node, seed, arg, at) => node.handle(arg, seed, r => sent.push(r), () => {}, () => {}, at);
+  command(host, alice, "open Where to meet? | 10", now);
+  const id = sent[0].data.id;
+  assert.ok(guest.receive(sent[0], now));
+  let v = guest.view(id, bob, now + 1);
+  assert.equal(v.phase, "commit");
+  assert.ok(v.canCommit && !v.sealed && !v.opener);
+  assert.equal(host.view(id, alice, now + 1).opener, true);
+  command(guest, bob, `commit ${id} The library`, now + 1);
+  assert.ok(host.receive(sent[1], now + 1));
+  v = guest.view(id, bob, now + 2);
+  assert.ok(!v.canCommit && v.sealed && v.canWithdraw && !v.canReveal);
+  assert.equal(host.view(id, alice, now + 2).commits, 1);
+  assert.deepEqual(host.view(id, alice, now + 2).ideas, [], "nothing is visible before the reveal");
+  command(host, alice, `lock ${id}`, now + 3);
+  assert.ok(guest.receive(sent.at(-1), now + 3));
+  v = guest.view(id, bob, now + 4);
+  assert.equal(v.phase, "reveal");
+  assert.ok(v.canReveal);
+  command(guest, bob, `reveal ${id}`, now + 4);
+  assert.ok(host.receive(sent.at(-1), now + 4));
+  command(host, alice, `close ${id}`, now + 5);
+  assert.ok(guest.receive(sent.at(-1), now + 5));
+  v = guest.view(id, bob, now + 6);
+  assert.equal(v.phase, "closed");
+  assert.deepEqual(v.ideas, ["The library"]);
+  assert.ok(v.revealed && !v.canReveal && !v.canWithdraw);
+  assert.equal(guest.view("f".repeat(24), bob, now), null);
+});
+
+test("trial disclosure matches the signed opening after reload and keeps sealed answers private", () => {
+  const s = storage();
+  const host = new IdeationCommand(room, s);
+  const guest = new IdeationCommand(room, storage());
+  const sent = [];
+  const prediction = "At least three alternatives";
+  host.handle("open Which design? | 60", alice, r => sent.push(r), assert.fail, () => {}, now, "  " + prediction + "\n");
+  assert.equal(sent.length, 1);
+  const [opening] = sent;
+  const { id } = opening.data;
+  assert.ok(guest.receive(opening, now));
+  assert.equal(guest.registration(id), null);
+  assert.ok(!JSON.stringify(sent).includes(prediction));
+  host.handle("commit " + id + " Private idea", alice, () => {}, assert.fail, () => {}, now + 1);
+  const raw = new IdeationCommand(room, s).registration(id);
+  assert.ok(raw && !raw.includes("Private idea"));
+  const file = JSON.parse(raw);
+  const scope = ideationScope(room);
+  assert.equal(file.forecast.prediction, prediction);
+  assert.equal(file.opening.data.question, "Which design?");
+  assert.ok(verifyTrial(file, scope, opening.signature));
+  assert.ok(!verifyTrial(file, ideationScope("other"), opening.signature));
+  assert.ok(!verifyTrial(file, scope, "unrelated"));
+  for (const mutate of [
+    f => f.forecast.prediction = "Changed",
+    f => f.forecast.prediction = " " + f.forecast.prediction,
+    f => f.forecast.startedAt++,
+    f => f.forecast.salt = "0".repeat(64),
+    f => f.opening.data.question = "Something else?",
+  ]) {
+    const copy = JSON.parse(raw);
+    mutate(copy);
+    assert.ok(!verifyTrial(copy, scope, opening.signature));
+    s.setItem("qos-ideation-" + scope + "-trial-" + id, JSON.stringify(copy));
+    assert.equal(host.registration(id), null);
+  }
+});
+
+test("invalid forecasts and either refused write leave no opening to broadcast or sync", () => {
+  for (const [prediction, failure] of [[" ", 0], ["é".repeat(257), 0], ["yes", 1], ["yes", 2]]) {
+    const s = storage();
+    let n = 0;
+    const host = new IdeationCommand(room, { ...s, setItem(k, v) {
+      if (++n === failure) throw Error("quota");
+      s.setItem(k, v);
+    } });
+    const sent = [];
+    host.handle("open What next?", alice, r => sent.push(r), assert.fail, () => {}, now, prediction);
+    assert.equal(sent.length, 0);
+    assert.equal([...host.records()].length, 0);
+    assert.equal([...new IdeationCommand(room, s).records()].length, 0);
+    assert.equal(n, failure);
+  }
 });

@@ -1,3 +1,4 @@
+import { signPlan, signResult, validReview, type Review } from "./decision-review.js";
 import { digest, randomHex, roomSigner, verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 
 type Opening = { kind: "open"; id: string; nonce: string; proposal: string; at: number; deadline: number };
@@ -34,6 +35,23 @@ const compare = (a: RoomRecord<ConsentEvent>, b: RoomRecord<ConsentEvent>) =>
 export const consentScope = (roomId: string) => digest(["quantum-os/room-consent/1", roomId]);
 export const consentId = (scope: string, author: string, nonce: string) => digest([scope, author, nonce]).slice(0, 24);
 
+export interface ConsentView {
+  id: string;
+  proposal: string;
+  status: ConsentStatus;
+  deadline: number;
+  opener: boolean;
+  /** Objections still standing, with their reasons. Withdrawn ones are listed separately. */
+  objections: { author: string; reason: string }[];
+  withdrawn: { author: string; reason: string }[];
+  abstentions: number;
+  /** This identity has already responded (object or abstain) in this round. */
+  responded: boolean;
+  canRespond: boolean;
+  canWithdraw: boolean;
+  canClose: boolean;
+}
+
 export const CONSENT_HELP = [
   "/consent open <proposal> [| seconds, default 300]",
   "/consent object <id> <reason> · withdraw <id> · abstain <id>",
@@ -43,6 +61,7 @@ export const CONSENT_HELP = [
 export class RoomConsent {
   readonly scope: string;
   private readonly rounds = new Map<string, Round>();
+  private readonly reviews = new Map<string, Review>();
   private readonly storageKey: string;
 
   constructor(roomId: string, private readonly storage: Pick<Storage, "getItem" | "setItem">) {
@@ -52,6 +71,43 @@ export class RoomConsent {
       const records: unknown = JSON.parse(storage.getItem(this.storageKey) ?? "[]");
       if (Array.isArray(records)) for (const record of records) this.ingest(record, Date.now(), true);
     } catch { /* Continue with whichever verifiable receipts were loaded. */ }
+    for (const id of this.rounds.keys()) {
+      try {
+        const raw = storage.getItem(this.storageKey + "-review-" + id);
+        if (raw) this.acceptReview(id, JSON.parse(raw), Date.now(), true);
+      } catch { /* A broken review must not hide other decisions. */ }
+    }
+  }
+
+  review(id: string) { return this.reviews.get(id); }
+  reviewEntries() { return this.reviews.entries(); }
+
+  acceptReview(id: string, value: unknown, now = Date.now(), restore = false): boolean {
+    const round = this.rounds.get(id);
+    if (!round?.close || (!restore && this.status(round, now) !== "safe enough to try")) return false;
+    const old = this.reviews.get(id);
+    if (old?.result || !validReview(this.scope, value, round.opening.author,
+      round.close.signature, round.close.data.at, now)) return false;
+    if (old && (old.plan.signature !== value.plan.signature || !value.result)) return false;
+    const review = { plan: value.plan, result: value.result };
+    if (!restore) {
+      try {
+        this.storage.setItem(this.storageKey, JSON.stringify([...this.records()]));
+        this.storage.setItem(this.storageKey + "-review-" + id, JSON.stringify(review));
+      } catch { return false; }
+    }
+    this.reviews.set(id, review);
+    return true;
+  }
+
+  predict(id: string, seed: Uint8Array, prediction: string, date: string, now = Date.now()): boolean {
+    const close = this.rounds.get(id)?.close;
+    return !!close && this.acceptReview(id, signPlan(this.scope, seed, close.signature, prediction, date, now), now);
+  }
+
+  report(id: string, seed: Uint8Array, outcome: string, now = Date.now()): boolean {
+    const plan = this.review(id)?.plan;
+    return !!plan && this.acceptReview(id, signResult(this.scope, seed, plan, outcome, now), now);
   }
 
   *records(): Iterable<RoomRecord<ConsentEvent>> {
@@ -158,6 +214,54 @@ export class RoomConsent {
       ? "objection outstanding" : "safe enough to try";
   }
 
+  /** What the click-through card shows for one round, from this identity's view. */
+  view(id: string, seed: Uint8Array, now = Date.now()): ConsentView | null {
+    const round = this.rounds.get(id);
+    if (!round) return null;
+    const me = roomSigner(seed, this.scope).author;
+    const { proposal, deadline } = round.opening.data;
+    const responses = [...round.responses.values()].sort(compare);
+    const withdrawnSigs = new Set(responses.flatMap(r => r.data.kind === "withdraw" ? [r.data.objection] : []));
+    const objections: ConsentView["objections"] = [], withdrawn: ConsentView["withdrawn"] = [];
+    let abstentions = 0;
+    for (const r of responses) {
+      if (r.data.kind === "object") (withdrawnSigs.has(r.signature) ? withdrawn : objections).push({ author: r.author, reason: r.data.reason });
+      else if (r.data.kind === "abstain") abstentions++;
+    }
+    const mine = responses.filter(r => r.author === me);
+    const open = !round.close && now < deadline;
+    const myObjection = mine.find(r => r.data.kind === "object");
+    return {
+      id, proposal, deadline,
+      status: this.status(round, now),
+      opener: round.opening.author === me,
+      objections, withdrawn, abstentions,
+      responded: mine.length > 0,
+      canRespond: open && mine.length === 0,
+      canWithdraw: open && !!myObjection && !withdrawnSigs.has(myObjection.signature),
+      canClose: !round.close && round.opening.author === me && now >= deadline,
+    };
+  }
+
+  /**
+   * Open a round with exactly this proposal text: nothing in it is parsed, so a
+   * `|` stays part of the proposal. `/consent open` splits its line and calls
+   * this; the idea card's propose button calls it with the revealed idea.
+   */
+  open(proposal: string, seconds: number, seed: Uint8Array, publish: (r: RoomRecord<ConsentEvent>) => void,
+    now = Date.now()): { id: string | null; message: string } {
+    if (!text(proposal, 768) || !Number.isInteger(seconds) || seconds < 10 || seconds > 86_400) {
+      return { id: null, message: "Enter a proposal and a window from 10 to 86,400 seconds." };
+    }
+    const signer = roomSigner(seed, this.scope);
+    const nonce = randomHex(16);
+    const id = consentId(this.scope, signer.author, nonce);
+    const record = signer.sign({ kind: "open", id, nonce, proposal, at: now, deadline: now + seconds * 1000 } as ConsentEvent);
+    if (!this.receive(record, false, now)) return { id: null, message: "This room has reached its active consent round limit." };
+    publish(record);
+    return { id, message: "Consent round " + id + " is open. Use /consent status " + id + "." };
+  }
+
   handle(arg: string, seed: Uint8Array, publish: (r: RoomRecord<ConsentEvent>) => void,
     say: (line: string) => void, now = Date.now()): void {
     const [op, ...words] = arg.trim().split(/\s+/);
@@ -171,16 +275,7 @@ export class RoomConsent {
     if (!op || op === "help") { CONSENT_HELP.forEach(say); return; }
     if (op === "open") {
       const [proposal = "", duration = "300"] = words.join(" ").split("|", 2).map(s => s.trim());
-      const seconds = Number(duration);
-      if (!text(proposal, 768) || !Number.isInteger(seconds) || seconds < 10 || seconds > 86_400) {
-        say("Enter a proposal and a window from 10 to 86,400 seconds.");
-        return;
-      }
-      const nonce = randomHex(16);
-      const id = consentId(this.scope, signer.author, nonce);
-      say(emit({ kind: "open", id, nonce, proposal, at: now, deadline: now + seconds * 1000 })
-        ? "Consent round " + id + " is open. Use /consent status " + id + "."
-        : "This room has reached its active consent round limit.");
+      say(this.open(proposal, Number(duration), seed, publish, now).message);
       return;
     }
     const round = words[0] ? this.rounds.get(words[0]) : [...this.rounds.values()].at(-1);
