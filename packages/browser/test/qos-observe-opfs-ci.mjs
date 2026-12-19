@@ -13,6 +13,7 @@ const url=origin+"/quantum-os/?signal="+encodeURIComponent("wss://127.0.0.1:5173
 const browser=await chromium.launch({headless:true,args:["--no-sandbox","--disable-dev-shm-usage"]});
 const context=await browser.newContext({ignoreHTTPSErrors:true});
 const readerContext=await browser.newContext({ignoreHTTPSErrors:true});
+const offlineContext=await browser.newContext({ignoreHTTPSErrors:true});
 let rpc=0,stage="initialize";
 const checks=[];
 const check=(label,c)=>{assert.ok(c,label);checks.push(label);console.log("PASS: "+label);};
@@ -29,6 +30,7 @@ const routeRequest=async route=>{
 };
 await context.route("**/*",routeRequest);
 await readerContext.route("**/*",routeRequest);
+await offlineContext.route("**/*",routeRequest);
 async function open(profile=context,connect=true){
  const page=await profile.newPage();
  await page.goto(url,{waitUntil:"domcontentloaded",timeout:45000});
@@ -62,6 +64,13 @@ function receipt(line){const m=/\{.*\}(?=\s*·\s*position)/.exec(line);assert.ok
 async function stat(page){
  const line=await command(page,"/stat","stat {");
  const index=line.indexOf("stat {");return JSON.parse(line.slice(index+5));
+}
+async function peerId(page,name){
+ const peer=page.locator("#peer-list li:not(.you)").filter({hasText:name});
+ await peer.waitFor({state:"attached"});
+ const id=await peer.getAttribute("title");
+ assert.match(id,/^cap:peer:[0-7]+$/);
+ return id;
 }
 try{
  let page=await open();countRpc=true;
@@ -108,8 +117,43 @@ try{
  await reader.close();
  const reopened=await open(readerContext);
  check("peer-recovered journal survives a fresh page",(await stat(reopened)).digest===live.digest);
+ stage="checkpoint custody";
+ const trustedId=shot.match(/snapshot checkpoint · ([0-9a-f]{64}) ·/)?.[1];
+ assert.ok(trustedId);
+ await command(page,"/name checkpoint-author","checkpoint-author");
+ await command(reopened,"/name checkpoint-custodian","checkpoint-custodian");
+ const authorId=await peerId(reopened,"checkpoint-author");
+ const custodianId=await peerId(page,"checkpoint-custodian");
+ await command(reopened,`/qos checkpoint expect held ${trustedId} ${authorId}`,"Waiting for checkpoint held");
+ await command(page,`/qos checkpoint send checkpoint ${custodianId}`,"Checkpoint queued");
+ await reopened.getByText("Checkpoint received as held",{exact:false}).waitFor();
+ await page.locator("#connect-btn").evaluate(button=>button.click());
+ await page.waitForFunction(()=>!document.querySelector("#status-dot")?.classList.contains("connected"));
+ await reopened.waitForFunction(()=>document.querySelector("#peer-count")?.textContent==="0");
+
+ stage="offline author checkpoint";
+ const fresh=await open(offlineContext);
+ await command(fresh,"/name checkpoint-reader","checkpoint-reader");
+ const freshId=await peerId(reopened,"checkpoint-reader");
+ assert.equal(await peerId(fresh,"checkpoint-custodian"),custodianId);
+ const empty=await stat(fresh);
+ check("offline author's journal is absent in the fresh profile",empty.digest!==base.digest);
+ await command(fresh,`/qos checkpoint expect held ${"0".repeat(64)} ${custodianId}`,"Waiting for checkpoint held");
+ await command(reopened,`/qos checkpoint send held ${freshId}`,"Checkpoint queued");
+ await fresh.getByText("Checkpoint refused: snapshot does not match the expected ID",{exact:false}).waitFor();
+ check("a valid checkpoint with the wrong expected ID is not saved",await fresh.evaluate(()=>
+   !Object.keys(localStorage).some(key=>key.endsWith(":snapshot:held"))));
+
+ await command(fresh,`/qos checkpoint expect held ${trustedId} ${custodianId}`,"Waiting for checkpoint held");
+ await command(reopened,`/qos checkpoint send held ${freshId}`,"Checkpoint queued");
+ await fresh.getByText("Checkpoint received as held",{exact:false}).waitFor();
+ const recovered=await command(fresh,"/restore held","restored branch held ·");
+ check("custodian checkpoint restores the offline author's digest",recovered.includes(base.digest));
+ const recoveredStat=await command(fresh,"/branch held | stat","[branch held] stat {");
+ check("the recovered branch can be inspected with the original digest",recoveredStat.includes(base.digest));
+ check("checkpoint recovery leaves the reader's live room unchanged",(await stat(fresh)).digest===empty.digest);
  check("inspection and isolated recovery issue zero chain RPC",rpc===0);
  await writeFile("qos285-opfs-evidence.json",JSON.stringify({schema:"qos.recovery.browser-witness/1",commit:process.env.GITHUB_SHA,run_id:process.env.GITHUB_RUN_ID,
- base_digest:base.digest,live_digest:live.digest,chain_rpc_attempts:rpc,checks,verdict:"PASS",scope:"Browser snapshot, isolated replay, and journal recovery from its connected author"},null,2)+"\n");
+ base_digest:base.digest,live_digest:live.digest,chain_rpc_attempts:rpc,checks,verdict:"PASS",scope:"Browser snapshot, author journal sync, and isolated recovery from a custodian using a separately known snapshot ID"},null,2)+"\n");
 }catch(e){console.error("browser recovery failed at "+stage+": "+e.name);throw e;}
-finally{await readerContext.close();await context.close();await browser.close();}
+finally{await offlineContext.close();await readerContext.close();await context.close();await browser.close();}

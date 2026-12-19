@@ -211,7 +211,17 @@ matches each event to that peer's pinned anchor and admits it through the
 canonical journal. Duplicate events retain one journal entry. The transfer
 limit is 64 events and 64 KiB of UTF-8 JSON. An over-limit author reports that
 automatic recovery is unavailable for its history. Recovery through a peer
-other than the original author and larger journals require a separate protocol.
+other than the original author and larger journals are outside this automatic
+catch-up path.
+
+An offline author's saved snapshot can be copied through a room peer. Obtain
+the snapshot ID through a trusted channel independent of that peer. The
+recipient runs `/qos checkpoint expect <name> <snapshot-id> <peer-id>`. The
+holder runs `/qos checkpoint send <saved-name> <recipient-peer-id>`. The
+recipient accepts one transfer from the chosen peer within 60 seconds,
+recomputes the snapshot ID and replay digest, then saves the snapshot locally.
+Transfer is limited to 64 KiB of UTF-8 snapshot JSON. Use `/restore <name>` to
+open an isolated local branch from the saved checkpoint.
 
 
 ## Failure and partial participation
