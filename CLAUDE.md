@@ -460,7 +460,8 @@ Broadcasting: commands that broadcast their output via `{kind: "qlf", cmd, arg, 
 ### Branch model: one branch, `main`
 
 **Every PR targets `main`.** There is no gateway branch. A PR is cut from `main`, reviewed,
-and merged into `main` once its checks pass; that merge is what deploys.
+and merged into `main` once its checks pass; that merge is what deploys. The rules for a PR are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 The `work` gateway (2026-09 → 2026-12) was retired on 2026-12-19: every change took two PRs, a
 sync PR could sit blocked for days while finished fixes stayed off the live site, and nobody could
