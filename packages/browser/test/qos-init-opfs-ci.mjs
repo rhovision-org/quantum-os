@@ -15,7 +15,7 @@ const publisher=Buffer.from(publicKey.export({format:"der",type:"spki"})).subarr
 const sorted=x=>Array.isArray(x)?x.map(sorted):x&&typeof x==="object"?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sorted(x[k])])):x;
 const make=(name,options={})=>{
  const manifest={schema:"qos.package/1",name,version:"1.0.0",publisher,capabilities:[],entrypoint:{kind:"builtin",source:"echo  ready"},dependencies:[],restart:"never",health:"true",...options};
- return {manifest,signature:sign(null,Buffer.from(JSON.stringify(sorted(manifest))),privateKey).toString("hex")};
+ return {manifest,signature:sign(null,Buffer.from("qos.package/1\n"+JSON.stringify(sorted(manifest))),privateKey).toString("hex")};
 };
 const browser=await chromium.launch({headless:true,args:["--no-sandbox","--disable-dev-shm-usage"]});
 const context=await browser.newContext({ignoreHTTPSErrors:true});
