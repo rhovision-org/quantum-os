@@ -9,6 +9,7 @@
 // change `/poll` or `/gov`, and does not call a chain. Every lifecycle
 // transition is the dyncap-attributed event `QosProcessRoom` already knows how to make.
 
+import {createBootManifest,bootAddress} from "./qos-boot.js";
 import {createSnapshot,verifySnapshot,traceRows,recoveryName,type KernelSnapshot} from "./qos-observe.js";
 import { validateCapability } from "./zfa.js";
 import { INIT_OPS,type InitOp } from "./qos-init.js";
@@ -92,6 +93,8 @@ const USAGE = [
   "The events are dyncap-attributed and broadcast; every peer recomputes the same digest.",
 ];
 
+const JOURNAL_REFUSAL="QOS journal unavailable or corrupt; live operations refused. Original storage retained. Use /restore <snapshot> or /qos checkpoint expect.";
+
 export class QosCommand {
   private currentRoom: QosProcessRoom;
   get room(): QosProcessRoom { return this.currentRoom; }
@@ -133,7 +136,7 @@ export class QosCommand {
       transport: host.transport,
     });
     this.restored=this.restoreJournal();
-    void this.restored.catch(()=>{});
+    void this.restored.catch(()=>{this.host.say(JOURNAL_REFUSAL);});
   }
 
   /** Processes this peer has seen start, oldest first. */
@@ -242,7 +245,7 @@ export class QosCommand {
   }
 
   /** Handle the argument after `/qos` (no leading command). */
-  async handle(raw: string): Promise<void> {
+  async handle(raw: string): Promise<string | void> {
     const run = this.commandQueue.then(async () => {
       if(!await this.restored.then(()=>true,()=>false)){
         const text=raw.trim(),sub=text.split(/\s+/,1)[0].toLowerCase(),rest=text.slice(sub.length).trim();
@@ -251,17 +254,26 @@ export class QosCommand {
         // Never dispatch live mutations or reconcile host I/O against it.
         if(sub==="restore"||sub==="branch"){await this.recoveryCommand(sub,rest);return;}
         if(sub==="checkpoint"&&rest.split(/\s+/,1)[0]==="expect"){await this.checkpointCommand(rest);return;}
-        this.host.say("QOS journal unavailable or corrupt; live operations refused. Original storage retained. Use /restore <snapshot> or /qos checkpoint expect.");
+        this.host.say(JOURNAL_REFUSAL);
         return;
       }
-      try{await this.dispatch(raw);}finally{await this.reconcileDevices();}
+      try { return await this.dispatch(raw); } finally { await this.reconcileDevices(); }
     });
     this.commandQueue = run.then(() => undefined, () => undefined);
     return run;
   }
 
-  private async dispatch(raw: string): Promise<void> {
+  private async dispatch(raw: string): Promise<string | void> {
     const text = raw.trim();
+    await this.restored;
+    try {
+      return await this.dispatchCommand(text);
+    } finally {
+      await this.reconcileDevices();
+    }
+  }
+
+  private async dispatchCommand(text: string): Promise<string | void> {
     const sub = (text.split(/\s+/, 1)[0] || "status").toLowerCase();
     const rest = text.slice(sub.length).trim();
 
@@ -285,6 +297,7 @@ export class QosCommand {
       case "top":case "dmesg":case "trace":case "stat":return this.inspectKernel(sub,rest);
       case "snapshot":case "restore":case "branch":return this.recoveryCommand(sub,rest);
       case "checkpoint":return this.checkpointCommand(rest);
+      case "boot-manifest":return this.bootManifest(rest);
       case "whoami":case "id":
         if(!rest){this.host.say("UID "+this.host.identity.anchor+" · dyncap TOFU continuity; no superuser");return;}
         return this.identityCommand("id_info",rest);
@@ -310,7 +323,7 @@ export class QosCommand {
     }
   }
 
-  private async start(rest: string): Promise<void> {
+  private async start(rest: string): Promise<string | void> {
     const [namePart, ...questionParts] = rest.split("|");
     const name = namePart.trim();
     if (!name) {
@@ -328,6 +341,7 @@ export class QosCommand {
     this.saveJournal();
     const view = await this.room.view(started.processId);
     this.host.say(`🧩 started **${name}** — ${view.status} · ${started.processId} · digest ${short(view.stateDigest)}`);
+    return started.processId;
   }
 
   private async status(rest: string): Promise<void> {
@@ -606,6 +620,15 @@ export class QosCommand {
      quota:k.quotaView().filter(q=>!rest||q.pid===ref).slice(0,128),memory:k.memoryView().objects.length,
      namespaces:array("vfs").length,devices:array("devices").length,deviceTickets:array("deviceTickets").length,
      pending:r.pendingSyscalls.length,rejected:r.rejected.length}));
+  }
+  private async bootManifest(rest:string){
+    const [snapshot,ref,...services]=rest.trim().split(/\s+/);
+    const entry=this.resolve(ref);
+    if(!snapshot||!entry||!services.length||!recoveryName(snapshot)){this.host.say("usage: /qos boot-manifest <snapshot> <supervisor> <service> [service...]");return;}
+    try{
+      const manifest=await createBootManifest(this.snapshots.get(snapshot)??this.host.loadSnapshot?.(snapshot),this.host.roomId,entry.id,services);
+      this.host.say("boot manifest "+await bootAddress(manifest)+" "+JSON.stringify(manifest));
+    }catch(e){this.host.say("boot manifest refused: "+(e as Error).message);}
   }
   private async recoveryCommand(op:string,rest:string){
     const say=(s:string)=>this.host.say(s);

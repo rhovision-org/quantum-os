@@ -36,9 +36,14 @@ export function parsePackage(x:unknown):SignedPackage|null{
  if(encode(m).length>10000)return null;
  return JSON.parse(JSON.stringify(x)) as SignedPackage;
 }
+const PACKAGE_SIGNATURE_DOMAIN=new TextEncoder().encode("qos.package/1\n");
+function packageSignatureBytes(manifest:PackageManifest):Uint8Array{
+ const body=encode(manifest),out=new Uint8Array(PACKAGE_SIGNATURE_DOMAIN.length+body.length);
+ out.set(PACKAGE_SIGNATURE_DOMAIN);out.set(body,PACKAGE_SIGNATURE_DOMAIN.length);return out;
+}
 export function verifyPackage(p:SignedPackage,expectedPublisher:string):boolean{
  if(p.manifest.publisher!==expectedPublisher)return false;
- try{return ed25519.verify(unhex(p.signature),encode(p.manifest),unhex(expectedPublisher),{zip215:false});}catch{return false;}
+ try{return ed25519.verify(unhex(p.signature),packageSignatureBytes(p.manifest),unhex(expectedPublisher),{zip215:false});}catch{return false;}
 }
 export const packageIdentity=(p:SignedPackage)=>digest(p.manifest);
 export const serviceIdentity=(owner:string,name:string)=>digest({schema:"qos.service/1",owner,name});
