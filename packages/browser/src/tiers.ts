@@ -233,6 +233,7 @@ export const COMMAND_FEATURE: Readonly<Record<string, FeatureId>> = {
   goal: "goal",
   qos: "qos",
   whoami: "qos",
+  dev: "qos",
   chmod: "qos",
   chown: "qos",
   fs: "qos",
