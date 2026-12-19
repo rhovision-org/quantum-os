@@ -25,6 +25,7 @@ import type { DynCapState } from "./dyncap.js";
 import { replayQosKernel, previewCanonicalSyscall, canonicalSyscallReady, type QosCanonicalSyscallTrace } from "./qos-kernel.js";
 import {
   QosProcessRoom,
+  QosEventLog,
   parseQosEvent,
   type QosEvent,
   type QosProcessView,
@@ -92,8 +93,11 @@ const USAGE = [
   "The events are dyncap-attributed and broadcast; every peer recomputes the same digest.",
 ];
 
+const JOURNAL_REFUSAL="QOS journal unavailable or corrupt; live operations refused. Original storage retained. Use /restore <snapshot> or /qos checkpoint expect.";
+
 export class QosCommand {
-  readonly room: QosProcessRoom;
+  private currentRoom: QosProcessRoom;
+  get room(): QosProcessRoom { return this.currentRoom; }
   private readonly byId = new Map<string, TrackedProcess>();
   private readonly byName = new Map<string, string>();
   private commandQueue: Promise<void> = Promise.resolve();
@@ -112,23 +116,27 @@ export class QosCommand {
     const saved=this.host.loadJournal?.();
     if(saved===undefined||saved===null)return;
     if(!Array.isArray(saved))throw new Error("invalid saved QOS journal");
+    // Validate the entire stored journal before publishing any recovered state.
+    // Preserve the original storage bytes even if a late entry is invalid.
+    const verified=new QosEventLog(this.host.roomId);
     for(const input of saved){
       const event=parseQosEvent(input);
       if(!event)throw new Error("saved QOS journal failed shape validation");
-      const admitted=await this.room.log.ingest(event);
+      const admitted=await verified.ingest(event);
       if(!admitted.ok&&!admitted.fork)throw new Error("saved QOS journal failed admission");
-      if(admitted.ok)this.track(event,event.source===this.host.identity.anchor?"you":event.source);
     }
+    this.currentRoom=new QosProcessRoom({...this.currentRoom.config,log:verified});
+    for(const event of verified.events())this.track(event,event.source===this.host.identity.anchor?"you":event.source);
   }
 
   constructor(private readonly host: QosCommandHost) {
-    this.room = new QosProcessRoom({
+    this.currentRoom = new QosProcessRoom({
       roomId: host.roomId,
       identity: host.identity,
       transport: host.transport,
     });
     this.restored=this.restoreJournal();
-    void this.restored.catch(()=>{});
+    void this.restored.catch(()=>{this.host.say(JOURNAL_REFUSAL);});
   }
 
   /** Processes this peer has seen start, oldest first. */
@@ -140,6 +148,7 @@ export class QosCommand {
 
   /** The current view of a tracked process, or null when it is unknown. */
   async view(ref: string): Promise<QosProcessView | null> {
+    if(!await this.restored.then(()=>true,()=>false))return null;
     const entry = this.resolve(ref);
     return entry ? this.room.view(entry.id) : null;
   }
@@ -162,7 +171,7 @@ export class QosCommand {
     }
 
     const recovery = this.commandQueue.then(async () => {
-      await this.restored;
+      if(!await this.restored.then(()=>true,()=>false))return null;
       let added = 0;
       let refused = false;
       let forked = false;
@@ -213,7 +222,7 @@ export class QosCommand {
 
   /** Feed one inbound QOS envelope. Returns true when it was accepted or known. */
   async ingest(from: string, data: unknown): Promise<boolean> {
-    await this.restored;
+    if(!await this.restored.then(()=>true,()=>false))return false;
     const event = parseQosEvent(data);
     if (!event) return false;
     const result = await this.room.log.ingest(event);
@@ -238,7 +247,16 @@ export class QosCommand {
   /** Handle the argument after `/qos` (no leading command). */
   async handle(raw: string): Promise<string | void> {
     const run = this.commandQueue.then(async () => {
-      await this.restored;
+      if(!await this.restored.then(()=>true,()=>false)){
+        const text=raw.trim(),sub=text.split(/\s+/,1)[0].toLowerCase(),rest=text.slice(sub.length).trim();
+        // A corrupt live journal is not an empty room. Only independently
+        // verified snapshot recovery and isolated continuation are available.
+        // Never dispatch live mutations or reconcile host I/O against it.
+        if(sub==="restore"||sub==="branch"){await this.recoveryCommand(sub,rest);return;}
+        if(sub==="checkpoint"&&rest.split(/\s+/,1)[0]==="expect"){await this.checkpointCommand(rest);return;}
+        this.host.say(JOURNAL_REFUSAL);
+        return;
+      }
       try { return await this.dispatch(raw); } finally { await this.reconcileDevices(); }
     });
     this.commandQueue = run.then(() => undefined, () => undefined);
@@ -702,7 +720,7 @@ export class QosCommand {
    * resource. Factory is never invoked on an invalid handle or wrong kind. */
   async attachDevice(ref:string,handle:string,kind:DeviceDescriptor["kind"],factory:()=>DeviceDriver):Promise<boolean>{
     const epoch=this.deviceEpoch;
-    await this.restored;
+    if(!await this.restored.then(()=>true,()=>false))return false;
     const entry=this.resolve(ref),k=()=>this.shellKernel();
     if(epoch!==this.deviceEpoch||!entry||entry.ownerAnchor!==this.host.identity.anchor||this.deviceBroker.hasLease(handle))return false;
     const session=k().deviceSession(entry.id,handle);

@@ -152,8 +152,39 @@ try{
  const recoveredStat=await command(fresh,"/branch held | stat","[branch held] stat {");
  check("the recovered branch can be inspected with the original digest",recoveredStat.includes(base.digest));
  check("checkpoint recovery leaves the reader's live room unchanged",(await stat(fresh)).digest===empty.digest);
+ stage="corrupted local journal";
+ // The original author is disconnected. Damage its actual localStorage journal
+ // after saving the verified checkpoint, then destroy the page heap.
+ const damage=await page.evaluate(({key})=>{
+   const original=localStorage.getItem(key);if(!original)throw Error("missing journal");
+   const corrupt=original.slice(0,-1);
+   localStorage.setItem(key,corrupt);
+   const saved=localStorage.getItem(key+":snapshot:checkpoint");
+   if(!saved)throw Error("missing checkpoint");
+   const tampered=JSON.parse(saved);tampered.digest="0".repeat(64);
+   localStorage.setItem(key+":snapshot:tampered",JSON.stringify(tampered));
+   return {key,corrupt,saved};
+ },{key:after.key});
+ await page.close();
+ // Existing room peers cannot replace the corrupted live journal on reload.
+ page=await open();
+ await command(page,"/qos start forbidden","live operations refused");
+ check("truncated localStorage journal refuses live mutation",await page.evaluate(({key,corrupt})=>localStorage.getItem(key)===corrupt,damage));
+ await command(page,"/restore tampered","recovery refused:");
+ check("tampered checkpoint is refused",!(await page.locator("#messages .msg").allTextContents()).some(t=>t.includes("restored branch tampered")));
+ const repaired=await command(page,"/restore checkpoint","restored branch checkpoint ·");
+ check("verified snapshot restores despite corrupted live journal",repaired.includes(base.digest));
+ check("isolated inspection reproduces the saved digest",(await command(page,"/branch checkpoint | stat","[branch checkpoint] stat {")).includes(base.digest));
+ const continuation=await command(page,"/branch checkpoint | start local-only","started local-only");
+ check("isolated continuation starts a process in the recovered branch",continuation.includes("[branch checkpoint]"));
+ const branchStatus=await command(page,"/branch checkpoint | status local-only","local-only — kernel: running");
+ assert.ok(branchStatus.includes("[branch checkpoint]"));
+ check("branch continuation preserves corrupt journal and checkpoint bytes",await page.evaluate(({key,corrupt,saved})=>
+   localStorage.getItem(key)===corrupt&&localStorage.getItem(key+":snapshot:checkpoint")===saved,damage));
+ await command(page,"/stat","live operations refused");
+ check("live inspection remains refused rather than returning an empty state",true);
  check("inspection and isolated recovery issue zero chain RPC",rpc===0);
  await writeFile("qos285-opfs-evidence.json",JSON.stringify({schema:"qos.recovery.browser-witness/1",commit:process.env.GITHUB_SHA,run_id:process.env.GITHUB_RUN_ID,
- base_digest:base.digest,live_digest:live.digest,chain_rpc_attempts:rpc,checks,verdict:"PASS",scope:"Browser snapshot, author journal sync, and isolated recovery from a custodian using a separately known snapshot ID"},null,2)+"\n");
+ base_digest:base.digest,live_digest:live.digest,chain_rpc_attempts:rpc,checks,verdict:"PASS",scope:"Browser snapshot, author journal sync, custodian recovery, and isolated recovery with corrupted localStorage; original bytes preserved"},null,2)+"\n");
 }catch(e){console.error("browser recovery failed at "+stage+": "+e.name);throw e;}
 finally{await offlineContext.close();await readerContext.close();await context.close();await browser.close();}
