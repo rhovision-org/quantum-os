@@ -151,7 +151,10 @@ export class QosCommand {
 
   /** Handle the argument after `/qos` (no leading command). */
   async handle(raw: string): Promise<string | void> {
-    const run = this.commandQueue.then(() => this.dispatch(raw));
+    const run = this.commandQueue.then(async () => {
+      await this.restored;
+      try { return await this.dispatch(raw); } finally { await this.reconcileDevices(); }
+    });
     this.commandQueue = run.then(() => undefined, () => undefined);
     return run;
   }

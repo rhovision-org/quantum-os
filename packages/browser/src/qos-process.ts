@@ -24,6 +24,7 @@
 /// `verifyEnvelope`). See `docs/qos-process.md` for the contract and the gate
 /// mapping.
 
+import { canonicalJson } from "./canonical-json.mjs";
 import {
   nextSeqFor,
   signEnvelope,
@@ -129,22 +130,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function canonicalize(value: unknown): unknown {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(canonicalize);
-  const out: Record<string, unknown> = Object.create(null);
-  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-    out[key] = canonicalize((value as Record<string, unknown>)[key]);
-  }
-  return out;
-}
-
-/// Deterministic JSON: object keys sorted recursively, array order preserved.
-/// Both a room peer and a rholo/rholalc consumer hash the same bytes from the
-/// same event, so a payload hash is not serializer-dependent.
-export function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalize(value));
-}
+export { canonicalJson };
 
 export async function sha256Hex(text: string): Promise<string> {
   const data = new TextEncoder().encode(text);

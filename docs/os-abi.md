@@ -257,6 +257,9 @@ Three distinct contracts:
 - **Availability:** `QosMemoryBytes.prepare` hashes a detached byte snapshot,
   optionally publishes explicitly to a configured `RholoRegistryMemory`,
   requires verified readback, then caches and returns descriptor metadata.
+  Durable publication writes the complete object bytes (up to 64 KiB,
+  hex-encoded) into the public Rholo registry via `insertArbitrary`; they are
+  public and cost phlo, so durable storage is not confidentiality.
   `get` takes a current kernel callback plus caller PID and handle; it verifies
   length/hash on both local and remote paths, rechecks authorization after I/O,
   and never reconstructs bytes from a hash. OPFS and room-memory caches are
