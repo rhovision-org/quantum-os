@@ -57,7 +57,7 @@ creation; it says nothing about another room or another process's handles.
 | `name` | human label |
 | `owner` | dyncap anchor that created/owns the process |
 | `parent` | creating process, or null for init |
-| `state` | `running` · `exited` · `reaped` |
+| `state` | `running` · `suspended` · `exited` · `reaped` |
 | `exitCode` | set on exit; negative signal number for a signal kill |
 | `root` | handle id of the process's namespace root |
 | `handles` | live handle ids |
@@ -257,6 +257,9 @@ Three distinct contracts:
 - **Availability:** `QosMemoryBytes.prepare` hashes a detached byte snapshot,
   optionally publishes explicitly to a configured `RholoRegistryMemory`,
   requires verified readback, then caches and returns descriptor metadata.
+  Durable publication writes the complete object bytes (up to 64 KiB,
+  hex-encoded) into the public Rholo registry via `insertArbitrary`; they are
+  public and cost phlo, so durable storage is not confidentiality.
   `get` takes a current kernel callback plus caller PID and handle; it verifies
   length/hash on both local and remote paths, rechecks authorization after I/O,
   and never reconstructs bytes from a hash. OPFS and room-memory caches are
@@ -337,3 +340,15 @@ published to a public registry.
 `QOS_ABI_VERSION = 0` for this model. A breaking change to object semantics, a syscall's
 arguments, or the error set bumps the version and updates this page in the same PR.
 Adding a reserved syscall implementation does not bump it.
+
+
+### Integrated process control (#325 / #276)
+
+`proc_suspend` and `proc_resume` are canonical embedded syscall operations
+with explicit target SIGNAL handle, its current version and target process
+version. A running caller may transition another running/suspended
+process respectively; self-control, missing capability and invalid states
+are refused. The ordinary owner-attributed lifecycle events remain supported.
+Queued shell jobs require their own sh_control boundary. Scheduler,
+services and device leases reconcile from the same kernel state.
+Suspended children remain active for wait; termination clears handles.

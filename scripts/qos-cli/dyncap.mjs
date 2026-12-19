@@ -97,7 +97,7 @@ export async function signEnvelope(state, roomId, envelope) {
   return { anchor: state.anchor, seq, witness: toHex(witness) };
 }
 
-export async function verifyEnvelope(prior, _roomId, _envelope, dyncap) {
+export function verifyEnvelope(prior, _roomId, _envelope, dyncap) {
   if (typeof dyncap.anchor !== "string" || dyncap.anchor.length !== 64
       || typeof dyncap.witness !== "string" || dyncap.witness.length !== 64
       || typeof dyncap.seq !== "number" || !Number.isFinite(dyncap.seq) || dyncap.seq < 1) {
