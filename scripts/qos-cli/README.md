@@ -201,7 +201,21 @@ node skills.selftest.mjs                     # activity skills parse, load by na
 node skill-play.e2e.mjs                      # an agent with a skill answers /greeter rules and /greeter play over a relay
 node fork-host.selftest.mjs                  # fork grants: owner check, use limits, expiry, revoke + stop, restart
 node fork.e2e.mjs                            # a real fork: the owner's grant, a request from outside, a copy in room B, revoke stop
+node listener-controller.selftest.mjs        # 8-condition 2x2x2 controller (mock LLM, no API)
+node factorial-metrics.selftest.mjs          # accuracy vs tokens/calls, Wilson and paired deltas
+node factorial-manifest.selftest.mjs         # frozen item bank/verifier manifest validation + digest
 ```
+
+The **listener controller** is a standalone reasoning harness around the existing Claude-backed
+advisor, not a new model client and not yet part of `agent.mjs`. It implements the full 2 × 2 × 2
+design: RAG vs listener-triggered memory, single vs multiple candidates, and model vs verifier-gated
+closure. Four of the eight conditions are new; `direct` remains the external no-retrieval baseline.
+The advisor supplies `complete()`. See
+[docs/listener-controller.md](../../docs/listener-controller.md). Use
+`node listener-controller.cli.mjs --list-arms` for the conditions. Its selftest uses a deterministic
+mock; real runs inject `makeAdvisor(...).complete` with `--backend claude-code` or `api`. Freeze the
+item bank and verifiers with `--manifest-check` before collecting scores. No formal reasoning claim
+is made yet, and PR #322 stays draft until that manifest is reviewed.
 
 The dyncap suite proves the witness port matches the browser byte-for-byte
 (so the daemon's attributions verify there). The room key and hashed room id

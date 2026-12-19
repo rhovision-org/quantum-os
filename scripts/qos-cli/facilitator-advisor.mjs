@@ -239,6 +239,33 @@ export function makeAdvisor({ ai = false, backend = "anthropic", provider = null
     get lastError() { return lastError; },
     clearError() { lastError = null; },
     /** mode: "ask" | "play" | "stimulate" | "synthesize" | "optimize" | "chair" | "gamesummary". Returns a short string, or null. */
+    /**
+     * Generic one-shot completion for an external controller.  This is the
+     * same backend/model as the room advisor, but without the room-specific
+     * modes, token caps, or NONE filtering.  The caller owns the budget and
+     * must not treat a null as a model answer.
+     */
+    async complete({ system = "", prompt = "", maxTokens = 512, timeoutMs = 45_000 } = {}) {
+      lastError = null;
+      if (!enabled) { lastError = "advisor disabled"; return null; }
+      if (!String(prompt ?? "").trim()) { lastError = "empty prompt"; return null; }
+      const max_tokens = Math.max(1, Math.min(Number(maxTokens) || 512, 4096));
+      const out = await prov.complete({
+        system,
+        prompt,
+        maxTokens: max_tokens,
+        model: useModel,
+        env: penv,
+        log,
+        claudeBin,
+        timeoutMs,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      });
+      if (out?.error) { lastError = out.error; log(`[facil] ${out.error}`); return null; }
+      const text = String(out?.text ?? "").trim();
+      if (!text) { lastError = "advisor returned no text"; return null; }
+      return text;
+    },
     async advise(mode, ctx) {
       lastError = null;
       if (!enabled) return null;
