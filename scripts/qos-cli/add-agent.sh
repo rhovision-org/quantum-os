@@ -16,7 +16,7 @@
 #     (NO_MEMORY=1 turns that off),
 #   • runs the agent DETACHED, so closing the terminal does not remove it.
 #
-# Roles: facilitator (default), skeptic, scribe, greeter, observer.
+# Roles: facilitator (default), skeptic, scribe, greeter, observer, jim.
 # SIGNAL=<wss url> points it at a room's own signaling server.
 # SKILL=<name>[,…] gives it an activity's rules and context (skills/README.md);
 #   in the room: /<cmd> rules, /<cmd> play <move>.
@@ -42,8 +42,8 @@ case "$ROOM" in
   *) echo "That doesn't look like a room link — expected …#room=cap:room:… or cap:room:…"; exit 1 ;;
 esac
 case "$ROLE" in
-  facilitator|skeptic|scribe|greeter|observer) ;;
-  *) echo "Unknown role '$ROLE'. Roles: facilitator, skeptic, scribe, greeter, observer."; exit 1 ;;
+  facilitator|skeptic|scribe|greeter|observer|jim) ;;
+  *) echo "Unknown role '$ROLE'. Roles: facilitator, skeptic, scribe, greeter, observer, jim."; exit 1 ;;
 esac
 
 command -v node >/dev/null || { echo "Node.js 18+ is needed — https://nodejs.org/"; exit 1; }
