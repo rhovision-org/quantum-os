@@ -1,6 +1,7 @@
 import { SyncBudget } from "./sync-bounds.mjs";
 import { generateCapability, validateCapability } from "./zfa.js";
 import { roomIdFor, deriveRoomKey, seal, open } from "./room-crypto.js";
+import { DurableOutbox, OutboxFullError } from "./transport/outbox.js";
 
 // The shape of the room's transport (the Jitsi-shaped rebuild, 2026-09):
 //
@@ -275,6 +276,7 @@ export class QOSPeer {
    * not grow memory forever.
    */
   private outbox: string[] = [];
+  private durableOutbox: DurableOutbox | null | undefined = undefined;
   private static readonly OUTBOX_MAX = 256;
   private warnedOldServer = false;
   /** The type of the last frame sent — what an unnamed "unknown message type" is about. */
@@ -443,7 +445,8 @@ export class QOSPeer {
     if (this._stableTimer) clearTimeout(this._stableTimer);
     if (this.livenessTimer) clearInterval(this.livenessTimer);
     if (this.probeTimer) clearTimeout(this.probeTimer);
-    this.outbox = [];
+    // Accepted outbox intent survives disconnect: the durable record is only
+    // cleared entry-by-entry after a frame is handed to an open socket.
     // An explicit leave is immediate on the server; only a socket that
     // *vanishes* is grace-held. Closing the tab must not hold a seat.
     this.signal({ type: "leave", roomId: this.wireRoomId, peerId: this.peerId });
@@ -529,12 +532,40 @@ export class QOSPeer {
     this.flushOutbox();
   }
 
+  private outboxStore(): DurableOutbox | null {
+    if (this.durableOutbox !== undefined) return this.durableOutbox;
+    try {
+      if (typeof localStorage === "undefined") { this.durableOutbox = null; return null; }
+      this.durableOutbox = new DurableOutbox({
+        storage: localStorage,
+        recordKey: `qos-transport-outbox-${this.peerId}`,
+      });
+    } catch {
+      this.durableOutbox = null;
+    }
+    return this.durableOutbox;
+  }
+
   private flushOutbox(): void {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const pending = this.outbox; this.outbox = [];
     if (pending.length) this.lastSentType = "data";
     for (const text of pending) ws.send(text);
+    const durable = this.outboxStore();
+    if (durable && this.wireRoomId) {
+      let entries: ReturnType<DurableOutbox["pending"]> = [];
+      try { entries = durable.pending(this.wireRoomId); } catch { entries = []; }
+      if (entries.length) this.lastSentType = "data";
+      for (const entry of entries) {
+        try {
+          ws.send(entry.frame);
+          durable.remove(entry.id);
+        } catch {
+          break;
+        }
+      }
+    }
   }
 
   /**
@@ -722,6 +753,19 @@ export class QOSPeer {
       }
       if (this.ws?.readyState === WebSocket.OPEN && !this.suspect) { this.lastSentType = "data"; this.ws.send(text); return; }
       if (this._disconnected) return;
+      const durable = this.outboxStore();
+      if (durable) {
+        try {
+          durable.accept({ roomHash: this.wireRoomId, target: to, frame: text });
+        } catch (error) {
+          const message = error instanceof OutboxFullError
+            ? "outbox full — frame not accepted; reconnect before sending more"
+            : `outbox persistence failed — frame not accepted: ${error instanceof Error ? error.message : String(error)}`;
+          console.warn(`[qos-peer] ${message}`);
+          this.config.onSignalingError?.(message);
+        }
+        return;
+      }
       this.outbox.push(text);
       if (this.outbox.length > QOSPeer.OUTBOX_MAX) this.outbox.shift();
     }).catch((e) => console.warn("[qos-peer] seal failed", e));
