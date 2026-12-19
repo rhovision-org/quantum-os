@@ -10,6 +10,13 @@ Type these in the chat input after connecting. The `/help` list is shown automat
 startup. Commands marked **shared** broadcast their output to all peers in the room;
 **[direct]** ones address one peer.
 
+**Availability by Experience.** The page can be shown as **Simple**, **Advanced** or
+**Expert** (Settings → Experience; see [experience-tiers.md](experience-tiers.md)).
+`/help` lists the commands the current tier offers and `/help --all` lists everything;
+the tier filters *discovery*, not capability — every command below still runs when typed
+at any tier. Simple's click-through decision tools are `/poll`, `/estimate`, `/decide`
+and `/ask`.
+
 ---
 ### `/help`
 Lists all available commands.
@@ -40,6 +47,7 @@ QLF slash commands:
   /pass <n> <peer> — transfer @n directly to a named peer
   /note [sub]      — promissory notes (declare|grant [| terms]|pass|redeem|terms|accept|split|merge|balance)
   /poll [sub]      — group vote: new <q> [| seeds] [ranked] · add · vote · status · lock · close · remove · list
+  /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · export
   /estimate [sub]  — robust group numeric estimate: new <q> · <number> · status · close (median)
   /gov [sub]       — liquid-democracy + liquid-trust groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · say · status
   /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list
@@ -68,6 +76,12 @@ and the creator closes it for a deterministic, joiner-local tally. `/estimate` a
 whale-resistant **median** group estimate (`new <q>` · `<number>` · `status` · `close`).
 See [Group_Decisions.md](../Group_Decisions.md) for the full family of decision processes the
 interface supports.
+
+**Shared pages** — `/wiki` gives a room Federated Wiki pages: `/wiki new Lunch Plan | Pizza`,
+then anyone edits from the page card. Editing a page you don't own forks it into your own
+voice instead of overwriting it, and a Voices bar switches between the canonical page and
+every fork. Pages are fedWiki's own JSON, so `/wiki import <url>` reads a page from any
+fedWiki site and `/wiki export` writes one back. See [wiki.md](wiki.md).
 
 **Portable identity** — your identity is a hash-only **dyncap** anchor (`anchor = SHA-256(seed)`)
 that peers pin on first contact; by default the 32-byte seed lives only in this browser's storage,
@@ -293,6 +307,13 @@ future is un-rendered possibility; the search renders a slice of it). This is th
 possibility step of the [quantum problem solver](../Collective_Optimization.md) made
 literal.
 
+**What "truth" means here.** A closure is *logical* closure: the obligations the history
+states are met, and every peer can recompute that. It is not evidence about the world. By
+QLF's CC0, agreement with no observation in its record is the same in every world, so it
+carries no information. A room's shared `/search` or `/solve` becomes evidence only when an
+observation is in its provenance. See [cooperative-closure.md](cooperative-closure.md#what-a-shared-solve-is-and-is-not)
+for the four closures (social, logical, empirical, constructive) kept apart.
+
 ```
 /search ^<v>+-              next closures from an explicit position
 /search @plan               … from a named lemma (or  /search cap:token)
@@ -305,7 +326,7 @@ literal.
 **Discovered events are kept.** Each new closure an `events` search finds is
 registered as a room **lemma named with an integer** in discovery order (`@1`,
 `@2`, …), so a re-run finds them already known rather than anonymous — the room
-accumulates the truths it has divined. Bounded (default 32 per search, raise with
+accumulates the closures it has found (logical closures, not observations). Bounded (default 32 per search, raise with
 `--save-cap N`); `@N` works in any command (`/qucalc @7`), and they sync to peers
 like any lemma. The room's lemma store **is** the closure cache — a re-run finds
 its own past discoveries already named, with no service to hold them.
@@ -333,6 +354,10 @@ aggregate check. Core: [`packages/browser/src/qucalc-enum.ts`](../packages/brows
 The complement of `/search`. **`/search` renders every way to close (the
 experiment); `/solve` finds the solution, or the path to it** — it picks the
 *one* closure the substrate takes and hands you the continuation that reaches it.
+
+A shared `/solve` is **logical closure**: every peer computes the same path from the same
+algebra, with nobody to trust. It is not validated truth about the world. That needs an
+observation in its provenance ([cooperative-closure.md](cooperative-closure.md#what-a-shared-solve-is-and-is-not)).
 
 ```
 /solve ^</>+          the least-free-action completion of a partial position
@@ -375,6 +400,23 @@ Output (peers see):
 ·   run /zfa cap:fork-b:… to verify
 ```
 
+### `/decide <what the room decided>` [shared]
+Alias `/decision`. Records a decision as a room lemma *without* exposing the twist
+grammar — the Simple experience's click-through decision. The capability is
+auto-allocated deterministically from the sentence, so every peer derives the same
+record; names are first-write-wins like any lemma.
+
+- The **Decision** toolbar button asks for the sentence and runs the same path.
+- A closed poll card offers **"✓ Record this decision"**, which derives the statement
+  and handle from the poll itself (`decisionFor(poll)` in `polls.ts`), so every peer
+  agrees and a reload can show "recorded".
+- Simple's **Decisions** panel lists only these entries; Advanced and Expert see the
+  underlying lemma with its twists and capability. The `decision` flag rides the
+  `lemma` / `sync-lemmas` envelope and is cosmetic — never part of the immutability
+  check (only `twists` is).
+- A non-decision lemma already holding the chosen name is refused rather than
+  overwritten.
+
 ### `/lemma <claim> [| <twists>]` [shared]
 Names a logical claim so peers can reference it by `@name` in any command. Lemmas sync to all peers when registered and persist to `localStorage` per room URL — they survive page reloads.
 
@@ -382,7 +424,7 @@ Names a logical claim so peers can reference it by `@name` in any command. Lemma
 - `/lemma <claim>` — write the claim as a sentence and mark one word as the handle with `@`: `/lemma All men are @mortal` registers `@mortal`, keeps the sentence as the shown text, and auto-allocates twists deterministically from the handle (every peer gets the same twists — no server)
 - `/lemma <claim> | <twists>` — supply twists explicitly after a pipe (symbolic `^v<>/\+-`, hex `0-7`, `cap:token`, or `@ref1 @ref2` to compose)
 - Also works: a bare multi-word name (`/lemma socrates is a man` → `@[socrates is a man]`), a leading handle (`/lemma @concl Socrates is mortal | @mortal @man`), and the older forms `/lemma name twists` and `/lemma [name with spaces] twists`
-- `@name` anywhere in `/qucalc` args — expand and compose named lemmas
+- `@name` anywhere in `/qucalc` args — expand and compose named lemmas. In a slash command `@name` is always a lemma; only plain chat reads `@name` as a mention of a person or agent (see `/ask` below)
 
 When the twist sequence is ZFA-balanced, a `cap:name:hex` capability token is auto-minted and shown. The Lemmas panel in the sidebar lists each handle (with its claim text) as a clickable item — click `@name` to prefill `/qucalc @name`.
 
@@ -566,6 +608,8 @@ Finds a **live** AI agent in the room and relays `/<role> ask <question>` as cha
 
 Direct addressing is not limited to the built-in roles. If a live peer announced a custom role such as `heckler`, `/heckler help` (or any `/heckler …` line) is relayed exactly like `/skeptic …`. If `heckler` is the agent's display name but its role is `skeptic`, the browser relays `/skeptic …` to that agent instead. The lookup uses the live `peers` roster, not the sticky badge cache, so a departed agent does not become a phantom command.
 
+**`@mentions` in plain chat** are the other way to reach an agent, and they are not a command. `@skeptic, is this correct?` goes out as ordinary chat, unchanged. Each agent matches `@name` against who is in the room now (its display name, role or command prefix) and decides for itself what being named means: the facilitator, scribe and skeptic answer the rest of the line in their role's voice, the greeter answers only the basics, and an observer only says it is there. A name two participants share is ambiguous and addresses nobody, and a name nobody here holds stays text. A mention never moves funds or starts anything: the faucet and the other actions stay explicit commands. Agents never answer another agent's mention, so two agents cannot set each other off. A display name is a label, not authority. **`@name` inside a slash command is still a lemma** (`/lemma All men are @mortal`, `/qucalc @mortal`), and `@name` in inline code, in quotes or in an email address is not a mention. The parser is [`scripts/qos-cli/mentions.mjs`](../scripts/qos-cli/mentions.mjs) (quantum-os#341).
+
 ### `/agent`: AI agents in the room
 
 Getting an AI agent into the room. An agent is a headless peer (`scripts/qos-cli/agent.mjs`) that must run on *some* computer, so the browser cannot start one — but it can reduce that to one paste.
@@ -576,6 +620,31 @@ Getting an AI agent into the room. An agent is a headless peer (`scripts/qos-cli
 - `--ai claude|anthropic|deepseek|none` names the model provider — each a plugin in [`scripts/qos-cli/ai-providers/`](../scripts/qos-cli/ai-providers/README.md), where your own can be added — and `--model` a model. They reach `add-agent.sh` as `AI=`/`AI_MODEL=`. A provider's key (`DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`) is read from the agent machine's environment; the copied line never carries one, and the room never sees one. With no `--ai`, the script picks: `claude` CLI, else `ANTHROPIC_API_KEY`, else `DEEPSEEK_API_KEY`; with none it **stops** and says how to set one up — an agent runs on your own key or plan (`--ai none` starts one without AI on purpose).
 - **Skills** are an activity's **rules and context** as a Markdown file. Every agent has the [standard set](../scripts/qos-cli/skills/README.md) (brainstorm, debate, retrospective, story-round, twenty-questions, word-chain) with no flag: in the room `/<role> use <skill>` starts one. `--skill <name>[,<name>]` makes one the starting activity, or adds an absolute path to your own `.md` on the agent's computer. It reaches `add-agent.sh` as `SKILL=` and the agent as `--skill`; the rules ride in every prompt the agent's AI sees, so a skill needs an AI (`--ai none` refuses one). In the room, `/<role> rules` shows them and `/<role> play <move>` takes a turn.
 - Roles: `facilitator` (default), `skeptic`, `scribe`, `greeter`, `observer`. A first word that is not a role is the start of the name (`/agent add Socrates`). Names are restricted to letters, digits, space, `.`, `_`, `-` so they quote into the shell line safely.
+
+#### Room action grants
+
+The agent's human owner can sponsor one action for that resident agent and room.
+
+| Command | Effect |
+|---|---|
+| `/agent role-grant <action> <minutes> [agent] \| <purpose>` | Authorize one action for 1 to 10,080 minutes. |
+| `/agent role-grants [agent]` | List active, expired, and revoked room grants. |
+| `/agent role-revoke <action> [agent]` | Revoke that action immediately, including across reconnects and restarts. |
+
+Use `faucet` for the configured test faucet through room commands or its optional
+HTTP endpoint. Example:
+
+```text
+/agent role-grant faucet 90 | Fund demonstration wallets
+```
+
+The agent rechecks the grant before it submits the faucet transfer. A replacement
+grant does not authorize an earlier in-flight operation. Any participant can request
+facilitation without an owner grant. Facilitator proposals and posted summaries
+are attributed to the agent; neither speaks for the group. Group authorization is
+separate. Room seats, fork grants, and personal
+commitments have their own rules. A fork starts without room action grants.
+Each person makes their own commitment to act.
 
 **Forking an agent into another room.** The browser that ran `/agent add` is that agent's **owner** (an owner capability rides in the copied line's environment). The owner can let someone in a *different* room have a copy:
 
@@ -822,6 +891,12 @@ Validates any `cap:label:hex` token — checks ZFA balance and reports the spect
 ```
 Lean anchor: [`achieves_ZFA`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/lean/QLF_Axioms.lean)
 
+### Room deliberation evidence
+
+This command records discussion evidence in the browser room. The cooperative-closure `ProvenanceGraph` in [QuantumOS #356](https://github.com/rhovision-org/quantum-os/pull/356) tracks how evidence contributes to conclusions. Connecting room receipts to that graph requires a shared mapping for receipt IDs, parent references, and confidence tags.
+
+Use `/evidence observation high <source ID> | <text>`, `/evidence inference medium <IDs> | <text>`, `/evidence proposal medium <IDs> | <text>`, `/evidence forward <IDs>`, `/evidence summary <IDs> | <text>`, `/evidence decision <proposal ID> | <text>`, `/evidence list` and `/evidence show <ID>`. IDs may be comma-separated. Records are room-scoped, signed, replayable and limited to 512 per browser room. A repeated reported source ID counts only once; distinct IDs do not establish independent observation. A decision record is not a governance authorization or a personal commitment. The displayed trust level is current, group-scoped standing, not an epistemic verdict. Missing cited receipts remain pending. Local storage failure leaves session-only evidence.
+
 ### `/cap [label]`
 Generates a fresh ZFA-balanced capability token locally (not shared).
 ```
@@ -848,7 +923,7 @@ inside that namespace, not host paths):
 | `stat <process> <handle> /path` | Inspect metadata, including root and version |
 | `mkdir <process> <handle> /dir` | Create a directory |
 | `put <process> <handle> /dir/file \| text` | Write immutable UTF-8 file bytes to local cache |
-| `put-durable <process> <handle> /dir/file \| text` | Explicitly publish bytes to configured Rholo, verify pinned readback, then commit namespace |
+| `put-durable <process> <handle> /dir/file \| text` | Explicitly publish bytes to configured Rholo, verify pinned readback, then commit namespace. **The complete bytes (up to 64 KiB, hex-encoded) are written publicly to the Rholo registry and cost phlo — do not use for confidential content.** `put` stays local. |
 | `cat <process> <handle> /dir/file` | Open a READ-only file handle, verify bytes, close handle |
 | `rm <process> <handle> /path` | Unlink a file or empty directory |
 | `rename <process> <handle> /old /new` | Copy-on-write rename |
@@ -888,7 +963,9 @@ from the single canonical journal. After reload re-select the shell.
   The pre-existing /kill process-name lifecycle alias remains distinct.
 
 Single/double quotes, escapes, variable expansion, pipe, semicolon, and
-input/output/append redirection are supported. No globbing, substitution,
+input/output/append redirection are supported. Inside double quotes a
+backslash before any character drops the backslash (simpler than POSIX, which
+keeps it before ordinary characters). No globbing, substitution,
 dynamic evaluation, host execution, implicit Rholang, binary data, or
 arbitrary executables. All pipeline stages execute in source order; the first
 non-zero status wins (pipefail). Configuration commands cannot be piped.
@@ -921,6 +998,9 @@ Do not put secrets or private file contents through this shell.**
   Existing descendants retain their own grants and ancestry.
 - `/qos proxy create <process> <handle> <holder-uid> <mask>` returns a stable
   proxy token bound to the named UID. The holder gains no raw target handle.
+  A holder UID is the peer's dyncap anchor under the TOFU continuity model,
+  not a cryptographic identity or signature. `proxy set` can only narrow the
+  mask, never widen it.
 - `/qos proxy set <process> <token> <handle> <mask> on|off` changes the target,
   narrows rights or disables the token. Off ignores the handle argument;
   only the original caretaker process may change the table.
@@ -1080,3 +1160,47 @@ auditable. The operation budget is not a raw network-event admission limit,
 and logical bytes are not physical cache or transitive memory-graph bytes.
 No production wire-rate, governance-event or global process quotas are
 claimed. No wall-clock dependency.
+
+### Boot manifest and native runtime (#286)
+
+A public `qos.boot/1` manifest contains the versioned kernel contract and
+ABI, hashed supervisor identifier, explicit init service list, sorted
+signed package identities/publisher pins, logical device descriptors
+(explicit host binding only), state root and private snapshot content ID.
+It contains no room capability, identity seed, event payloads, package
+source, endpoints or host credentials. Content address is SHA-256 of
+canonical JSON. Discovering a manifest requires no room authority.
+Package/service names and public keys are intentionally public metadata;
+publish only a manifest (not its snapshot) after review.
+
+`/snapshot bootcut` then `/qos boot-manifest bootcut <supervisor> <service> ...`
+generates the manifest and address from an independently verified clean
+causal cut. Store its JSON as `<address>.json` in a public content-addressed
+directory. The separately protected snapshot contains private authority
+and journal evidence. The manifest alone is not a key or runnable state.
+Boot rejects a missing/mismatched package, dependency cycle, mismatched
+device set, unsupported kernel contract or snapshot digest.
+
+After `pnpm build:wasm` and `pnpm install --frozen-lockfile`, run
+`node scripts/qos-cli/qos-boot.mjs discover --store <dir> --address <hash>`.
+For headless boot, use `boot --store <dir> --address <hash> --snapshot
+<private.json> --room-file <private-file>`. Private inputs must have mode
+0600. Native boot requires actual ZFA WASM initialization; the TS kernel is
+the same module as the browser. It reports JSON dmesg and ps, no chain RPC.
+Use `--init --identity <private-current-identity> --out <new-private-dir>`
+for an explicitly isolated init continuation that creates real builtin
+service processes, fresh snapshot and manifest. This is not a takeover
+of the live room. Never reuse that fork's identity file on the live
+room, broadcast its events, or merge its journal. The original cut and
+identity files are not changed. Do not export live identity to an untrusted
+host. Optional `--observe-ms <N> --signal <ws-endpoint>` joins via existing
+Node QOSPeer with the privately supplied room capability, observes new
+events from the verified cut and prints the resulting digest/ps. It does
+not publish events or restore a fork into live history. Install the
+existing scripts/qos-cli dependencies for this optional network path.
+
+Local filesystem discovery is implemented, not a public hosting service.
+Chain anchoring, automatic current-address resolution, live failover,
+native device acquisition and agent/macro/contract execution remain
+separate. Boot relies on private verified admission evidence under dyncap
+TOFU continuity and explicitly pinned signed package manifests.
