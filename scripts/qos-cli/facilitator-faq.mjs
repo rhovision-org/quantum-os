@@ -14,12 +14,20 @@
 
 const C = (cmd) => `/${cmd}`;
 
+export const VOLUNTARY_CHARTER_NOTICE =
+  "Taking part is voluntary. A decision records an outcome. Any commitment to act requires your explicit, revocable consent. You can preserve dissent, fork the record, withdraw delegation or leave. https://github.com/rhovision-org/quantum-os/blob/main/docs/collective-intelligence.md";
+
 const RULES = [
   {
     id: "what-can-you-do",
     test: [/\bwhat (can|do) you do\b/, /\bwho are you\b/, /\bwhat are you\b/, /^help$/, /\bhow (do|can) i ask\b/],
     answer: ({ cmd }) =>
       `I'm a room agent: I can answer basics about QuantumOS and group decisions without the AI backend, and open-ended questions when it is available. Try \`${C(cmd)} ask what is /poll\` or \`${C(cmd)} help\` for the command list.`,
+  },
+  {
+    id: "voluntary-collective-intelligence",
+    test: [/\bvoluntary collective intelligence\b/, /\bcollective intelligence charter\b/, /\bnon[- ]coercion\b/],
+    answer: () => VOLUNTARY_CHARTER_NOTICE,
   },
   {
     id: "quantum-os",
@@ -198,6 +206,9 @@ export function selftest() {
   ok("the goal answer does not invent /facil goal", !answerFromKnowledge("what is /goal?")?.includes("/facil goal"));
   has("how do I track a personal goal?", /dyncap|\/goal add/i);
   has("what is the success framework?", /\/gov|success-charter/i);
+  ok("the voluntary charter has its own deterministic answer",
+    answerFromKnowledge("what is the QuantumOS voluntary collective intelligence charter?") === VOLUNTARY_CHARTER_NOTICE);
+  has("how does the success charter work?", /success-charter\/1/i);
   has("how does the rhogov handoff work?", /success-charter\/1|#291/i);
   has("what is /ps?", /process table/i);
   has("how do I kill a process?", /\/kill|owner-only/i);
