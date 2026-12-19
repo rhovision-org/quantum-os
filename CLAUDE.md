@@ -2,6 +2,8 @@
 
 Project context for Claude Code sessions. Read this before making any changes.
 
+Before proposing changes, complete the [Pareto contributor and agent rules](AGENTS.md) required by #393.
+
 ---
 
 ## Project overview
