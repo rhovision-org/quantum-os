@@ -9,7 +9,9 @@
 // change `/poll` or `/gov`, and does not call a chain. Every lifecycle
 // transition is the dyncap-attributed event `QosProcessRoom` already knows how to make.
 
+import {createBootManifest,bootAddress} from "./qos-boot.js";
 import {createSnapshot,verifySnapshot,traceRows,recoveryName,type KernelSnapshot} from "./qos-observe.js";
+import { validateCapability } from "./zfa.js";
 import { INIT_OPS,type InitOp } from "./qos-init.js";
 import { DEVICE_OPS,DEVICE_KINDS,deviceRequest,type DeviceOp,type DeviceDescriptor } from "./qos-device.js";
 import { DeviceBroker,deviceFailure,type DeviceDriver } from "./qos-device-host.js";
@@ -23,11 +25,27 @@ import type { DynCapState } from "./dyncap.js";
 import { replayQosKernel, previewCanonicalSyscall, canonicalSyscallReady, type QosCanonicalSyscallTrace } from "./qos-kernel.js";
 import {
   QosProcessRoom,
+  QosEventLog,
   parseQosEvent,
   type QosEvent,
   type QosProcessView,
   type QosTransport,
 } from "./qos-process.js";
+
+// Keep a single batch well below the encrypted relay frame limit.
+const JOURNAL_SYNC_MAX_EVENTS = 64;
+const RECOVERY_RELAY_MAX_BYTES = 64 * 1024;
+const CHECKPOINT_RECEIVE_WINDOW = 60_000;
+function fitsRecoveryRelay(value: unknown): boolean {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value)).byteLength <= RECOVERY_RELAY_MAX_BYTES;
+  } catch {
+    return false;
+  }
+}
+function journalBatchFits(events: unknown[]): boolean {
+  return events.length <= JOURNAL_SYNC_MAX_EVENTS && fitsRecoveryRelay(events);
+}
 
 export interface QosCommandHost {
   roomId: string;
@@ -70,16 +88,22 @@ const USAGE = [
   "  /qos resume <name|id> [| reason]  — owner resumes it",
   "  /qos terminate <name|id> [| reason] — owner ends it",
   "  /qos kill <name|id> [| reason]    — alias for terminate (owner only)",
+  "  /qos checkpoint expect <name> <snapshot-id> <peer-id> — accept a checkpoint with an independently obtained ID",
+  "  /qos checkpoint send <name> <peer-id> — send a saved snapshot to a chosen peer",
   "The events are dyncap-attributed and broadcast; every peer recomputes the same digest.",
 ];
 
+const JOURNAL_REFUSAL="QOS journal unavailable or corrupt; live operations refused. Original storage retained. Use /restore <snapshot> or /qos checkpoint expect.";
+
 export class QosCommand {
-  readonly room: QosProcessRoom;
+  private currentRoom: QosProcessRoom;
+  get room(): QosProcessRoom { return this.currentRoom; }
   private readonly byId = new Map<string, TrackedProcess>();
   private readonly byName = new Map<string, string>();
   private commandQueue: Promise<void> = Promise.resolve();
   private readonly deviceBroker=new DeviceBroker();
   private snapshots=new Map<string,KernelSnapshot>();
+  private expectedCheckpoint?: {name:string; id:string; peer:string; expiresAt:number};
   private branches=new Map<string,QosCommand>();
   private deviceEpoch=0;
   private shellSelection:{pid:string;namespace:string}|null=null;
@@ -92,23 +116,27 @@ export class QosCommand {
     const saved=this.host.loadJournal?.();
     if(saved===undefined||saved===null)return;
     if(!Array.isArray(saved))throw new Error("invalid saved QOS journal");
+    // Validate the entire stored journal before publishing any recovered state.
+    // Preserve the original storage bytes even if a late entry is invalid.
+    const verified=new QosEventLog(this.host.roomId);
     for(const input of saved){
       const event=parseQosEvent(input);
       if(!event)throw new Error("saved QOS journal failed shape validation");
-      const admitted=await this.room.log.ingest(event);
+      const admitted=await verified.ingest(event);
       if(!admitted.ok&&!admitted.fork)throw new Error("saved QOS journal failed admission");
-      if(admitted.ok)this.track(event,event.source===this.host.identity.anchor?"you":event.source);
     }
+    this.currentRoom=new QosProcessRoom({...this.currentRoom.config,log:verified});
+    for(const event of verified.events())this.track(event,event.source===this.host.identity.anchor?"you":event.source);
   }
 
   constructor(private readonly host: QosCommandHost) {
-    this.room = new QosProcessRoom({
+    this.currentRoom = new QosProcessRoom({
       roomId: host.roomId,
       identity: host.identity,
       transport: host.transport,
     });
     this.restored=this.restoreJournal();
-    void this.restored.catch(()=>{});
+    void this.restored.catch(()=>{this.host.say(JOURNAL_REFUSAL);});
   }
 
   /** Processes this peer has seen start, oldest first. */
@@ -120,13 +148,81 @@ export class QosCommand {
 
   /** The current view of a tracked process, or null when it is unknown. */
   async view(ref: string): Promise<QosProcessView | null> {
+    if(!await this.restored.then(()=>true,()=>false))return null;
     const entry = this.resolve(ref);
     return entry ? this.room.view(entry.id) : null;
   }
 
+  /** null means the author's history exceeds the one-frame transfer budget. */
+  async ownJournalForPeer(): Promise<QosEvent[] | null> {
+    await this.restored;
+    const events = this.room.log.events().filter(event => event.source === this.host.identity.anchor);
+    return journalBatchFits(events) ? events : null;
+  }
+
+  /** The caller supplies the room transport's pinned anchor for this peer. */
+  recoverPeerJournal(from: string, anchor: string, input: unknown): Promise<number | null> {
+    if (!Array.isArray(input) || !journalBatchFits(input)) return Promise.resolve(null);
+    const events: QosEvent[] = [];
+    for (const raw of input) {
+      const event = parseQosEvent(raw);
+      if (!event || event.source !== anchor || event.dyncap.anchor !== anchor) return Promise.resolve(null);
+      events.push(event);
+    }
+
+    const recovery = this.commandQueue.then(async () => {
+      if(!await this.restored.then(()=>true,()=>false))return null;
+      let added = 0;
+      let refused = false;
+      let forked = false;
+      for (const event of events) {
+        const result = await this.room.log.ingest(event);
+        if (!result.ok) {
+          refused = true;
+          forked ||= result.fork === true;
+        } else if (!result.duplicate) {
+          added++;
+          this.track(event, from);
+        }
+      }
+      if (added || forked) {
+        this.saveJournal();
+        await this.reconcileDevices();
+      }
+      return refused ? null : added;
+    });
+    this.commandQueue = recovery.then(() => undefined, () => undefined);
+    return recovery;
+  }
+
+  /** A transfer is opt-in and one-shot. The sender does not supply the expected ID. */
+  receiveCheckpoint(from: string, value: unknown): void {
+    const expected = this.expectedCheckpoint;
+    if (!expected || expected.peer !== from || Date.now() >= expected.expiresAt) return;
+    this.expectedCheckpoint = undefined;
+    const receive = this.commandQueue.then(async () => {
+      try {
+        if (!value || typeof value !== "object" || (value as {id?: unknown}).id !== expected.id) {
+          throw Error("snapshot does not match the expected ID");
+        }
+        if (!fitsRecoveryRelay(value)) throw Error("snapshot exceeds transfer limit");
+        const snapshot = await verifySnapshot(value, this.host.roomId);
+        if (this.snapshots.has(expected.name) || this.host.loadSnapshot?.(expected.name) || this.snapshots.size >= 8) {
+          throw Error("snapshot exists or quota");
+        }
+        this.host.saveSnapshot?.(expected.name, snapshot);
+        this.snapshots.set(expected.name, snapshot);
+        this.host.say(`Checkpoint received as ${expected.name} · ${snapshot.id}`);
+      } catch (error) {
+        this.host.say("Checkpoint refused: " + (error as Error).message);
+      }
+    });
+    this.commandQueue = receive.then(() => undefined, () => undefined);
+  }
+
   /** Feed one inbound QOS envelope. Returns true when it was accepted or known. */
   async ingest(from: string, data: unknown): Promise<boolean> {
-    await this.restored;
+    if(!await this.restored.then(()=>true,()=>false))return false;
     const event = parseQosEvent(data);
     if (!event) return false;
     const result = await this.room.log.ingest(event);
@@ -149,14 +245,35 @@ export class QosCommand {
   }
 
   /** Handle the argument after `/qos` (no leading command). */
-  async handle(raw: string): Promise<void> {
-    const run = this.commandQueue.then(async () => {await this.restored;try{await this.dispatch(raw);}finally{await this.reconcileDevices();}});
+  async handle(raw: string): Promise<string | void> {
+    const run = this.commandQueue.then(async () => {
+      if(!await this.restored.then(()=>true,()=>false)){
+        const text=raw.trim(),sub=text.split(/\s+/,1)[0].toLowerCase(),rest=text.slice(sub.length).trim();
+        // A corrupt live journal is not an empty room. Only independently
+        // verified snapshot recovery and isolated continuation are available.
+        // Never dispatch live mutations or reconcile host I/O against it.
+        if(sub==="restore"||sub==="branch"){await this.recoveryCommand(sub,rest);return;}
+        if(sub==="checkpoint"&&rest.split(/\s+/,1)[0]==="expect"){await this.checkpointCommand(rest);return;}
+        this.host.say(JOURNAL_REFUSAL);
+        return;
+      }
+      try { return await this.dispatch(raw); } finally { await this.reconcileDevices(); }
+    });
     this.commandQueue = run.then(() => undefined, () => undefined);
     return run;
   }
 
-  private async dispatch(raw: string): Promise<void> {
+  private async dispatch(raw: string): Promise<string | void> {
     const text = raw.trim();
+    await this.restored;
+    try {
+      return await this.dispatchCommand(text);
+    } finally {
+      await this.reconcileDevices();
+    }
+  }
+
+  private async dispatchCommand(text: string): Promise<string | void> {
     const sub = (text.split(/\s+/, 1)[0] || "status").toLowerCase();
     const rest = text.slice(sub.length).trim();
 
@@ -179,6 +296,8 @@ export class QosCommand {
       case "pkg":case "svc":return this.initCommand(sub,rest);
       case "top":case "dmesg":case "trace":case "stat":return this.inspectKernel(sub,rest);
       case "snapshot":case "restore":case "branch":return this.recoveryCommand(sub,rest);
+      case "checkpoint":return this.checkpointCommand(rest);
+      case "boot-manifest":return this.bootManifest(rest);
       case "whoami":case "id":
         if(!rest){this.host.say("UID "+this.host.identity.anchor+" · dyncap TOFU continuity; no superuser");return;}
         return this.identityCommand("id_info",rest);
@@ -204,7 +323,7 @@ export class QosCommand {
     }
   }
 
-  private async start(rest: string): Promise<void> {
+  private async start(rest: string): Promise<string | void> {
     const [namePart, ...questionParts] = rest.split("|");
     const name = namePart.trim();
     if (!name) {
@@ -222,6 +341,7 @@ export class QosCommand {
     this.saveJournal();
     const view = await this.room.view(started.processId);
     this.host.say(`🧩 started **${name}** — ${view.status} · ${started.processId} · digest ${short(view.stateDigest)}`);
+    return started.processId;
   }
 
   private async status(rest: string): Promise<void> {
@@ -501,6 +621,15 @@ export class QosCommand {
      namespaces:array("vfs").length,devices:array("devices").length,deviceTickets:array("deviceTickets").length,
      pending:r.pendingSyscalls.length,rejected:r.rejected.length}));
   }
+  private async bootManifest(rest:string){
+    const [snapshot,ref,...services]=rest.trim().split(/\s+/);
+    const entry=this.resolve(ref);
+    if(!snapshot||!entry||!services.length||!recoveryName(snapshot)){this.host.say("usage: /qos boot-manifest <snapshot> <supervisor> <service> [service...]");return;}
+    try{
+      const manifest=await createBootManifest(this.snapshots.get(snapshot)??this.host.loadSnapshot?.(snapshot),this.host.roomId,entry.id,services);
+      this.host.say("boot manifest "+await bootAddress(manifest)+" "+JSON.stringify(manifest));
+    }catch(e){this.host.say("boot manifest refused: "+(e as Error).message);}
+  }
   private async recoveryCommand(op:string,rest:string){
     const say=(s:string)=>this.host.say(s);
     if(this.host.isolated){say("nested recovery unavailable");return;}
@@ -535,6 +664,33 @@ export class QosCommand {
     }catch(e){say("recovery refused: "+(e as Error).message);}
   }
 
+  private async checkpointCommand(rest: string): Promise<void> {
+    const [action, name, first, second, ...extra] = rest.split(/\s+/);
+    const peer = action === "expect" ? second : first;
+    if (this.host.isolated || !recoveryName(name ?? "") || !/^cap:peer:[0-7]{1,128}$/.test(peer ?? "") ||
+        !validateCapability(peer) || extra.length ||
+        (action === "expect" ? !/^[0-9a-f]{64}$/.test(first) : action !== "send" || second !== undefined)) {
+      this.host.say("Usage: /qos checkpoint expect <name> <snapshot-id> <peer-id> or /qos checkpoint send <name> <peer-id>");
+      return;
+    }
+    try {
+      const saved = this.snapshots.get(name) ?? this.host.loadSnapshot?.(name);
+      if (action === "expect") {
+        if (saved || this.snapshots.size >= 8) throw Error("snapshot exists or quota");
+        this.expectedCheckpoint = {name, id: first, peer, expiresAt: Date.now() + CHECKPOINT_RECEIVE_WINDOW};
+        this.host.say(`Waiting for checkpoint ${name} (60 seconds)`);
+        return;
+      }
+      if (!saved) throw Error("snapshot unavailable");
+      if (!fitsRecoveryRelay(saved)) throw Error("snapshot exceeds transfer limit");
+      const snapshot = await verifySnapshot(saved, this.host.roomId);
+      if (!this.host.transport.send?.(peer, {kind: "qos-checkpoint", snapshot})) throw Error("peer transport unavailable");
+      this.host.say(`Checkpoint queued for peer · ${snapshot.id}`);
+    } catch (error) {
+      this.host.say("Checkpoint refused: " + (error as Error).message);
+    }
+  }
+
   private async initCommand(domain:string,rest:string):Promise<void>{
     const [head,...body]=rest.split("|"),[op,ref,name,...extra]=head.trim().split(/\s+/);
     const entry=this.resolve(ref),k=this.shellKernel(),say=(s:string)=>this.host.say(s);
@@ -564,7 +720,7 @@ export class QosCommand {
    * resource. Factory is never invoked on an invalid handle or wrong kind. */
   async attachDevice(ref:string,handle:string,kind:DeviceDescriptor["kind"],factory:()=>DeviceDriver):Promise<boolean>{
     const epoch=this.deviceEpoch;
-    await this.restored;
+    if(!await this.restored.then(()=>true,()=>false))return false;
     const entry=this.resolve(ref),k=()=>this.shellKernel();
     if(epoch!==this.deviceEpoch||!entry||entry.ownerAnchor!==this.host.identity.anchor||this.deviceBroker.hasLease(handle))return false;
     const session=k().deviceSession(entry.id,handle);

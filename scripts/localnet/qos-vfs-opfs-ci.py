@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def main():
     kinds = sys.argv[1:] or ["vfs"]
-    issues = {"vfs": 280, "shell": 281, "device": 283, "init": 284, "observe": 285, "commitment": 386}
+    issues = {"vfs": 280, "shell": 281, "device": 283, "init": 284, "observe": 285, "boot": 286, "system": 276, "commitment": 386}
     if any(kind not in issues for kind in kinds):
         raise SystemExit("unknown browser acceptance scenario")
     if os.environ.get("GITHUB_ACTIONS") != "true":
