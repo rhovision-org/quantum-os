@@ -51,6 +51,8 @@ The existing 1–100 block window and Group/5 exit/delegation behavior are
 unchanged pending technical qualification and team concurrence. Larger
 windows, delegation cleanup policy and the integration of the optional
 board snapshot/lock in #436 are separate work. The policy capability
-does not imply support for the #436 arguments-board ABI. Re-vendor and
-qualify downstream only after the combined ABI is reconciled. Older
+alone does not imply support for the #436 arguments-board ABI. See
+[the combined candidate](council-arguments-policy.md) and its separate
+capability probe. Downstream re-vendoring and resource qualification
+remain separate work. Older
 Issue/4 and Group installers are unchanged.

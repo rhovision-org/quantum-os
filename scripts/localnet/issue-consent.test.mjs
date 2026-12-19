@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { ISSUE_RHO, ISSUE_V5_RHO as candidate } from '../../packages/browser/src/rgov-core.js';
 
 test('consent is opt-in and uses block height', () => {
-  assert.doesNotMatch(ISSUE_RHO, /councilConsent|consentSupported|consentPolicySupported/);
+  assert.doesNotMatch(ISSUE_RHO, /councilConsent|consentSupported|consentPolicySupported|consentArgsPolicySupported|consentCombinedPolicySupported/);
   assert.match(candidate, /sealBlock\(`rho:block:data`\)/);
   assert.match(candidate, /councilConsent!\(me, iid, op, args, i, \*answer\)/);
   assert.doesNotMatch(candidate, /HELPERS|VERBS/);
@@ -16,6 +16,7 @@ for (const verb of ['addOption', 'setRoll', 'enroll', 'cast', 'propose', 'lock',
     const branch = '\n        ["' + verb + '",';
     assert.equal(dispatch.split(branch).length, 2, 'exactly one ordinary dispatch branch');
     const body = dispatch.split(branch)[1].split('\n        }')[0];
+    assert.match(body, /"frozenByConsent": _, \.\.\._\} => \{ state!\(s\) \| ownerIdx!\(idx\) \| ret!.*arguments frozen by consent/);
     assert.match(body, /"consent": _, \.\.\._\} => \{ state!\(s\) \| ownerIdx!\(idx\) \| ret!.*consent round frozen.*\n(?: +\{"status": "closed".*\n)? +i =>/);
   });
 }
@@ -34,7 +35,7 @@ test('Council installers advertise only the supported version and verbs', () => 
   assert.doesNotMatch(ISSUE_RHO, /sealedSupported|commitmentsSupported/);
   for (const [program, version, probes] of [
     [installCouncilGroupProgram(), 'Group/5', ['exit']],
-    [installCouncilIssueProgram(), 'Issue/5', ['sealed', 'commitments', 'consent', 'consentPolicy']],
+    [installCouncilIssueProgram(), 'Issue/5', ['sealed', 'commitments', 'consent', 'consentPolicy', 'consentArgsPolicy', 'consentCombinedPolicy']],
   ]) {
     assert.ok(program.includes('("version", "' + version + '")'));
     assert.doesNotMatch(program, /HELPERS|VERBS|undefined/);
