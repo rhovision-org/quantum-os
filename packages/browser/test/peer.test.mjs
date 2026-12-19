@@ -97,6 +97,44 @@ const check = (label, cond, detail) => {
 };
 const offersTo = (id) => sent.filter((m) => m.type === "offer" && m.to === id).length;
 
+// First offers can cross before createOffer even resolves. The polite peer
+// must receive the winning channels, and stale callbacks must not erase them.
+{
+  for (const id of ["a", "z"]) {
+    const p = new QOSPeer({ peerId: id, signalingUrl: "wss://x", roomId: "cap:room:0246" });
+    const frames = [];
+    p.signal = frame => frames.push(frame);
+    const dial = p.initiateConnection("m");
+    const original = p.connections.get("m");
+    const stale = { readyState: "connecting" };
+    p.setupDataChannel("m", stale);
+    await p.handleOffer("m", "a=ice-ufrag:REMOTE");
+    await dial;
+    const current = p.connections.get("m");
+    if (id === "a") {
+      check("the polite side answers without sending a superseded offer",
+        frames.length === 1 && frames[0].type === "answer" && original.connectionState === "closed",
+        JSON.stringify(frames));
+      const incoming = { label: "qos", readyState: "open" };
+      current.ondatachannel?.({ channel: incoming });
+      incoming.onopen?.();
+      stale.onopen?.();
+      stale.onclose?.();
+      check("the winning incoming channel survives late callbacks",
+        p.hasChannel("m") && p.connections.get("m") === current, "lost receiver");
+      current.remoteDescription = { sdp: "a=ice-ufrag:REMOTE" };
+      await p.handleOffer("m", "a=ice-ufrag:REMOTE");
+      check("same-session renegotiation preserves the channel",
+        p.hasChannel("m") && p.connections.get("m") === current, "connection replaced");
+    } else {
+      check("the higher id keeps the original outgoing offer",
+        current === original && frames.length === 1 && frames[0].type === "offer",
+        JSON.stringify(frames));
+    }
+    p.disconnect();
+  }
+}
+
 // --- the bounded-degree overlay: ring + skip-links ---------------------------
 // ringSkipNeighbors is a pure function (see peer.ts) — degree 4 (±1, ±2 in a
 // sorted list of everyone present), which degenerates to full mesh for five
