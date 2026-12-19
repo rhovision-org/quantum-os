@@ -167,6 +167,8 @@ jobs:
       # half is scripts/localnet/rgov-core-check.mjs, which needs a chain.
       - name: rgov core contracts selftest
         run: node packages/browser/src/rgov-core.js --selftest
+      - name: Council version 5 source checks
+        run: node --test scripts/localnet/issue-consent.test.mjs
 
       # The redesigned master dictionary (MasterDictionary.md). Checks the
       # shape rules the design rests on — names rooted in the caller's derived

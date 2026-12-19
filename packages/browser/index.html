@@ -443,6 +443,29 @@
       --accent-border: var(--accent-border-ide);
     }
 
+    /* Brand header — one ground for the logo on every style, scheme and tier.
+       These are set on the header itself and no scheme or style block sets
+       them, so nothing above can change them. Every colour token the header's
+       contents read is pinned here too; otherwise the Light scheme would put
+       dark text on this dark bar. The accent keeps following the style
+       (consumer/standard/ide), using its dark-ground values. */
+    header {
+      --header-bg: #232323;
+      --text: #e0e0e0;
+      --text-strong: #ffffff;
+      --muted: #b8b8b8;
+      --faint: #9a9a9a;
+      --border: #3a3a3a;
+      --border-strong: #4a4a4a;
+      --panel: #2c2c2c;
+      --hover: #303030;
+      --accent: #7fdbca;
+      --accent-border: #2f6a63;
+    }
+    html[data-style="consumer"] header { --accent: #a5b4fc; --accent-border: #4a5275; }
+    html[data-style="standard"] header { --accent: #7fdbca; --accent-border: #2f6a63; }
+    html[data-style="ide"] header      { --accent: #60a5fa; --accent-border: #2e5280; }
+
     /* Scheme swatches are literals on purpose: all three schemes must be
        visible at once in Settings. The token audit exempts this region. */
     :root {
@@ -474,8 +497,17 @@
       flex-direction: column;
     }
 
+    /* Elements toggled with .hidden must disappear even when their own rule
+       sets display (flex/grid); without this, `display:flex` wins over the
+       browser's [hidden] default and the element stays on screen. */
+    [hidden] { display: none !important; }
+
     header {
-      padding: var(--header-pad-y) var(--main-pad-x);
+      /* Fixed, not the style's --header-pad-*: the brand bar is the same on
+         every style. --header-bg is pinned in the token region. */
+      padding: 0.7rem;
+      background: var(--header-bg);
+      color: var(--text);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -1288,7 +1320,7 @@
 <body>
   <header>
     <button id="sidebar-toggle" aria-label="Toggle sidebar">☰</button>
-    <h1><img class="logo" src="/qos-logo.svg" alt="QuantumOS" width="2200" height="500"></h1>
+    <h1><img class="logo" src="/qos-logo.svg" alt="QuantumOS" width="2350" height="500"></h1>
     <span class="tag" data-feature="chrome" data-tier-min="advanced" title="An intelligent gateway to each other and everything — the rho ZFA p2p layer, proven secure.">gateway to each other and everything · rho ZFA p2p, proven secure</span>
     <a href="https://github.com/rhovision-org/quantum-os#readme" class="header-link" data-feature="chrome" data-tier-min="advanced"
        target="_blank" rel="noopener">readme ↗</a>
