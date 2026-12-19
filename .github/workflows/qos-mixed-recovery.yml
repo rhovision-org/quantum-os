@@ -1,0 +1,78 @@
+name: QOS mixed-version recovery (#387)
+on:
+  pull_request:
+    paths:
+      - "packages/browser/src/**"
+      - "packages/browser/test/qos-mixed-recovery-ci.mjs"
+      - ".github/workflows/qos-mixed-recovery.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mixed-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      QOS_LEGACY_SHA: cbc7ae10d1e4023d8283cf3da3541c2621a74372
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: cbc7ae10d1e4023d8283cf3da3541c2621a74372
+          path: legacy
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Build candidate and untouched legacy
+        run: |
+          test "$(git -C legacy rev-parse HEAD)" = "$QOS_LEGACY_SHA"
+          pnpm build:wasm
+          pnpm install --frozen-lockfile
+          pnpm --filter @quantum-os/browser typecheck
+          pnpm build:signaling
+          pnpm build:browser
+          (cd legacy && pnpm build:wasm && pnpm install --frozen-lockfile && pnpm build:browser)
+          git -C legacy diff --exit-code
+      - name: Install disposable Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/qos387-playwright" --no-save --no-package-lock playwright@1.65.1
+          "$RUNNER_TEMP/qos387-playwright/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Run actual mixed-version witness
+        env:
+          QOS_PLAYWRIGHT_MODULE: ${{ runner.temp }}/qos387-playwright/node_modules/playwright/index.mjs
+        run: |
+          set -euo pipefail
+          pids=()
+          cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; }
+          trap cleanup EXIT
+          PORT=4444 node packages/signaling/dist/index.js > "$RUNNER_TEMP/qos387-signal.log" 2>&1 & pids+=("$!")
+          (cd packages/browser && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --strictPort --port 5173) > "$RUNNER_TEMP/qos387-current.log" 2>&1 & pids+=("$!")
+          (cd legacy/packages/browser && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --strictPort --port 5174) > "$RUNNER_TEMP/qos387-legacy.log" 2>&1 & pids+=("$!")
+          ready=0
+          for i in $(seq 1 90); do
+            if curl -fs http://127.0.0.1:4444/ >/dev/null && curl -kfs https://127.0.0.1:5173/quantum-os/ >/dev/null && curl -kfs https://127.0.0.1:5174/quantum-os/ >/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1
+          timeout 240 node packages/browser/test/qos-mixed-recovery-ci.mjs
+          sha256sum qos387-mixed-evidence.json > qos387-mixed-evidence.SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        if: success()
+        with:
+          name: qos387-mixed-recovery
+          path: |
+            qos387-mixed-evidence.json
+            qos387-mixed-evidence.SHA256SUMS
+          if-no-files-found: error
