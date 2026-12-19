@@ -34,6 +34,11 @@ The resulting shape: **state in contracts, computation native, naming in the gen
 `TRUST_MAX = 5`). The on-chain core matches **those** shapes — not rgov's 2021 versions, of which
 10 of 28 client actions answer at all and six do not parse.
 
+The opt-in Issue/5 Council extension has a separate
+[consent policy candidate](docs/council-consent-policy.md). Its explicit,
+versioned round settings preserve opening provenance and signer-derived
+responses; it does not settle the group's default policy.
+
 ## The one interface rule
 
 > **Every verb on a read facet is named after the argument of the native it feeds.**
@@ -508,7 +513,7 @@ established here; it is worth a look before anyone relies on `/rholang register|
 3. ~~**Deploy to the playground**~~ **Done** — `scripts/localnet/rgov-core-check.mjs`, 28/28 live.
    Every verb is now covered, including the capability-delivery path end to end and the negatives.
 4. ~~**Wire `/gov`**~~ **Done** — `/gov chain` (`install` · `push` · `pull` · `inbox|group|issue
-   <uri>`), carried between peers on the existing `group-meta` envelope, plus a self-signed
+   <uri>`), carried between peers on the existing `group-meta` envelope, plus a self-attributed
    `gov-chain` envelope for a member's own REV address. See
    [Governance.md § The group on chain](Governance.md#the-group-on-chain--gov-chain).
 
@@ -516,7 +521,7 @@ established here; it is worth a look before anyone relies on `/rholang register|
    - **A push is per-member.** `delegate`/`rate`/`censure` are `self` verbs, so an admin *cannot*
      push a member's rows and a member needs no admin to push their own.
    - **A member must publish a chain address first.** The contracts key rows by REV address; a room
-     knows peerIds and anchors. `Member.revAddr` carries it, self-signed, and a push skips — out
+     knows peerIds and anchors. `Member.revAddr` carries it, self-attributed, and a push skips — out
      loud — any row whose target has not published one rather than guessing at a vote's destination.
 5. **Register the three by name** in the genesis directory, which is what makes step 4 a constant
    rather than three uris to distribute.
@@ -533,3 +538,7 @@ this design steers around are laws 38 and 40 in
 a `for` that matches no datum reports no error, and a call at the wrong arity does nothing.
 
 Off-chain semantics: [Governance.md](Governance.md) · [`gov.ts`](packages/browser/src/gov.ts).
+
+## Council consent arguments policy (Issue/5 candidate)
+
+See [the proposed snapshot and optional lock ABI](docs/council-arguments-policy.md).

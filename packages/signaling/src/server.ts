@@ -1,6 +1,6 @@
 import { createServer } from "http";
 import { WebSocketServer, WebSocket } from "ws";
-import { Room, type Peer } from "./room.js";
+import { Room, type Peer, QUEUE_MAX_MSGS, QUEUE_MAX_BYTES } from "./room.js";
 import { getTurnCredentials, turnConfigured } from "./turn.js";
 
 /// Wire message types for WebRTC signaling.
@@ -156,10 +156,17 @@ export class SignalingServer {
       // from outside works and should not be necessary. `turn` is the same
       // idea applied to the relay: whether a call can survive two different
       // networks depends on env vars a deploy doesn't prove were set.
+      let queued = 0, queuedBytes = 0, queueDropped = 0, held = 0;
+      for (const room of this.rooms.values()) {
+        const st = room.queueStats();
+        queued += st.queued; queuedBytes += st.queuedBytes; queueDropped += st.dropped; held += st.held;
+      }
       res.end(JSON.stringify({
         status: "ok", build: BUILD, rooms: this.rooms.size,
         limit: RATE_LIMIT, burst: RATE_BURST, windowMs: RATE_WINDOW_MS,
         maxPayload: MAX_PAYLOAD, graceMs: GRACE_MS,
+        queueMaxMsgs: QUEUE_MAX_MSGS, queueMaxBytes: QUEUE_MAX_BYTES,
+        queued, queuedBytes, queueDropped, heldSeats: held,
         turn: turnConfigured(),
       }));
     });
@@ -321,7 +328,7 @@ export class SignalingServer {
       return;
     }
 
-    const peer: Peer = { id: peerId, ws, joinedAt: Date.now(), graceTimer: null, queue: [], queuedBytes: 0 };
+    const peer: Peer = { id: peerId, ws, joinedAt: Date.now(), graceTimer: null, queue: [], queuedBytes: 0, dropped: 0 };
     room.add(peer);
     this.peerIndex.set(peerId, { roomId, ws });
     this.wsIndex.set(ws, peerId);

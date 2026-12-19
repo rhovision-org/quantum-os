@@ -60,41 +60,22 @@ provide("WebSocket", FakeWS);
 // --- peer connections we can hold in any state -------------------------------
 const made = [];
 class FakePC {
-  static nextCreateOffer = null;
   constructor() {
     this.connectionState = "new";
     this.iceConnectionState = "new";
     this.signalingState = "stable";
-    this.localDescription = null;
-    this.remoteDescription = null;
-    this.rollbackCalls = 0;
-    this.addedIceCandidates = [];
+    this.localDescription = { sdp: "a=ice-ufrag:AAAA" };
+    this.iceAdded = [];
     made.push(this);
   }
   createDataChannel() { return { readyState: "connecting", send() {}, close() {} }; }
-  async createOffer() {
-    const pending = FakePC.nextCreateOffer;
-    FakePC.nextCreateOffer = null;
-    return pending ? pending() : { type: "offer", sdp: "a=ice-ufrag:AAAA" };
-  }
+  async createOffer() { return { type: "offer", sdp: "a=ice-ufrag:AAAA" }; }
   async createAnswer() { return { type: "answer", sdp: "a=ice-ufrag:BBBB" }; }
-  async setLocalDescription(description) {
-    if (description?.type === "rollback") {
-      this.rollbackCalls++;
-      this.localDescription = null;
-      this.signalingState = "stable";
-    } else {
-      this.localDescription = description;
-      this.signalingState = description?.type === "offer" ? "have-local-offer" : "stable";
-    }
-  }
-  async setRemoteDescription(description) {
-    this.remoteDescription = description;
-    this.signalingState = description?.type === "offer" ? "have-remote-offer" : "stable";
-  }
+  async setLocalDescription() {}
+  async setRemoteDescription(description) { this.remoteDescription = description; }
   async addIceCandidate(candidate) {
-    if (!this.remoteDescription) throw new Error("remote description is not installed");
-    this.addedIceCandidates.push(candidate);
+    if (!this.remoteDescription) throw new Error("remote description is not set");
+    this.iceAdded.push(candidate.candidate);
   }
   getSenders() { return []; }
   addTrack() { return {}; }
@@ -109,7 +90,7 @@ class FakePC {
 }
 provide("RTCPeerConnection", FakePC);
 provide("RTCSessionDescription", class {});
-provide("RTCIceCandidate", class { constructor(init) { Object.assign(this, init); } });
+provide("RTCIceCandidate", class { constructor(candidate) { Object.assign(this, candidate); } });
 
 const { QOSPeer, ringSkipNeighbors } = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
@@ -120,6 +101,118 @@ const check = (label, cond, detail) => {
   else { failed++; console.log(`  FAIL ${label}  (${detail})`); }
 };
 const offersTo = (id) => sent.filter((m) => m.type === "offer" && m.to === id).length;
+
+// First offers can cross before createOffer even resolves. The polite peer
+// must receive the winning channels, and stale callbacks must not erase them.
+{
+  for (const id of ["a", "z"]) {
+    const p = new QOSPeer({ peerId: id, signalingUrl: "wss://x", roomId: "cap:room:0246" });
+    const frames = [];
+    p.signal = frame => frames.push(frame);
+    const dial = p.initiateConnection("m");
+    const original = p.connections.get("m");
+    const stale = { readyState: "connecting" };
+    p.setupDataChannel("m", stale);
+    await p.handleOffer("m", "a=ice-ufrag:REMOTE");
+    await dial;
+    const current = p.connections.get("m");
+    if (id === "a") {
+      check("the polite side answers without sending a superseded offer",
+        frames.length === 1 && frames[0].type === "answer" && original.connectionState === "closed",
+        JSON.stringify(frames));
+      const incoming = { label: "qos", readyState: "open" };
+      current.ondatachannel?.({ channel: incoming });
+      incoming.onopen?.();
+      stale.onopen?.();
+      stale.onclose?.();
+      check("the winning incoming channel survives late callbacks",
+        p.hasChannel("m") && p.connections.get("m") === current, "lost receiver");
+      current.remoteDescription = { sdp: "a=ice-ufrag:REMOTE" };
+      await p.handleOffer("m", "a=ice-ufrag:REMOTE");
+      check("same-session renegotiation preserves the channel",
+        p.hasChannel("m") && p.connections.get("m") === current, "connection replaced");
+    } else {
+      check("the higher id keeps the original outgoing offer",
+        current === original && frames.length === 1 && frames[0].type === "offer",
+        JSON.stringify(frames));
+    }
+    p.disconnect();
+  }
+}
+
+// Trickle ICE can precede either the offer or the completion of an answer.
+{
+  const makePeer = (id) => new QOSPeer({ peerId: id, signalingUrl: "wss://x", roomId: "cap:room:0246" });
+  const ice = (ufrag, n) => ({
+    candidate: "candidate:" + n + " 1 udp 2122260223 192.0.2.1 12000 typ host",
+    sdpMid: "0",
+    usernameFragment: ufrag,
+  });
+  const sdp = (ufrag) => "a=ice-ufrag:" + ufrag;
+  const p = makePeer("a");
+  p.roster.add("m");
+  const early = ice("FIRST", 1);
+  await p.handleIce("m", early);
+  const restarted = ice("NEXT", 2);
+  await p.handleIce("m", restarted);
+  check("ICE alone does not create a connection", !p.connections.has("m"));
+  await p.handleOffer("m", sdp("FIRST"));
+  const live = p.connections.get("m");
+  check("candidate before the offer is applied only to its matching description",
+    live.iceAdded.length === 1 && live.iceAdded[0] === early.candidate, live.iceAdded);
+  const legacy = ice(undefined, 3);
+  await p.handleIce("m", legacy);
+  check("untagged candidates still reach an installed description",
+    live.iceAdded.length === 2 && live.iceAdded[1] === legacy.candidate, live.iceAdded);
+  await p.handleOffer("m", sdp("NEXT"));
+  const next = p.connections.get("m");
+  check("a later generation drains only on its replacement connection",
+    next !== live && live.iceAdded.length === 2 &&
+    next.iceAdded.length === 1 && next.iceAdded[0] === restarted.candidate, next.iceAdded);
+  p.disconnect();
+
+  const high = makePeer("z");
+  await high.initiateConnection("m");
+  const pc = high.connections.get("m");
+  pc.signalingState = "have-local-offer";
+  await high.handleIce("m", ice("GLARE", 4));
+  await high.handleOffer("m", sdp("GLARE"));
+  await high.handleIce("m", ice("GLARE", 5));
+  const later = ice("ANSWER", 6);
+  let install;
+  pc.setRemoteDescription = (description) => new Promise((resolve) => {
+    install = () => { pc.remoteDescription = description; resolve(); };
+  });
+  const answering = high.handleAnswer("m", sdp("ANSWER"));
+  await high.handleIce("m", later);
+  check("an answer still being installed does not receive candidates yet", pc.iceAdded.length === 0);
+  install();
+  await answering;
+  check("the accepted answer drains its candidate, not either ignored-offer candidate",
+    pc.iceAdded.length === 1 && pc.iceAdded[0] === later.candidate, pc.iceAdded);
+  high.disconnect();
+
+  const bounded = makePeer("a");
+  bounded.roster.add("m");
+  for (let n = 0; n < 34; n++) await bounded.handleIce("m", ice("QUEUE", n));
+  await bounded.handleOffer("m", sdp("QUEUE"));
+  const kept = bounded.connections.get("m").iceAdded;
+  check("the early queue retains only the most recent 32 candidates",
+    kept.length === 32 && kept[0] === ice("QUEUE", 2).candidate, kept.length);
+  bounded.disconnect();
+
+  const departing = makePeer("a");
+  departing.roster.add("m");
+  await departing.handleIce("m", ice("RETURN", 7));
+  departing.handleSignal({ type: "left", peerId: "m" });
+  await departing.handleIce("m", ice("RETURN", 8));
+  departing.roster.add("m");
+  await departing.handleOffer("m", sdp("RETURN"));
+  const restored = departing.connections.get("m").iceAdded;
+  check("departure clears the queue and unknown peers' early ICE is not carried forward",
+    restored.length === 0, restored);
+  departing.disconnect();
+}
 
 // --- the bounded-degree overlay: ring + skip-links ---------------------------
 // ringSkipNeighbors is a pure function (see peer.ts) — degree 4 (±1, ±2 in a
@@ -242,88 +335,6 @@ deliver({ type: "peers", peers: ["aaa", "zzz"] });
 await new Promise((r) => setTimeout(r, 700));
 check("joining dials everyone already in the room", offersTo("aaa") === 1 && offersTo("zzz") === 1,
       `aaa:${offersTo("aaa")} zzz:${offersTo("zzz")}`);
-
-// --- glare while createOffer is still pending -------------------------------
-// makingOffer must cover the async createOffer window. A simultaneous remote
-// offer can arrive before the local offer has been installed; in that case the
-// connection is still stable, so do NOT send an invalid rollback. Answer the
-// remote offer, then discard the stale local offer when createOffer resolves.
-{
-  const glare = new QOSPeer({ signalingUrl: "wss://x", roomId: "cap:room:0246", peerId: "a" });
-  await glare.connect();
-  FakeWS.last.onopen?.();
-  await tick();
-
-  let releaseOffer;
-  FakePC.nextCreateOffer = () => new Promise((resolve) => { releaseOffer = resolve; });
-  const mark = sent.length;
-  deliver({ type: "peers", peers: ["b"] });
-  const pc = made.at(-1);
-  check("a local negotiation marks makingOffer before awaiting createOffer",
-        glare.makingOffer.get("b") === true && typeof releaseOffer === "function",
-        String(glare.makingOffer.get("b")));
-
-  deliver({ type: "offer", from: "b", sdp: "a=ice-ufrag:REMOTE" });
-  await tick(); await tick();
-  check("a polite peer answers a colliding offer while signalingState is stable",
-        pc.remoteDescription?.type === "offer" && pc.localDescription?.type === "answer",
-        JSON.stringify({ remote: pc.remoteDescription?.type, local: pc.localDescription?.type }));
-  check("stable-state glare does not attempt an invalid rollback",
-        pc.rollbackCalls === 0, String(pc.rollbackCalls));
-  check("the remote offer was answered on the signaling channel",
-        sent.slice(mark).some((m) => m.type === "answer" && m.to === "b"),
-        JSON.stringify(sent.slice(mark).map((m) => m.type)));
-
-  releaseOffer({ type: "offer", sdp: "a=ice-ufrag:LOCAL" });
-  await tick(); await tick();
-  check("the stale local offer is discarded after the remote offer wins",
-        !sent.slice(mark).some((m) => m.type === "offer" && m.to === "b"),
-        JSON.stringify(sent.slice(mark).map((m) => m.type)));
-  check("makingOffer is cleared after glare resolution",
-        glare.makingOffer.get("b") === false, String(glare.makingOffer.get("b")));
-  glare.disconnect();
-}
-
-// --- trickled ICE may beat the offer / remote description --------------------
-{
-  const icePeer = new QOSPeer({ signalingUrl: "wss://x", roomId: "cap:room:0246", peerId: "a" });
-  await icePeer.connect();
-  FakeWS.last.onopen?.();
-  await tick();
-
-  const early = { candidate: "candidate:1 1 udp 1 192.0.2.1 5000 typ host", usernameFragment: "REMOTE" };
-  const duringSetup = { candidate: "candidate:2 1 udp 1 192.0.2.2 5001 typ host", usernameFragment: "REMOTE" };
-  // The first candidate arrives before the peer connection exists.
-  await icePeer.handleIce("b", early);
-  icePeer.ensureConnected("b");
-  await tick(); await tick();
-  const pc = made.at(-1);
-  // The second arrives after the PC exists but before its remote description.
-  await icePeer.handleIce("b", duringSetup);
-  await icePeer.handleOffer("b", "v=0\r\na=ice-ufrag:REMOTE\r\n");
-  await tick(); await tick(); await tick();
-  check("ICE arriving before PC creation is queued and applied after the offer",
-        pc.addedIceCandidates.some((c) => c.usernameFragment === "REMOTE" && c.candidate === early.candidate),
-        JSON.stringify(pc.addedIceCandidates));
-  check("ICE arriving before remoteDescription is also queued and applied",
-        pc.addedIceCandidates.some((c) => c.usernameFragment === "REMOTE" && c.candidate === duringSetup.candidate),
-        JSON.stringify(pc.addedIceCandidates));
-
-  // A candidate for a new ICE restart may beat its new offer. It must wait for
-  // that generation instead of being applied to the old remote description.
-  const restarted = { candidate: "candidate:3 1 udp 1 192.0.2.3 5002 typ host", usernameFragment: "NEXT" };
-  await icePeer.handleIce("b", restarted);
-  await icePeer.handleOffer("b", "v=0\r\na=ice-ufrag:NEXT\r\n");
-  await tick(); await tick(); await tick();
-  const nextPc = made.at(-1);
-  check("ICE for a new ufrag waits for the matching restarted offer",
-        nextPc !== pc && nextPc.addedIceCandidates.some((c) => c.usernameFragment === "NEXT"),
-        JSON.stringify(nextPc.addedIceCandidates));
-  check("queued ICE is not applied to the stale ICE generation",
-        !pc.addedIceCandidates.some((c) => c.usernameFragment === "NEXT"),
-        JSON.stringify(pc.addedIceCandidates));
-  icePeer.disconnect();
-}
 
 // --- an attempt in flight is left alone --------------------------------------
 // This is today's second bug: a connection still negotiating has no open
@@ -632,6 +643,20 @@ many.disconnect();
         !("_relayId" in relayDelivered[0].d) && !("_hops" in relayDelivered[0].d),
         JSON.stringify(relayDelivered[0].d));
 
+  // The actual relay receive path rejects an excessive sync before the
+  // application and before any onward send, even for a third-party target.
+  relayDelivered.length=0;sentTo.set("nb1",[]);sentTo.set("nb2",[]);
+  const fixture={name:"bounded fixture",twists:"^v"};
+  solo.handleRelay("nb1",{kind:"sync-lemmas",entries:Array(257).fill(fixture),
+    _relayId:"sync-rejected",_hops:2,_from:"far1",_relayTo:"somewhere"});
+  check("oversized sync is neither delivered nor forwarded",
+    relayDelivered.length===0&&sentTo.get("nb2").length===0,"oversize");
+  solo.handleRelay("nb1",{kind:"sync-lemmas",entries:[fixture],
+    _relayId:"sync-allowed",_hops:2,_from:"far1"});
+  check("legacy bounded sync still relays and delivers normally",
+    relayDelivered.length===1&&sentTo.get("nb2").length===1,"bounded");
+  relayDelivered.length=0;
+
   // A bulk send needs a direct channel: megabytes do not flood through
   // neighbors, and never through the relay.
   sentTo.set("nb1", []); sentTo.set("nb2", []);
@@ -716,6 +741,17 @@ many.disconnect();
   await settle();
   check("a frame from another room's key does not open", got.length === 0, JSON.stringify(got));
 
+  const syncEntry={name:"bounded fixture",twists:"^v"};
+  deliver({type:"data",roomId:wire,from:"cp-other",payload:await seal(key,"cp-other",
+    {kind:"sync-lemmas",entries:Array(257).fill(syncEntry)})});
+  await settle();
+  check("sealed oversized snapshot is rejected before the app",got.length===0,JSON.stringify(got));
+  deliver({type:"data",roomId:wire,from:"cp-other",payload:await seal(key,"cp-other",
+    {kind:"sync-lemmas",entries:[syncEntry]})});
+  await settle();
+  check("sealed bounded snapshot still reaches the app",got.length===1&&got[0].d.kind==="sync-lemmas",JSON.stringify(got));
+  got.length=0;
+
   // Presence and the handshake come from the server, not from WebRTC.
   ready.length = 0;
   deliver({ type: "peers", peers: ["cp-a", "cp-b"], resumed: false });
@@ -735,6 +771,12 @@ many.disconnect();
   const dc = { readyState: "open", send() {}, close() {} };
   cp.setupDataChannel("cp-a", dc);
   dc.onopen();
+  got.length=0;
+  dc.onmessage({data:JSON.stringify({kind:"sync-lemmas",entries:Array(257).fill(syncEntry)})});
+  check("direct oversized snapshot is rejected before the app",got.length===0,JSON.stringify(got));
+  dc.onmessage({data:JSON.stringify({kind:"sync-lemmas",entries:[syncEntry]})});
+  check("direct bounded snapshot still reaches the app",got.length===1&&got[0].d.kind==="sync-lemmas",JSON.stringify(got));
+  got.length=0;
   dc.onclose();
   check("a data channel closing to a peer the server still lists does not report them gone",
         gone.length === 0 && cp.isReachable("cp-a"), JSON.stringify(gone));

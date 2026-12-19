@@ -21,6 +21,13 @@ Type these in the chat input after connecting. The `/help` list is shown automat
 startup. Commands marked **shared** broadcast their output to all peers in the room;
 **[direct]** ones address one peer.
 
+**Availability by Experience.** The page can be shown as **Simple**, **Advanced** or
+**Expert** (Settings → Experience; see [experience-tiers.md](experience-tiers.md)).
+`/help` lists the commands the current tier offers and `/help --all` lists everything;
+the tier filters *discovery*, not capability — every command below still runs when typed
+at any tier. Simple's click-through decision tools are `/poll`, `/estimate`, `/decide`
+and `/ask`.
+
 ---
 ### `/help`
 Lists all available commands.
@@ -51,6 +58,7 @@ QLF slash commands:
   /pass <n> <peer> — transfer @n directly to a named peer
   /note [sub]      — promissory notes (declare|grant [| terms]|pass|redeem|terms|accept|split|merge|balance)
   /poll [sub]      — group vote: new <q> [| seeds] [ranked] · add · vote · status · lock · close · remove · list
+  /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · export
   /estimate [sub]  — robust group numeric estimate: new <q> · <number> · status · close (median)
   /gov [sub]       — liquid-democracy + liquid-trust groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · say · status
   /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list
@@ -60,9 +68,10 @@ QLF slash commands:
   /ps              — QOS process table (pid · name · state · events · owner)
   /kill <name|id>  — terminate a QOS process you own (owner-only alias)
   /ask <question>  — ask the room's AI agent (facilitator first; reports if none is present)
+  /agent [add|grant|fork|revoke] — who's here, add an AI agent (your own key or plan), or fork yours into another room
   /goal [sub]      — private personal goals: add · list · done · review · share
   /probe [sub]     — joiner-local consensus probe (status|clear)
-  /room [sub]      — multi-room tabs (list|join <cap>|leave|ref)
+  /room [sub]      — multi-room tabs (new [name]|name [name]|list|join <cap>|leave|ref)
   /share <sel> to <room>  — bridge a lemma/chat/note into another tab
   /channel [sub]   — tagged messages (listen|unlisten|send <name> <text>|list)
   /script <c1>;…   — sequential command chain (// to skip a segment)
@@ -78,6 +87,12 @@ and the creator closes it for a deterministic, joiner-local tally. `/estimate` a
 whale-resistant **median** group estimate (`new <q>` · `<number>` · `status` · `close`).
 See [Group_Decisions.md](../Group_Decisions.md) for the full family of decision processes the
 interface supports.
+
+**Shared pages** — `/wiki` gives a room Federated Wiki pages: `/wiki new Lunch Plan | Pizza`,
+then anyone edits from the page card. Editing a page you don't own forks it into your own
+voice instead of overwriting it, and a Voices bar switches between the canonical page and
+every fork. Pages are fedWiki's own JSON, so `/wiki import <url>` reads a page from any
+fedWiki site and `/wiki export` writes one back. See [wiki.md](wiki.md).
 
 **Portable identity** — your identity is a hash-only **dyncap** anchor (`anchor = SHA-256(seed)`)
 that peers pin on first contact; by default the 32-byte seed lives only in this browser's storage,
@@ -109,7 +124,7 @@ one-person-one-vote. See [Governance.md](../Governance.md), and [Room_Best_Pract
 for the collective-intelligence practices behind it.
 
 **Notes with terms** — `/note grant USD 5 | redeemable for one coffee` mints a
-**terms-stamped** note (`cap:note-USD~<hash>`); the issuer's terms are dyncap-signed and
+**terms-stamped** note (`cap:note-USD~<hash>`); the issuer's terms are dyncap-attributed and
 travel with the note. `/note terms` reads them and `/note accept` is required before redeeming.
 Different terms for the same currency are simply different stamped series.
 
@@ -303,6 +318,13 @@ future is un-rendered possibility; the search renders a slice of it). This is th
 possibility step of the [quantum problem solver](../Collective_Optimization.md) made
 literal.
 
+**What "truth" means here.** A closure is *logical* closure: the obligations the history
+states are met, and every peer can recompute that. It is not evidence about the world. By
+QLF's CC0, agreement with no observation in its record is the same in every world, so it
+carries no information. A room's shared `/search` or `/solve` becomes evidence only when an
+observation is in its provenance. See [cooperative-closure.md](cooperative-closure.md#what-a-shared-solve-is-and-is-not)
+for the four closures (social, logical, empirical, constructive) kept apart.
+
 ```
 /search ^<v>+-              next closures from an explicit position
 /search @plan               … from a named lemma (or  /search cap:token)
@@ -315,7 +337,7 @@ literal.
 **Discovered events are kept.** Each new closure an `events` search finds is
 registered as a room **lemma named with an integer** in discovery order (`@1`,
 `@2`, …), so a re-run finds them already known rather than anonymous — the room
-accumulates the truths it has divined. Bounded (default 32 per search, raise with
+accumulates the closures it has found (logical closures, not observations). Bounded (default 32 per search, raise with
 `--save-cap N`); `@N` works in any command (`/qucalc @7`), and they sync to peers
 like any lemma. The room's lemma store **is** the closure cache — a re-run finds
 its own past discoveries already named, with no service to hold them.
@@ -343,6 +365,10 @@ aggregate check. Core: [`packages/browser/src/qucalc-enum.ts`](../packages/brows
 The complement of `/search`. **`/search` renders every way to close (the
 experiment); `/solve` finds the solution, or the path to it** — it picks the
 *one* closure the substrate takes and hands you the continuation that reaches it.
+
+A shared `/solve` is **logical closure**: every peer computes the same path from the same
+algebra, with nobody to trust. It is not validated truth about the world. That needs an
+observation in its provenance ([cooperative-closure.md](cooperative-closure.md#what-a-shared-solve-is-and-is-not)).
 
 ```
 /solve ^</>+          the least-free-action completion of a partial position
@@ -385,6 +411,23 @@ Output (peers see):
 ·   run /zfa cap:fork-b:… to verify
 ```
 
+### `/decide <what the room decided>` [shared]
+Alias `/decision`. Records a decision as a room lemma *without* exposing the twist
+grammar — the Simple experience's click-through decision. The capability is
+auto-allocated deterministically from the sentence, so every peer derives the same
+record; names are first-write-wins like any lemma.
+
+- The **Decision** toolbar button asks for the sentence and runs the same path.
+- A closed poll card offers **"✓ Record this decision"**, which derives the statement
+  and handle from the poll itself (`decisionFor(poll)` in `polls.ts`), so every peer
+  agrees and a reload can show "recorded".
+- Simple's **Decisions** panel lists only these entries; Advanced and Expert see the
+  underlying lemma with its twists and capability. The `decision` flag rides the
+  `lemma` / `sync-lemmas` envelope and is cosmetic — never part of the immutability
+  check (only `twists` is).
+- A non-decision lemma already holding the chosen name is refused rather than
+  overwritten.
+
 ### `/lemma <claim> [| <twists>]` [shared]
 Names a logical claim so peers can reference it by `@name` in any command. Lemmas sync to all peers when registered and persist to `localStorage` per room URL — they survive page reloads.
 
@@ -392,7 +435,7 @@ Names a logical claim so peers can reference it by `@name` in any command. Lemma
 - `/lemma <claim>` — write the claim as a sentence and mark one word as the handle with `@`: `/lemma All men are @mortal` registers `@mortal`, keeps the sentence as the shown text, and auto-allocates twists deterministically from the handle (every peer gets the same twists — no server)
 - `/lemma <claim> | <twists>` — supply twists explicitly after a pipe (symbolic `^v<>/\+-`, hex `0-7`, `cap:token`, or `@ref1 @ref2` to compose)
 - Also works: a bare multi-word name (`/lemma socrates is a man` → `@[socrates is a man]`), a leading handle (`/lemma @concl Socrates is mortal | @mortal @man`), and the older forms `/lemma name twists` and `/lemma [name with spaces] twists`
-- `@name` anywhere in `/qucalc` args — expand and compose named lemmas
+- `@name` anywhere in `/qucalc` args — expand and compose named lemmas. In a slash command `@name` is always a lemma; only plain chat reads `@name` as a mention of a person or agent (see `/ask` below)
 
 When the twist sequence is ZFA-balanced, a `cap:name:hex` capability token is auto-minted and shown. The Lemmas panel in the sidebar lists each handle (with its claim text) as a clickable item — click `@name` to prefill `/qucalc @name`.
 
@@ -551,7 +594,7 @@ rdv-abort    proposer    → each participant   (releases locks)
 
 **Atomicity caveat**: best-effort, same trust model as `/note pass`. If a commit message is lost in flight, the recipient who got it diverges from the one who didn't. True multi-party atomicity needs a consensus layer, which is out of scope.
 
-See [AtomicSwapDemo.md](../AtomicSwapDemo.md) for a full Alice/Bob walkthrough — proposal lifecycle, locking, failure modes. The N-of-N multisig discussion lives in its own demo: [MultisigDemo.md](../MultisigDemo.md) shows 2-of-2 cosignature using `/dyncap` + `/rdv` (atomic exchange of dyncap-signed attestation tokens). K-of-N threshold multisig needs either a threshold conservation predicate or signature-strength identity beyond what hash-only dyncap provides.
+See [AtomicSwapDemo.md](../AtomicSwapDemo.md) for a full Alice/Bob walkthrough — proposal lifecycle, locking, failure modes. The N-of-N multisig discussion lives in its own demo: [MultisigDemo.md](../MultisigDemo.md) shows 2-of-2 cosignature using `/dyncap` + `/rdv` (atomic exchange of dyncap-attributed attestation tokens). K-of-N threshold multisig needs either a threshold conservation predicate or signature-strength identity beyond what hash-only dyncap provides.
 
 ### `/dyncap [sub]`
 
@@ -573,6 +616,56 @@ See [MultisigDemo.md](../MultisigDemo.md) for a worked example combining `/dynca
 ### `/ask <question>`
 
 Finds a **live** AI agent in the room and relays `/<role> ask <question>` as chat. Preference is the **facilitator** (`/facil ask …`) when one is present; otherwise the lowest-peer-id other present agent. The agent badge cache is filtered by the live peer roster, so a departed agent is not chosen. If no agent is present, it says so and sends nothing — it never pretends to have an answer locally. The chosen agent is addressed by its role prefix; the line is still room chat, so every peer sees it. The browser only picks the agent; it does not vouch for it, and the agent answers for itself.
+
+Direct addressing is not limited to the built-in roles. If a live peer announced a custom role such as `heckler`, `/heckler help` (or any `/heckler …` line) is relayed exactly like `/skeptic …`. If `heckler` is the agent's display name but its role is `skeptic`, the browser relays `/skeptic …` to that agent instead. The lookup uses the live `peers` roster, not the sticky badge cache, so a departed agent does not become a phantom command.
+
+**`@mentions` in plain chat** are the other way to reach an agent, and they are not a command. `@skeptic, is this correct?` goes out as ordinary chat, unchanged. Each agent matches `@name` against who is in the room now (its display name, role or command prefix) and decides for itself what being named means: the facilitator, scribe and skeptic answer the rest of the line in their role's voice, the greeter answers only the basics, and an observer only says it is there. A name two participants share is ambiguous and addresses nobody, and a name nobody here holds stays text. A mention never moves funds or starts anything: the faucet and the other actions stay explicit commands. Agents never answer another agent's mention, so two agents cannot set each other off. A display name is a label, not authority. **`@name` inside a slash command is still a lemma** (`/lemma All men are @mortal`, `/qucalc @mortal`), and `@name` in inline code, in quotes or in an email address is not a mention. The parser is [`scripts/qos-cli/mentions.mjs`](../scripts/qos-cli/mentions.mjs) (quantum-os#341).
+
+### `/agent`: AI agents in the room
+
+Getting an AI agent into the room. An agent is a headless peer (`scripts/qos-cli/agent.mjs`) that must run on *some* computer, so the browser cannot start one — but it can reduce that to one paste.
+
+- `/agent` lists the live agents (filtered by the roster, like `/ask`) and the command each answers to.
+- `/agent add [role] [name]` copies **one shell line** with this room already in it: it keeps its own checkout under `~/.qos-agents/quantum-os` (cloned once, `git pull`ed after), then runs [`scripts/qos-cli/add-agent.sh`](../scripts/qos-cli/add-agent.sh), which installs dependencies on first run, picks the AI backend it can use (the `claude` CLI → your Claude plan; else `ANTHROPIC_API_KEY`; else the built-in FAQ only), keeps the room's memory (`--persist`), starts the agent detached and waits until it has joined. A room on a non-default signaling server gets `SIGNAL=` added.
+- `/agent claude [role] [name]` copies the same request worded for a Claude Code session, for someone with no terminal ([docs/agents-from-claude.md](agents-from-claude.md)).
+- `--ai claude|anthropic|deepseek|none` names the model provider — each a plugin in [`scripts/qos-cli/ai-providers/`](../scripts/qos-cli/ai-providers/README.md), where your own can be added — and `--model` a model. They reach `add-agent.sh` as `AI=`/`AI_MODEL=`. A provider's key (`DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`) is read from the agent machine's environment; the copied line never carries one, and the room never sees one. With no `--ai`, the script picks: `claude` CLI, else `ANTHROPIC_API_KEY`, else `DEEPSEEK_API_KEY`; with none it **stops** and says how to set one up — an agent runs on your own key or plan (`--ai none` starts one without AI on purpose).
+- **Skills** are an activity's **rules and context** as a Markdown file. Every agent has the [standard set](../scripts/qos-cli/skills/README.md) (brainstorm, debate, retrospective, story-round, twenty-questions, word-chain) with no flag: in the room `/<role> use <skill>` starts one. `--skill <name>[,<name>]` makes one the starting activity, or adds an absolute path to your own `.md` on the agent's computer. It reaches `add-agent.sh` as `SKILL=` and the agent as `--skill`; the rules ride in every prompt the agent's AI sees, so a skill needs an AI (`--ai none` refuses one). In the room, `/<role> rules` shows them and `/<role> play <move>` takes a turn.
+- Roles: `facilitator` (default), `skeptic`, `scribe`, `greeter`, `observer`. A first word that is not a role is the start of the name (`/agent add Socrates`). Names are restricted to letters, digits, space, `.`, `_`, `-` so they quote into the shell line safely.
+
+#### Room action grants
+
+The agent's human owner can sponsor one action for that resident agent and room.
+
+| Command | Effect |
+|---|---|
+| `/agent role-grant <action> <minutes> [agent] \| <purpose>` | Authorize one action for 1 to 10,080 minutes. |
+| `/agent role-grants [agent]` | List active, expired, and revoked room grants. |
+| `/agent role-revoke <action> [agent]` | Revoke that action immediately, including across reconnects and restarts. |
+
+Use `faucet` for the configured test faucet through room commands or its optional
+HTTP endpoint. Example:
+
+```text
+/agent role-grant faucet 90 | Fund demonstration wallets
+```
+
+The agent rechecks the grant before it submits the faucet transfer. A replacement
+grant does not authorize an earlier in-flight operation. Any participant can request
+facilitation without an owner grant. Facilitator proposals and posted summaries
+are attributed to the agent; neither speaks for the group. Group authorization is
+separate. Room seats, fork grants, and personal
+commitments have their own rules. A fork starts without room action grants.
+Each person makes their own commitment to act.
+
+**Forking an agent into another room.** The browser that ran `/agent add` is that agent's **owner** (an owner capability rides in the copied line's environment). The owner can let someone in a *different* room have a copy:
+
+- `/agent grant [agent] [uses N] [days D]` asks the agent for a **fork grant** (`cap:fork:…`; default 1 use, 7 days; at most 20 and 30), and copies `/agent fork cap:fork:…` to the clipboard to hand on.
+- In their own room, the holder runs `/agent fork cap:fork:… [name]`. A copy of the agent joins that room with the same role, skills and AI provider, and **none of the owner's room**: no memory, no chat. It runs on the owner's computer and AI account.
+- `/agent grants [agent]` lists grants; `/agent revoke <id> [stop] [agent]` stops new copies, and with `stop` ends the running ones.
+
+The request travels through the room the grant names (the agent listens there), so the requester never needs the owner's room. Detail and limits: [SECURITY.md](../SECURITY.md#room-agents-owner-and-fork-grants-agent-grant--agent-fork), [`fork-host.mjs`](../scripts/qos-cli/fork-host.mjs).
+
+Both outputs carry the room capability. Local only, never broadcast; with the room hidden (`/room hide`) the cap is masked on screen and only the clipboard holds it in full. Pure builder: `agent-invite.ts`, `test/agent-invite.test.mjs`.
 
 ### `/goal [sub]`
 
@@ -598,7 +691,7 @@ breaking the room. See [success-frameworks.md](success-frameworks.md) and
 
 ### `/qos [sub]`
 
-Named QOS processes over the finite `qos.event/1` contract. A process is a capability-guarded continuation; start, suspend, resume and terminate are signed events, and every peer recomputes the same deterministic `stateDigest` from the same envelopes. No chain RPC is involved.
+Named QOS processes over the finite `qos.event/1` contract. A process is a capability-guarded continuation; start, suspend, resume and terminate are dyncap-attributed events, and every peer recomputes the same deterministic `stateDigest` from the same envelopes. No chain RPC is involved.
 
 | Subcommand | Effect |
 |---|---|
@@ -612,11 +705,11 @@ The command is a thin adapter (`qos-command.ts`); `QosProcessRoom` signs and bro
 
 ### `/ps`
 
-The OS-style process table over the same tracked QOS processes: pid (short), name, status, event count, and owner. It is the same view as `/qos ps`. A locally started process shows `you`; a peer sees the signed owner label it received. The kernel ABI underneath is described in [os-roadmap.md](os-roadmap.md) and [os-abi.md](os-abi.md).
+The OS-style process table over the same tracked QOS processes: pid (short), name, status, event count, and owner. It is the same view as `/qos ps`. A locally started process shows `you`; a peer sees the dyncap-attributed owner label it received. The kernel ABI underneath is described in [os-roadmap.md](os-roadmap.md) and [os-abi.md](os-abi.md).
 
 ### `/kill <name|id>`
 
-Owner-only alias for `/qos terminate`. It emits the same signed lifecycle event; a non-owner is refused, and a process that is already terminated cannot be killed again. It is not a remote DOS primitive: there is no ambient process namespace, only processes this peer has observed and for which it holds the owner grant.
+Owner-only alias for `/qos terminate`. It emits the same dyncap-attributed lifecycle event; a non-owner is refused, and a process that is already terminated cannot be killed again. It is not a remote DOS primitive: there is no ambient process namespace, only processes this peer has observed and for which it holds the owner grant.
 
 ### `/probe [sub]`
 
@@ -662,24 +755,26 @@ Multi-room tabs. A single browser session can be joined to N rooms simultaneousl
 
 | Subcommand | Effect |
 |---|---|
+| `/room new [name]` | Mint a fresh room capability under a name and open it as a new tab. With no name, a dialog asks for one (the same dialog as **+ ROOM → New room…**). The capability is generated locally; share the tab's link to invite someone. The new tab does not auto-connect. |
+| `/room name [name]` | Rename the active room; no name opens the dialog. Names are unique among the rooms this browser has joined (a taken name is refused with a suggested alternative), shown in full on the tab, and carried by the invite link (`#/my-room?name=…&room=cap:room:…`). With the cap hidden the address bar shows just `#/my-room`; switching tabs rewrites it without a reload. A name is a label, not a capability: `#/my-room` only opens a room this browser has already joined. |
 | `/room` or `/room list` | Show the active room's cap-token + twist stats, plus a list of joined rooms with their connection (`●`) and active (`←`) markers. |
 | `/room join <cap:room:…\|url>` | Open a new tab joined to the named room. Accepts a raw cap-token or a share URL. The new tab is created but does not auto-connect — click Connect to bring up signaling. |
 | `/room leave` | Close the active tab. The room's state stays in `localStorage` so re-joining picks up where you left off; the connection is dropped. Can't close the last remaining tab. |
 | `/room ref [cap:room:…]` | Print a shareable URL for the active room (or the given cap). |
 
-Joined rooms persist across reloads (`qos-joined-rooms` in `localStorage`); on next launch the same tabs are restored, with the URL-hash room re-activated. The `+` button on the tab bar prompts for a room cap or URL.
+Joined rooms persist across reloads (`qos-joined-rooms` in `localStorage`); on next launch the same tabs are restored, with the URL-hash room re-activated. The `+` button on the tab bar opens a menu with **New room** (mint a fresh capability) and **Join room…** (paste a cap or URL).
 
 **Markov-blanket constraints** (deliberate):
 - No cross-room signaling backchannel — each room has its own `QOSPeer` and signaling WebSocket.
 - No cross-room state sync — a lemma declared in one room doesn't auto-propagate to others.
 - No cross-room consensus — the probe runs per-room.
-- Cross-room information flow is mediated by a peer who's in both rooms (a "bridge peer"); they consciously re-broadcast in each room. There's no automatic `/share` command yet — manual re-declaration is the bridge primitive today.
+- Cross-room information flow is mediated by `/share <selector> to <room>` or by a peer who is in both rooms; nothing propagates automatically.
 
 A peer in N rooms has the same dyncap *anchor* across rooms (it's `H(seed)` where seed is per-device), but each room maintains an independent chain trajectory via per-room `seq` in `DynCapState.seqByRoom`. The witness binding `H(seed ‖ seq ‖ room_id ‖ payload_hash)` produces algebraically independent witnesses across rooms.
 
 ### `/share <selector> to <room-prefix>`
 
-Bridge selected state from the active tab into another joined tab. The bridge is application-level: `/share` briefly swaps the active room context to the target room and runs the existing dispatcher commands there. The target room sees the action as if the user typed it locally — including the bridge peer's dyncap signature in *that* room's chain. No new wire kinds; no infrastructure relay.
+Bridge selected state from the active tab into another joined tab. The bridge is application-level: `/share` briefly swaps the active room context to the target room and runs the existing dispatcher commands there. The target room sees the action as if the user typed it locally — including the bridge peer's dyncap attribution in *that* room's chain. No new wire kinds; no infrastructure relay.
 
 | Selector | Effect in target |
 |---|---|
@@ -694,8 +789,8 @@ Target resolution: `<room-prefix>` prefix-matches against joined room IDs. Ambig
 Each room is its own Markov blanket — a self-consistent **perspective**. Information crosses between rooms only through something that stands in both. Multi-room cooperation happens at three levels:
 
 - **Many rooms, one session** — `/room` opens each room as its own tab, each an independent blanket (its own peers, lemmas, currencies, dyncap chain). Holding several tabs makes *you* the link between them.
-- **Move an item between your own tabs** — `/share <selector> to <room>` re-enacts a lemma / note / message in another of your joined rooms, signed into *that* room's chain.
-- **Link separate rooms** — the headless **room bridge** ([`scripts/qos-cli/bridge.mjs`](../scripts/qos-cli/bridge.mjs)) is one perspective that stands in two or more rooms and relays each room's outputs as the others' inputs: channels and chat, plus (opt-in) durable **lemma** and **governance** state relayed verbatim so signatures carry through. That shared membership *is* the shared closure between the rooms — **ER=EPR at the collaboration layer**. See [`Room_Bridges.md`](../Room_Bridges.md).
+- **Move an item between your own tabs** — `/share <selector> to <room>` re-enacts a lemma / note / message in another of your joined rooms, attributed into *that* room's chain.
+- **Link separate rooms** — the headless **room bridge** ([`scripts/qos-cli/bridge.mjs`](../scripts/qos-cli/bridge.mjs)) is one perspective that stands in two or more rooms and relays each room's outputs as the others' inputs: channels and chat, plus (opt-in) durable **lemma** and **governance** state relayed verbatim so attribution carries through. That shared membership *is* the shared closure between the rooms — **ER=EPR at the collaboration layer**. See [`Room_Bridges.md`](../Room_Bridges.md).
 
 ### `/channel [sub]`
 
@@ -807,6 +902,12 @@ Validates any `cap:label:hex` token — checks ZFA balance and reports the spect
 ```
 Lean anchor: [`achieves_ZFA`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/lean/QLF_Axioms.lean)
 
+### Room deliberation evidence
+
+This command records discussion evidence in the browser room. The cooperative-closure `ProvenanceGraph` in [QuantumOS #356](https://github.com/rhovision-org/quantum-os/pull/356) tracks how evidence contributes to conclusions. Connecting room receipts to that graph requires a shared mapping for receipt IDs, parent references, and confidence tags.
+
+Use `/evidence observation high <source ID> | <text>`, `/evidence inference medium <IDs> | <text>`, `/evidence proposal medium <IDs> | <text>`, `/evidence forward <IDs>`, `/evidence summary <IDs> | <text>`, `/evidence decision <proposal ID> | <text>`, `/evidence list` and `/evidence show <ID>`. IDs may be comma-separated. Records are room-scoped, signed, replayable and limited to 512 per browser room. A repeated reported source ID counts only once; distinct IDs do not establish independent observation. A decision record is not a governance authorization or a personal commitment. The displayed trust level is current, group-scoped standing, not an epistemic verdict. Missing cited receipts remain pending. Local storage failure leaves session-only evidence.
+
 ### `/cap [label]`
 Generates a fresh ZFA-balanced capability token locally (not shared).
 ```
@@ -819,3 +920,298 @@ Rust source: [`crates/zfa-core/src/capability.rs`](../crates/zfa-core/src/capabi
 Sends a literal message that starts with `/` (escapes the command prefix).
 
 ---
+
+
+### `/fs` — capability-rooted filesystem (#280)
+
+Start a process with `/qos start workspace`, then `/fs init workspace`.
+Use the returned namespace handle on subsequent commands (paths are rooted
+inside that namespace, not host paths):
+
+| Command (after `/fs`) | Meaning |
+| --- | --- |
+| `ls <process> <handle> /` | List a directory and child content IDs |
+| `stat <process> <handle> /path` | Inspect metadata, including root and version |
+| `mkdir <process> <handle> /dir` | Create a directory |
+| `put <process> <handle> /dir/file \| text` | Write immutable UTF-8 file bytes to local cache |
+| `put-durable <process> <handle> /dir/file \| text` | Explicitly publish bytes to configured Rholo, verify pinned readback, then commit namespace. **The complete bytes (up to 64 KiB, hex-encoded) are written publicly to the Rholo registry and cost phlo — do not use for confidential content.** `put` stays local. |
+| `cat <process> <handle> /dir/file` | Open a READ-only file handle, verify bytes, close handle |
+| `rm <process> <handle> /path` | Unlink a file or empty directory |
+| `rename <process> <handle> /old /new` | Copy-on-write rename |
+| `mount <process> <handle> /mount <source-handle>` | Attach read-only snapshot of a READ+GRANT source |
+| `unmount <process> <handle> /mount` | Detach snapshot |
+| `grant <process> <handle> <recipient-pid> <rights-mask>` | Attenuated namespace grant (READ=1, WRITE=2, GRANT=16, REVOKE=32) |
+
+Writes require a live WRITE namespace handle and an observed root hash/version.
+File bytes are not journal payloads; the versioned, immutable directory
+manifest hashes are computed from sorted child names, kinds and content IDs.
+A conflicting speculative receipt is explicitly rejected by canonical replay.
+A mount is an explicit read-only snapshot copy, not a live/distributed mount.
+Unmount or close references before local collection. Browser checkpoints
+persist admission evidence in origin-local storage, scoped by room and identity;
+OPFS stores verified bytes, with volatile fallback where unavailable.
+Persistence failures are surfaced, not represented as successful durable saves.
+The current text command grammar uses whitespace-separated paths; generic binary
+I/O and live mounts are not asserted. No automatic Rholo writes.
+
+### `/sh` — bounded deterministic shell (#281)
+
+Create an owned QOS process and namespace using `/qos start workspace` and
+`/fs init workspace`, then select the namespace via
+`/sh use workspace <namespace-handle>`. The selection is local UI state; cwd,
+environment, child processes, stage receipts, and exit status are replayed
+from the single canonical journal. After reload re-select the shell.
+
+- `/sh set NAME=value; cd /docs; echo "$NAME" | upper > result.txt`
+- `/sh cat < result.txt | lower`; `/sh echo next >> result.txt`
+- Builtins: echo, cat (stdin), upper, lower, wc (UTF-8 bytes), pwd, env,
+  true, false. Standalone cd, set/export, unset, exit configure the shell.
+- `/spawn <pipeline>` queues a child and returns its explicit job capability.
+  `/bg <job-handle>` marks it runnable; `/exec <job-handle>` advances one
+  cooperative stage or finishes it. `/fg <job-handle>` runs remaining stages.
+  `/jobs` lists owned handles, `/wait <job-handle>` reaps an exited child,
+  `/kill <job-handle>` sends SIGTERM through the job SIGNAL capability.
+  The pre-existing /kill process-name lifecycle alias remains distinct.
+
+Single/double quotes, escapes, variable expansion, pipe, semicolon, and
+input/output/append redirection are supported. Inside double quotes a
+backslash before any character drops the backslash (simpler than POSIX, which
+keeps it before ordinary characters). No globbing, substitution,
+dynamic evaluation, host execution, implicit Rholang, binary data, or
+arbitrary executables. All pipeline stages execute in source order; the first
+non-zero status wins (pipefail). Configuration commands cannot be piped.
+Background jobs are cooperatively stepped, not autonomous threads.
+Parent exit terminates its active children. Children have only a restricted
+EXEC image root, while their parent retains explicitly attenuated control.
+
+Input is read using a live file capability and verified against its content
+hash; the bytes (bounded UTF-8 text) become journal observations.
+Output redirection is an atomic COW namespace update against the root/version
+captured at spawn, with verified local-cache metadata, never an ambient host
+path. Append verifies the original bytes. If the root changes, the job exits
+non-zero without replacing the new root. Redirection is local-cache only;
+durable publication remains an explicit /fs put-durable operation.
+
+Limits: 4 KiB source/expanded pipeline/input/output, eight pipeline stages
+and eight semicolon segments, sixteen environment variables of at most
+256 UTF-8 bytes, 128 historical jobs per parent. **Shell source, environment,
+input observations and stage outputs are visible in room journal data.
+Do not put secrets or private file contents through this shell.**
+
+### QOS identity and capability control (#282 — individual/proxy slice)
+
+- `/whoami` reports the current dyncap anchor as UID. `/qos id <process>`
+  returns its canonical identity and trust ceiling. There is no superuser.
+- `/qos cap <process>` lists its handles. `/chmod <process> <handle> <mask>`
+  requires REVOKE and can only decrease rights, including all descendants.
+  `/chown <process> <handle> <recipient-pid>` moves a grantable non-root
+  filesystem or memory handle, not the object or the recipient's identity.
+  Existing descendants retain their own grants and ancestry.
+- `/qos proxy create <process> <handle> <holder-uid> <mask>` returns a stable
+  proxy token bound to the named UID. The holder gains no raw target handle.
+  A holder UID is the peer's dyncap anchor under the TOFU continuity model,
+  not a cryptographic identity or signature. `proxy set` can only narrow the
+  mask, never widen it.
+- `/qos proxy set <process> <token> <handle> <mask> on|off` changes the target,
+  narrows rights or disables the token. Off ignores the handle argument;
+  only the original caretaker process may change the table.
+- `/qos proxy use <process> <token> stat|ls|read|mkdir|unlink <path>`,
+  `... put <path> <own-memory-handle>`, or `... signal <signal>` checks
+  the currently observed proxy, caretaker, target handle and namespace/process
+  versions at the resource boundary. Read verifies bytes and rechecks after
+  asynchronous I/O. SIGKILL is never forwarded.
+
+Rights: READ=1, WRITE=2, EXEC=4, SIGNAL=8, GRANT=16, REVOKE=32. ADMIN is
+not an alternative to REVOKE. Raw kernel revocation invalidates handle
+descendants; proxy disable stops future mediated use of the unchanged token.
+Neither can retrieve bytes already delivered. Tokens and metadata appear in
+the room journal, not as confidential bearer secrets. Authorization is under
+the existing hash-only dyncap TOFU model, not asymmetric authentication.
+The proxy is enforced by clients that replay the current journal; an offline
+or noncompliant peer can have an obsolete view. This is not a global
+revocation proof or public Rholo access-control enforcement.
+
+Group ownership and group-controlled proxy transfer remain blocked on #103:
+`/qos groups <process>` returns only verified groups (none until the contract
+exists); group operations are explicitly ENOTSUP. A local roster, role,
+or a self-declared threshold is not group authority. #107's library/inbox/
+sync-consent and group-owner integration is outside this mediated OS slice.
+
+
+Permission commands preserve the causal receipts observed by the issuing
+client, including accepted tips on other process/source chains. Commands
+with an observed frontier depend on those exact receipt hashes in canonical
+order. Missing receipts fail closed. Older raw requests remain supported
+with their operation-specific version constraints; concurrent histories
+can still conflict. This is causal replay, not wall-clock finality.
+
+### `/dev` — capability devices (#283, independent slice)
+
+The logical descriptor + grant and the open handle are separate from a
+locally attached host resource. Registering a logical device grants no
+ambient hardware permission; no group UID, group role or ADMIN bit is
+required or recognized. Future verified group grants can issue the same
+attenuated device capability without changing request/observation schemas.
+
+- `/dev define <process> opfs-block 3` creates a scratch-device grant.
+- `/dev grant <process> <grant> <recipient-pid> <mask>` attenuates a grant.
+- `/dev open <process> <grant> <mask>` creates a logical open session;
+  `/dev bind <process> <session>` explicitly attaches the local adapter.
+- `/dev list <process>`, `/dev read <process> <session> <limit>`,
+  `/dev write <process> <session> | 00ff`, `/dev ioctl <process> <session> status`,
+  `/dev ioctl <process> <session> zfa | 0001`, `/dev close <process> <session>`.
+- `/dev abandon <process> <pending-ticket>` records EINTR/unknown after
+  loss of the executing host. It never retries an external operation.
+
+Rights: READ=1, WRITE=2, EXEC=4 (ZFA ioctl). A grant cannot be widened;
+open sessions do not grant additional handles. User commands require an
+owned process and a live explicit grant. A successful request receipt
+allocates one pending ticket. Its observation is a separate canonical
+receipt with strict request-bound byte count, bounded hex, optional opaque
+timestamp, or errno plus effect uncertainty. The pure replay engine never
+imports the host module or contacts a device. Observations are attributed
+claims under the existing dyncap trust model, not hardware attestations.
+The scheduler never consults device timestamps.
+
+A local broker dispatches only a newly committed request from the explicit
+command path; generic raw syscalls and replay cannot dispatch. Revocation,
+close, suspend, and process exit release live leases when the local
+client reconciles. Authority is checked before and after I/O; external
+effects already performed cannot be undone. Timeout/lost execution means
+unknown, not exactly-once delivery. Binding is not persisted.
+
+Built-in browser bindings: OPFS scratch block (room-scoped fixed file name,
+not arbitrary host paths; max 4 KiB), ZFA pairwise wrapper (WASM if loaded,
+TS fallback), and explicitly bound read-only Rholo status RPC. Donated
+dedicated RTC data channels, media tracks (metadata only, no capture), and
+existing mesh sockets have adapter constructors; automatic adoption of
+active application resources is deliberately not implemented. Native
+external POSIX sockets, full media capture and arbitrary RPC methods
+remain separate. No device operations are dispatched by journal replay,
+including a pending request after reload. Source/output bytes are room
+journal data; never pass secrets.
+
+This is not full #283 acceptance until actual browser/adapter and resource
+release witnesses are green. It does not resolve #103 or expand #107.
+
+
+Explicit host-resource adoption: an embedding host may call
+`QosCommand.attachDevice(process, session, kind, factory)` after obtaining a
+dedicated pre-authorized resource. The factory is not invoked for an
+invalid, foreign, closed, already-bound, or wrong-kind session.
+`/socket device <connection-id> <process> <open-mesh-session>` surrenders an
+existing user-created mesh connection to the device lease and removes it
+from the legacy socket command map. No active chat channel or physical
+capture is acquired implicitly. Disconnect, room close and identity
+replacement release live leases; journal state remains intact.
+Browser CI uses real dedicated RTC channels, PosixNet over a separate RTC
+channel, and a synthetic canvas MediaStreamTrack (metadata and stop only).
+Rholo device CI uses an owned disposable bundled node and GET /api/status
+only; replay is verified in a separate process forbidden to perform RPC.
+
+### Signed packages and init (#284)
+
+A supervisor is an owned running QOS process. `/pkg install <process> | JSON`
+accepts exactly `{package:{manifest,signature},publisher,bindings}`.
+The manifest schema is `qos.package/1`: name, version, publisher (32-byte
+Ed25519 public key hex), capabilities (name/kind/rights), entrypoint
+(kind/source), ordered dependencies, restart (never/on-failure), health
+(bounded builtin pipeline). Signature is 64-byte hex over UTF-8
+canonicalJson(manifest), verified against the explicitly pinned publisher.
+The user must obtain that pin independently; no publisher PKI is implied.
+Bindings are explicit `{name,handle,version?}` for live grantable fs,
+memory, or device-grant objects. The command fills omitted handle versions.
+No ambient room root, ADMIN, or implicit device acquisition.
+
+`/svc boot <process> | {"schema":"qos-init/1","services":["name"]}`
+resolves signed dependencies in declared order. Missing/failed dependencies
+and cycles block their dependents. `/svc list|status|start|stop|restart|health`
+and `/pkg list|remove` operate in the supervisor namespace. Stable service
+identity is separate from the generation-specific process identity.
+Restart stops dependents, creates a fresh restricted runtime and attenuated
+handles; failed health checks retry only on explicit health commands with
+a bounded retry budget. Removing a package stops its service and dependents.
+Losing supervisor or resource authority blocks/stops runtime processes.
+
+The builtin entrypoint and health pipeline execute bounded pure shell
+stages; no redirection, host I/O, arbitrary eval or npm. Signed agent,
+macro and contract entrypoints are installable inert data; starting them
+fails closed until an authorized execution runtime is implemented.
+This is the deterministic init/core slice, not autonomous daemon service
+execution or an agent execution host. Package source is room journal data.
+
+### Observability and isolated recovery (#285)
+
+`/top`, `/dmesg`, `/trace [process]` and `/stat [process]` inspect
+canonical replay without authoring events. The trace shows the canonical
+position, event hash, caller, handle, operation, result or errno and rejection
+diagnostic. Display is bounded (32 recent trace rows, 128 process rows).
+The digest is a logical state digest, not a claim of physical byte availability.
+
+`/snapshot <name>` saves a bounded (2 MiB) clean, complete causal cut with
+admitted event evidence, room identity, state digest and canonical envelope
+hash. Forked, unresolved or pending syscall cuts fail closed.
+`/restore <name>` verifies admission and both hashes, then creates a separate
+local continuation. `/branch <name> | <command>` explicitly routes a supported
+pure command into that continuation. Neither restore nor branch commands
+replace or truncate the original room journal. A branch uses the current
+monotonic identity counter, not a restored seed or counter. Branch effects
+are isolated from room broadcast, byte adapters and host drivers. Snapshots
+persist locally; branch continuation is in memory and is not mergeable into
+the original room. This is not distributed rollback or a live failover.
+Snapshot integrity is not independent authentication of its author.
+
+Deterministic quotas: per process, 128 live handles, 256 KiB of distinct
+objects directly referenced by live memory or namespace handles, and 512
+committed chargeable syscall operations. Shared namespace changes are
+checked for all affected holders. Read-only inspection and cleanup
+operations are exempt from the operation budget. Limit refusals return
+ENOSPC/EAGAIN without committing speculative state; refusal receipts remain
+auditable. The operation budget is not a raw network-event admission limit,
+and logical bytes are not physical cache or transitive memory-graph bytes.
+No production wire-rate, governance-event or global process quotas are
+claimed. No wall-clock dependency.
+
+### Boot manifest and native runtime (#286)
+
+A public `qos.boot/1` manifest contains the versioned kernel contract and
+ABI, hashed supervisor identifier, explicit init service list, sorted
+signed package identities/publisher pins, logical device descriptors
+(explicit host binding only), state root and private snapshot content ID.
+It contains no room capability, identity seed, event payloads, package
+source, endpoints or host credentials. Content address is SHA-256 of
+canonical JSON. Discovering a manifest requires no room authority.
+Package/service names and public keys are intentionally public metadata;
+publish only a manifest (not its snapshot) after review.
+
+`/snapshot bootcut` then `/qos boot-manifest bootcut <supervisor> <service> ...`
+generates the manifest and address from an independently verified clean
+causal cut. Store its JSON as `<address>.json` in a public content-addressed
+directory. The separately protected snapshot contains private authority
+and journal evidence. The manifest alone is not a key or runnable state.
+Boot rejects a missing/mismatched package, dependency cycle, mismatched
+device set, unsupported kernel contract or snapshot digest.
+
+After `pnpm build:wasm` and `pnpm install --frozen-lockfile`, run
+`node scripts/qos-cli/qos-boot.mjs discover --store <dir> --address <hash>`.
+For headless boot, use `boot --store <dir> --address <hash> --snapshot
+<private.json> --room-file <private-file>`. Private inputs must have mode
+0600. Native boot requires actual ZFA WASM initialization; the TS kernel is
+the same module as the browser. It reports JSON dmesg and ps, no chain RPC.
+Use `--init --identity <private-current-identity> --out <new-private-dir>`
+for an explicitly isolated init continuation that creates real builtin
+service processes, fresh snapshot and manifest. This is not a takeover
+of the live room. Never reuse that fork's identity file on the live
+room, broadcast its events, or merge its journal. The original cut and
+identity files are not changed. Do not export live identity to an untrusted
+host. Optional `--observe-ms <N> --signal <ws-endpoint>` joins via existing
+Node QOSPeer with the privately supplied room capability, observes new
+events from the verified cut and prints the resulting digest/ps. It does
+not publish events or restore a fork into live history. Install the
+existing scripts/qos-cli dependencies for this optional network path.
+
+Local filesystem discovery is implemented, not a public hosting service.
+Chain anchoring, automatic current-address resolution, live failover,
+native device acquisition and agent/macro/contract execution remain
+separate. Boot relies on private verified admission evidence under dyncap
+TOFU continuity and explicitly pinned signed package manifests.

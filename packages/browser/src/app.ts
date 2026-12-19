@@ -1,5 +1,6 @@
+import { SyncBudget, SYNC_LIMITS, boundedSyncKind, syncBatches, syncStoreBudget } from "./sync-bounds.mjs";
 import { loadZfa, generateCapability, validateCapability,
-         spectralGap, achievesZfa, isPauliClosed,
+         spectralGap, achievesZfa, achievesZfaPairwise, isPauliClosed,
          classifyCoupling, isPairwiseBalanced, signedAction,
          foldsToScalar, COUPLED_BASELINE } from "./zfa.js";
 import { QOSPeer, DEFAULT_ICE } from "./peer.js";
@@ -18,13 +19,29 @@ import { encryptVault, decryptVault, looksLikeVault } from "./vault.js";
 import { findDiscrepancies, losingPeersIn, normalizeValue,
          SAMPLE_SIZE, PROBE_WINDOW_MS,
          type Observation } from "./probe.js";
-import { transpile as rhoquTranspile, RhoQuError, type RhoQuContext, type OnHandler as RhoQuOnHandler } from "./rhoqu.js";
-import { tally, liveCounts, summarizeWinners, optionId, sortedOptions,
+import { transpileProcess as rhoquTranspileProcess, evaluateRhoQuRuntimeCondition, RhoQuError, type RhoQuContext, type RhoQuRuntimeSnapshot, type OnHandler as RhoQuOnHandler } from "./rhoqu.js";
+import { executeRhoProcessAsync, countRhoProcessCommands, type RhoFlatProcess } from "./rhoqu-process.js";
+import { formatRhoQuProcess, openRhoQuPackageUI } from "./rhoqu-package-ui.js";
+import { allowsRhoQuCommand, rhoquCommandProducesId } from "./rhoqu-dispatch.js";
+import { tally, liveCounts, summarizeWinners, decisionFor, optionId, sortedOptions,
          type Poll, type PollMethod, type PollOption } from "./polls.js";
+import { PollStore } from "./state/owners/poll-store.js";
+import { loadNoteLedger, saveNoteLedger,
+         type NoteLedgerState } from "./state/persist/note-ledger.js";
+import { loadCollection, saveCollection, removeCollection,
+         lemmasRecordSpec, groupsRecordSpec, retractedRecordSpec, chatRecordSpec,
+         estimateRecordSpec, ignoredSyncRecordSpec, channelSubsRecordSpec, dyncapChainsRecordSpec,
+         loadLibraryBundle, saveLibraryBundle, loadWikiBundle, saveWikiBundle,
+         type LibraryBundle, type WikiBundle } from "./state/persist/room-collections.js";
+import { coercePollOption, normalizeChoices,
+         type PollDomainState, type PollEffect, type PollEvent } from "./state/domains/polls.js";
+import type { Commit } from "./state/kernel.js";
+import type { EffectRequest } from "./state/effects.js";
+import { projectPollCard, projectPollListLine, projectPollSidebar } from "./ui/polls.js";
 import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from "./lemma-parse.js";
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
-         rekeyMember, memberKeyFor, type Group, type Issue, type Role, type VaultRecord,
+         rekeyMember, memberKeyFor, type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
          readProgram, grantProgram } from "./locker.js";
@@ -37,32 +54,65 @@ import { parseDefinition, parseInvocation, expandCommand, expandCallSites,
          MACRO_NAME_RE, MAX_BODY } from "./macro-lang.js";
 import { createCalls, type Calls } from "./calls.js";
 import { QosCommand } from "./qos-command.js";
-import { pickAskAgent, agentAskText } from "./agent-ask.js";
+import { pickAskAgent, agentAskText, liveAgentTarget, agentCommand } from "./agent-ask.js";
+import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAgentRequest, providerOf, agentShellCommand, agentClaudePrompt, maskCap,
+         parseGrantArgs, parseRevokeArgs, parseForkArgs, OWNER_TOKEN_RE, FORK_TOKEN_RE } from "./agent-invite.js";
+import { successSnapshot, renderSuccessPanel } from "./success-panel.js";
+import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
-import { mountGeekToggle, readGeekLevel, type GeekLevel } from "./geek.js";
+import { applyExperienceToDocument,
+         parseTier, tierLabel, commandVisible, featureVisible,
+         type ExperienceState, type Tier } from "./tiers.js";
+import { applyAppearanceToDocument,
+         type AppearanceState } from "./appearance.js";
+import { SettingsPreferences, type SettingsCommitResult } from "./state/owners/settings-preferences.js";
+import { mountSettings, type SettingsHandle } from "./settings.js";
+import { IdeationCommand } from "./ideation-command.js";
+import { utcDay } from "./decision-review.js";
+import { missingCards, submitDraft } from "./decide-cards.js";
+import { DeliberationEvidence } from "./deliberation-evidence.js";
+import { RoomConsent, type ConsentEvent } from "./room-consent.js";
+import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
+import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot,
+         MEMBERSHIP_RECEIPT, membershipScope, membershipSigner, mergeMembership, mergeMembershipSnapshot,
+         nextMembershipAction, pruneDelegations, signedGroupId, type MembershipEvent } from "./group-membership.js";
+import type { IdeationEvent } from "./sealed-ideation.js";
 import { createRecorder, type Recorder } from "./record.js";
 import { hashBlob, entryFromWire, sortEntries, findEntry, describeEntry, shortHash,
          putBytes, getBytes, dropBytes, heldHashes, availabilityOf, AVAILABILITY_MARK, atRisk,
          fmtSize as fmtFileSize,
          type LibraryEntry, type Availability } from "./library.js";
 import { createLibraryFetch, FETCH_MAX, type LibraryFetch } from "./library-fetch.js";
-import { createPalette, CMD_HELP, type Palette } from "./palette.js";
+import { createPalette, CMD_HELP, helpLines, type Palette } from "./palette.js";
 import { createAttachments, renderMedia, type Attachments,
          type MediaAttachment, type MediaKind } from "./attachments.js";
 import { openRholangEditor } from "./rholang-editor.js";
 import { expandBareMacro, expandMacroProgram, lintRholang, macroMode,
          listMacros as listRholangMacros } from "./rholang-pipeline.js";
 import { loadConfig as loadNodeConfig, saveConfig as saveNodeConfig, describeConfig as describeNodeConfig,
+         migrateLegacyConfig, setDeployKey, clearDeployKey,
          generateKey as generateDeployKey, revAddressOf, nodeStatus, evalTerm, deployTerm,
          readResultsFresh, readName, deployFate, wrapProgram, powerboxNames, powerboxSpec,
          registryUriOf, powerboxUsed, DEFAULT_CONFIG as DEFAULT_NODE_CONFIG,
          readResult, readResultRecord, syncResultNonce, deployAnswer, deployVerdict,
          type NodeConfig } from "./rholang.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { QosMemoryBytes, OpfsMemoryCache, RoomByteCache, objectIdentity } from "./qos-memory-bytes.js";
+import { RholoRegistryMemory } from "./qos-memory-rholo.js";
+import { opfsBlockDriver, zfaDriver, rholoStatusDriver, meshSocketDriver } from "./qos-device-host.js";
+import { transcriptForSync, sanitizeTranscript, mergeTranscript, needsTimeMark, timeMarkText, findMentions,
+         type TranscriptLine } from "./chat-view.js";
 import { qucalcSearch, qucalcSolve,
          type SearchDone as QucalcSearchDone } from "./qucalc-search.js";
+import * as wiki from "./wiki";
+import { checkRoomName, slugify, findRoomBySlug, parseRoomHash, buildRoomHash,
+         nameFromInvite, tierFromInvite, presetFromInvite, INVITE_PRESET_PARAM, INVITE_FORECAST_PARAM,
+         forecastFromInvite, parseForecastMode, readRoomPreset, chooseOpeningForecast,
+         type ForecastMode, type RoomPresetChoice, type RoomPreset, ROOM_NAME_MAX } from "./room-names.js";
 
 // ---------------------------------------------------------------------------
-// Room ID from URL hash: #room=cap:..., or generate a new one and set hash.
+// Room ID from URL hash: #/slug?room=cap:..., #room=cap:... (legacy), or a
+// bare #/slug naming a room this browser has joined — else generate a new one.
 //
 // A room cap is a bearer capability: reading it IS joining. The address bar is
 // therefore the leakiest surface in the app — it is in every screen share,
@@ -79,36 +129,265 @@ const ACTIVE_ROOM_KEY = "qos-active-room";
 /** Keep the room cap out of the address bar. On unless explicitly turned off. */
 let hideRoom = localStorage.getItem(HIDE_ROOM_KEY) !== "no";
 
-function getRoomId(): string {
-  const params = new URLSearchParams(window.location.hash.slice(1));
+// ---------------------------------------------------------------------------
+// Room names — what a tab is called (room-names.ts)
+//
+// roomId → name, per browser (`qos-room-names`). A name is a label, never an
+// authority: it rides an invite link as `name=` beside the cap so the joiner's
+// tab reads the same, and its slug is what the address bar shows when the cap
+// is hidden (`#/my-room`). Unique among the rooms this browser has joined.
+// ---------------------------------------------------------------------------
+
+const ROOM_NAMES_KEY = "qos-room-names";
+const roomNames: Map<string, string> = (() => {
+  try {
+    const obj = JSON.parse(localStorage.getItem(ROOM_NAMES_KEY) || "{}");
+    if (obj && typeof obj === "object") {
+      return new Map(Object.entries(obj).filter((e): e is [string, string] => typeof e[1] === "string"));
+    }
+  } catch { /* corrupt store: start empty */ }
+  return new Map<string, string>();
+})();
+
+function saveRoomNames(): void {
+  try { localStorage.setItem(ROOM_NAMES_KEY, JSON.stringify(Object.fromEntries(roomNames))); }
+  catch { /* storage refused: names last for this session */ }
+}
+
+function setRoomName(roomId: string, name: string | null): void {
+  if (name) roomNames.set(roomId, name); else roomNames.delete(roomId);
+  saveRoomNames();
+}
+
+/** Give a room that arrived without a name a sensible, unique local label. */
+function ensureRoomNamed(roomId: string): void {
+  if (roomNames.has(roomId)) return;
+  const check = checkRoomName("My room", roomNames, roomId);
+  setRoomName(roomId, check.ok ? check.name : (check.suggestion ?? "My room"));
+}
+
+// ---------------------------------------------------------------------------
+// Experience tiers (tiers.ts) — Simple / Advanced / Expert.
+//
+// Resolved once at module load, before any other qos-* key is written, so the
+// legacy-choice detection sees the browser as it was rather than as this visit
+// is about to make it. A tier is presentation only; commands are never gated.
+// ---------------------------------------------------------------------------
+
+const settingsPrefs = new SettingsPreferences();
+const initialExperience = settingsPrefs.loadExperience();
+const initialAppearance = settingsPrefs.loadAppearance();
+let experience: ExperienceState = initialExperience.experience;
+// Appearance is a separate, orthogonal presentation layer (appearance.ts).
+let appearance: AppearanceState = initialAppearance.appearance;
+let settingsPrefsLoadError: string | null = initialExperience.error ?? initialAppearance.error ?? null;
+let settings: SettingsHandle | null = null;
+
+const ROOM_TIERS_KEY = "qos-room-tiers";
+const roomTierSuggestions: Map<string, Tier> = (() => {
+  try {
+    const obj = JSON.parse(localStorage.getItem(ROOM_TIERS_KEY) || "{}");
+    if (obj && typeof obj === "object") {
+      const out = new Map<string, Tier>();
+      for (const [id, v] of Object.entries(obj)) {
+        const t = parseTier(v);
+        if (t) out.set(id, t);
+      }
+      return out;
+    }
+  } catch { /* corrupt store: start empty */ }
+  return new Map<string, Tier>();
+})();
+
+function saveRoomTierSuggestions(): void {
+  try { localStorage.setItem(ROOM_TIERS_KEY, JSON.stringify(Object.fromEntries(roomTierSuggestions))); }
+  catch { /* storage refused: the suggestion lasts for this session */ }
+}
+
+// Rooms an invite (or a started round) marked as "Decide together". Their
+// invite links carry preset=decide, and a joiner is shown how the flow works.
+const ROOM_PRESETS_KEY = "qos-room-presets";
+const roomPresets: Map<string, RoomPresetChoice> = (() => {
+  const out = new Map<string, RoomPresetChoice>();
+  try {
+    const obj = JSON.parse(localStorage.getItem(ROOM_PRESETS_KEY) || "{}");
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      for (const [id, raw] of Object.entries(obj)) {
+        const choice = readRoomPreset(raw);
+        if (choice) out.set(id, choice);
+      }
+    }
+  } catch { /* corrupt store: start empty */ }
+  return out;
+})();
+
+function saveRoomPresets(): boolean {
+  try {
+    localStorage.setItem(ROOM_PRESETS_KEY, JSON.stringify(Object.fromEntries(roomPresets)));
+    return true;
+  } catch { return false; }
+}
+
+function forecastModeFor(roomId: string): ForecastMode {
+  return roomPresets.get(roomId)?.forecast ?? "off";
+}
+
+/** A local opener preference; not a signed rule or a peer admission gate. */
+function setRoomForecast(roomId: string, forecast: ForecastMode): boolean {
+  roomPresets.set(roomId, { preset: "decide", forecast });
+  return saveRoomPresets();
+}
+
+const DECIDE_WELCOME = "🤝 This room is set up to decide together. Click 🤝 Decide together below to pose a question: "
+  + "everyone writes an idea privately, then all the ideas are revealed at once. Pick one and click propose (or ✋ Propose) "
+  + "to test it: it is adopted as safe enough to try unless someone objects with a reason, and every reason stays on the record.";
+
+/** Mark a room as Decide together; true the first time. */
+function setRoomPreset(roomId: string, preset: RoomPreset): boolean {
+  if (roomPresets.get(roomId)?.preset === preset) return false;
+  roomPresets.set(roomId, { preset });
+  saveRoomPresets();
+  return true;
+}
+
+/** Adopt an invite's preset: remember it, suggest Simple, and return the welcome line once. */
+function adoptInvitePreset(roomId: string, href: string): string | null {
+  const preset = presetFromInvite(href);
+  if (!preset) return null;
+  if (!roomTierSuggestions.has(roomId)) {
+    roomTierSuggestions.set(roomId, "simple");
+    saveRoomTierSuggestions();
+  }
+  const first = setRoomPreset(roomId, preset);
+  const suggested = forecastFromInvite(href, roomId);
+  let note = first ? DECIDE_WELCOME : "";
+  if (suggested && suggested !== forecastModeFor(roomId) &&
+      confirm(`This invite suggests forecast mode "${suggested}" for rounds you open. Use this local preference for this room? It does not change anyone else's choices.`)) {
+    const saved = setRoomForecast(roomId, suggested);
+    note += ` Forecast preference: ${suggested}${saved ? "." : " (this session only)."}`;
+  }
+  return note.trim() || null;
+}
+
+function suggestedTierFor(roomId: string): Tier | null {
+  return roomTierSuggestions.get(roomId) ?? null;
+}
+
+/**
+ * Apply an experience everywhere: paint the DOM immediately, tell the palette,
+ * refresh the empty-room welcome, and set the call layout, then commit through
+ * the settings owner (versioned record + cross-tab rule). `persist` is false
+ * during the one-time legacy chooser, whose dismissal/choice writes the choice.
+ */
+function applyExperience(exp: ExperienceState, persist = true): Promise<SettingsCommitResult> | void {
+  experience = exp;
+  applyExperienceToDocument(exp);
+  // A tier change updates the effective style only while Follow is on; the
+  // user's explicit style/scheme are never mutated here.
+  applyAppearanceToDocument(appearance, exp.tier);
+  const label = document.getElementById("settings-tier");
+  if (label) label.textContent = tierLabel(exp.tier);
+  calls?.setView(exp.tier === "simple" ? "speaker" : "grid");
+  paintPending();
+  palette?.refresh();
+  refreshWelcome();
+  if (persist) return settingsPrefs.commitExperience(exp);
+}
+
+/** Apply an appearance choice immediately, then commit through the owner. */
+function applyAppearance(a: AppearanceState, persist = true): Promise<SettingsCommitResult> | void {
+  appearance = a;
+  applyAppearanceToDocument(a, experience.tier);
+  if (persist) return settingsPrefs.commitAppearance(a);
+}
+
+/** What a tab, a list line or a message calls a room. */
+function roomDisplayName(roomId: string): string {
+  return roomNames.get(roomId) ?? shortId(roomId);
+}
+
+/**
+ * Take the name an invite link carries for a room this browser has not named.
+ * A name already used here by another room gets the suggested variant instead,
+ * so names stay unique; returns a line saying so, or null.
+ */
+function adoptInviteName(roomId: string, invited: string | null): string | null {
+  if (!invited || roomNames.has(roomId)) return null;
+  const check = checkRoomName(invited, roomNames, roomId);
+  if (check.ok) { setRoomName(roomId, check.name); return null; }
+  if (check.suggestion) {
+    setRoomName(roomId, check.suggestion);
+    return `this browser already has a room named “${invited}” — calling the new one “${check.suggestion}” here (/room name to change it)`;
+  }
+  return null;
+}
+
+/** Said once the chat is up: the address bar named a room this browser doesn't know. */
+let pendingRoomNotice: string | null = null;
+/** The Decide-together welcome an invite link asked for, shown once the transcript exists. */
+let presetNote: string | null = null;
+
+function resolveRoomId(): string {
+  const { slug, params } = parseRoomHash(window.location.hash);
   const existing = params.get("room");
   if (existing) return existing;
+  const joined = loadJoinedRooms();
+  // `#/my-room`: a room this browser has joined, by name. A slug is not a
+  // capability, so one this browser doesn't know can't be opened — say so.
+  if (slug) {
+    const byName = findRoomBySlug(slug, roomNames);
+    if (byName && joined.includes(byName)) return byName;
+    pendingRoomNotice = `no room called “${slug}” in this browser — a name only opens rooms you've joined here; `
+      + "to join someone else's, use their invite link (it carries the room capability)";
+  }
   // No room in the URL is the ordinary case once the cap is hidden, so the
   // room you were last in has to be remembered somewhere else — otherwise a
   // reload would mint a fresh room and leave the real one as a stray tab.
   const last = localStorage.getItem(ACTIVE_ROOM_KEY);
-  if (last && loadJoinedRooms().includes(last)) return last;
-  const id = generateCapability("room");
-  params.set("room", id);
-  if (!hideRoom) window.location.hash = params.toString();
+  if (last && joined.includes(last)) return last;
+  return generateCapability("room");
+}
+
+/** Resolve the room, then adopt an invite link's suggested Experience. */
+function getRoomId(): string {
+  const id = resolveRoomId();
+  const tier = tierFromInvite(window.location.hash);
+  if (tier) {
+    roomTierSuggestions.set(id, tier);
+    saveRoomTierSuggestions();
+  }
+  presetNote = adoptInvitePreset(id, window.location.hash);
   return id;
 }
 
+/** The hash for a room: `#/slug` always (when named), plus name + cap unless hidden. */
+function roomHash(roomId: string, withCap: boolean, suggestTier: Tier | null = null): string {
+  const name = roomNames.get(roomId) ?? null;
+  const params = new URLSearchParams();
+  if (withCap) {
+    if (name) params.set("name", name);
+    params.set("room", roomId);
+    if (suggestTier) params.set("tier", suggestTier);
+    const preset = suggestTier ? roomPresets.get(roomId) : undefined;
+    if (preset) {
+      params.set(INVITE_PRESET_PARAM, preset.preset);
+      if (preset.forecast) params.set(INVITE_FORECAST_PARAM, preset.forecast);
+    }
+  }
+  return buildRoomHash(name ? slugify(name) : null, params);
+}
+
 /**
- * The address bar follows the active room — or carries nothing, in which case
- * this is also the only record of which room that was.
+ * The address bar follows the active room — its name as a slug, and the cap
+ * only when it isn't hidden. Always replaceState: switching rooms never reloads
+ * the page or adds a history entry per tab click. When the cap is hidden this
+ * is also the only record of which room that was.
  */
 function syncRoomHash(): void {
   localStorage.setItem(ACTIVE_ROOM_KEY, activeRoom.roomId);
-  if (hideRoom) {
-    if (window.location.hash) {
-      history.replaceState(null, "", window.location.pathname + window.location.search);
-    }
-    return;
-  }
-  const params = new URLSearchParams(window.location.hash.slice(1));
-  params.set("room", activeRoom.roomId);
-  history.replaceState(null, "", `#${params.toString()}`);
+  const url = window.location.pathname + window.location.search + roomHash(activeRoom.roomId, !hideRoom);
+  const current = window.location.pathname + window.location.search + window.location.hash;
+  if (url !== current) history.replaceState(null, "", url);
 }
 
 function setHideRoom(on: boolean): void {
@@ -125,11 +404,20 @@ function setHideRoom(on: boolean): void {
 const sidebarEl       = document.getElementById("sidebar")!;
 const overlayEl       = document.getElementById("sidebar-overlay")!;
 const toggleBtn       = document.getElementById("sidebar-toggle") as HTMLButtonElement;
+const successOpenBtn  = document.getElementById("success-open") as HTMLButtonElement;
+const successDialog   = document.getElementById("success-dialog") as HTMLDialogElement;
+const successContent  = document.getElementById("success-content") as HTMLDivElement;
+const successCloseBtn = document.getElementById("success-close") as HTMLButtonElement;
 const myNameEl        = document.getElementById("my-name") as HTMLInputElement;
 const myIdEl          = document.getElementById("my-id")!;
 const roomIdEl        = document.getElementById("room-id")!;
 const appVersionEl    = document.getElementById("app-version");
 const DEFAULT_SIGNAL  = "wss://quantum-os-signaling.onrender.com";
+/** `?signal=` configures the relay for this visit, including rooms created later. */
+const BOOT_SIGNAL: string | null = (() => {
+  try { return new URLSearchParams(window.location.search).get("signal")?.trim() || null; }
+  catch { return null; }
+})();
 const signalUrlEl     = document.getElementById("signal-url") as HTMLInputElement;
 const stunUrlEl       = document.getElementById("stun-url") as HTMLInputElement;
 const connectBtn      = document.getElementById("connect-btn") as HTMLButtonElement;
@@ -157,6 +445,9 @@ const pollListEl      = document.getElementById("poll-list")!;
 const pollCountEl     = document.getElementById("poll-count")!;
 const tabListEl       = document.getElementById("tab-list")!;
 const tabAddBtn       = document.getElementById("tab-add") as HTMLButtonElement;
+const tabMenuEl       = document.getElementById("tab-menu") as HTMLDivElement;
+const tabNewBtn       = document.getElementById("tab-new") as HTMLButtonElement;
+const tabJoinBtn      = document.getElementById("tab-join") as HTMLButtonElement;
 
 // ---------------------------------------------------------------------------
 // State
@@ -167,6 +458,9 @@ let myName: string = localStorage.getItem("qos-name") ?? "";
 type LogEntry = { who: string; cmd: string; arg: string; summary: string };
 const sessionLog: LogEntry[] = [];
 let dyncapState: DynCapState | null = null;            // seed + anchor + per-room seqs
+// Incremented when the identity is replaced (/login). Inbound handlers capture
+// it with their room context and discard results that resume after a change.
+let identityEpoch = 0;
 let signQueue: Promise<void> = Promise.resolve();      // serializes outbound signing
 
 // Per-room types.
@@ -179,7 +473,12 @@ interface LemmaEntry { twists: string; who: string; cap?: string; dyncap?: Dynca
   /** True when this lemma is a closure discovered by `/search`, not a named claim
    *  someone wrote. Integer-named, so a re-run of the same search finds it already
    *  known rather than anonymous. Cosmetic only — otherwise a lemma like any other. */
-  event?: boolean }
+  event?: boolean;
+  /** A decision recorded with /decide or a closed poll's "Record this decision".
+   *  Cosmetic like `event` — first-write-wins by name, never part of the
+   *  immutability check (only `twists` is). Simple's Decisions list filters to
+   *  these. */
+  decision?: boolean }
 interface NoteEntry { token: string; currency: string; denomination: number; receivedFrom?: string }
 interface ReceiptEntry { token: string; currency: string; denomination: number; issuer: string }
 interface RedemptionRecord { token: string; currency: string; denomination: number; redeemer: string; at: number }
@@ -207,7 +506,19 @@ interface ProbeWindow {
 
 // Per-room chat history so tab switching can replay the messages area.
 type ChatKind = "peer" | "self" | "system";
-interface ChatLine { from: string; text: string; kind: ChatKind; label?: string; media?: MediaAttachment; pollId?: string; groupId?: string; issueId?: string }
+interface ChatLine {
+  from: string; text: string; kind: ChatKind; label?: string; media?: MediaAttachment; pollId?: string; groupId?: string; issueId?: string; estimateId?: string;
+  /** A Federated Wiki page card: the key of the voice it opened on (wiki.ts). */
+  wikiKey?: string;
+  /** A decide-together card: `ideation:<round>` or `consent:<round>`. */
+  decideKey?: string;
+  /** When this browser saw it (epoch ms). Older saved lines have none and get no time mark. */
+  at?: number;
+  /** A conversation line (typed chat, ours or a peer's) — what `sync-chat` hands a joiner. */
+  chat?: boolean;
+  /** Merged from another peer's transcript: that peer's label, shown on hover. */
+  via?: string;
+}
 
 // A persist request is an offer from another peer asking us to also store
 // their lemma / currency declaration so the room's public state has more
@@ -235,6 +546,7 @@ interface ActionProposal { twists: Uint8Array; at: number; }
 
 interface RoomContext {
   roomId: string;
+  syncBudget: SyncBudget;
   qpeer: QOSPeer | null;
   // posix-net (docs/connection.md "posix-net"): the socket macro layer for
   // this room's mesh. Live-session state only, like actionProposals/
@@ -267,6 +579,10 @@ interface RoomContext {
   // actually holding the bytes for (local — nobody else's business to be told
   // until they ask).
   libraryStore: Map<string, LibraryEntry>;
+  /** Federated Wiki pages, every voice: `<scope>/<slug>` → entry (wiki.ts). Public, gossiped. */
+  wikiStore: Map<string, wiki.WikiEntry>;
+  /** Proposals to fold a fork into its canonical page, with their votes (wiki.ts). */
+  wikiProposals: Map<string, wiki.WikiProposal>;
   heldFiles: Set<string>;
   /** hash → peers here who say they hold it. Live state: never persisted, and
    *  emptied of a peer the moment it leaves. */
@@ -308,11 +624,20 @@ interface RoomContext {
   // RhoQu `on channel(x) { … }` handlers — fired when channel-msg envelopes
   // arrive on a matching channel name. Persisted in-memory only.
   rhoquHandlers: RhoQuOnHandler[];
-  // Polls: pollId -> Poll (persisted); live card DOM nodes (in-memory only).
-  pollStore: Map<string, Poll>;
+  // Polls: the room's poll owner (persisted as one versioned record) and live
+  // card DOM nodes (in-memory view state only).
+  pollStore: PollStore;
   pollCards: Map<string, HTMLElement>;
+  // The current group estimate (persisted per room under qos-estimate-<room>)
+  // and its live card DOM node. One round at a time, like the probe window.
+  estimateRound: EstimateRound | null;
+  estimateCards: Map<string, HTMLElement>;
+  ideation: IdeationCommand;
+  consent: RoomConsent;
+  evidence: DeliberationEvidence;
   // Governance: groupId -> Group (liquid-democracy groups; persisted).
   groupStore: Map<string, Group>;
+  groupPeerKeys: Map<string, string>;
   // (Macros are NOT per-room — they are a per-browser store, `macroStore` below,
   //  contributed to every room the user joins. See `saveMacros`.)
   // Retraction tombstones: "<kind>:<id>" of removed gossiped items (poll/lemma)
@@ -330,8 +655,9 @@ interface RoomContext {
 }
 
 function createRoom(roomId: string): RoomContext {
-  return {
+  const ctx: RoomContext = {
     roomId,
+    syncBudget: new SyncBudget(),
     qpeer: null,
     posixNet: null,
     socketListeners: new Map(),
@@ -345,6 +671,8 @@ function createRoom(roomId: string): RoomContext {
     unreachableWarned: new Set(),
     peerSeenAt: new Map(),
     libraryStore: new Map(),
+    wikiStore: new Map(),
+    wikiProposals: new Map(),
     heldFiles: new Set(),
     fileHolders: new Map(),
     holderSeen: new Map(),
@@ -366,18 +694,39 @@ function createRoom(roomId: string): RoomContext {
     channelSubscriptions: new Set(),
     pendingPersistRequests: new Map(),
     rhoquHandlers: [],
-    pollStore: new Map(),
+    pollStore: null as unknown as PollStore,
     pollCards: new Map(),
+    estimateRound: loadEstimateRound(roomId),
+    estimateCards: new Map(),
+    ideation: new IdeationCommand(roomId, localStorage),
+    consent: new RoomConsent(roomId, localStorage),
+    evidence: new DeliberationEvidence(roomId, localStorage),
     groupStore: new Map(),
+    groupPeerKeys: new Map(),
     retracted: new Set(),
     chatLog: loadChat(roomId),
-    signalingUrl: DEFAULT_SIGNAL,
+    signalingUrl: BOOT_SIGNAL ?? DEFAULT_SIGNAL,
     hasUnread: false,
     hasJoinedOnce: false,
   };
+  ctx.pollStore = new PollStore({
+    roomId,
+    storage: localStorage,
+    onEffects: (effects, commit, event) => applyPollEffects(ctx, effects, commit, event),
+  });
+  return ctx;
 }
 
 const rooms = new Map<string, RoomContext>();   // roomId → context (all joined rooms)
+const syncThrottleNoted = new WeakMap<RoomContext, Map<string, number>>();
+const syncLimitNoted = new WeakMap<RoomContext, Set<string>>();
+function noteSyncLimit(ctx: RoomContext, kind: string): void {
+  let seen = syncLimitNoted.get(ctx);
+  if (!seen) syncLimitNoted.set(ctx, seen = new Set());
+  if (seen.has(kind)) return;
+  seen.add(kind);
+  addMessage("", `  · local ${kind} store at sync limit — new snapshot entries refused`, "system");
+}
 // `activeRoom` is the room whose state is currently aliased into the module-
 // level let bindings (lemmaStore, peers, …). It is set by setActiveRoom and
 // temporarily swapped by inbound callbacks to point at the room that owns
@@ -407,6 +756,12 @@ let qpeer: QOSPeer | null = null;
 // Per-room `/qos` controller. It is created lazily once the dyncap identity is
 // ready and dropped when that identity is replaced (a /login restore).
 const qosCommands = new Map<string, QosCommand>();
+// Capability negotiation is per connection, never inferred from a display name
+// or persisted across rooms. Legacy peers ignore the extra name-envelope field.
+const recoveryPeers = new WeakMap<QOSPeer, Set<string>>();
+function supportsQosRecovery(peer: QOSPeer, target: string): boolean {
+  return recoveryPeers.get(peer)?.has(target) === true;
+}
 // Personal goals belong to the dyncap identity, not the room. Recreated when
 // /login replaces the identity; never written into room state.
 let goalStore: GoalStore | null = null;
@@ -427,6 +782,8 @@ let pendingJoins: Map<string, ReturnType<typeof setTimeout>> = new Map();
 let unreachableWarned: Set<string> = new Set();
 let peerSeenAt: Map<string, number> = new Map();
 let libraryStore: Map<string, LibraryEntry> = new Map();
+let wikiStore: Map<string, wiki.WikiEntry> = new Map();
+let wikiProposals: Map<string, wiki.WikiProposal> = new Map();
 let heldFiles: Set<string> = new Set();
 let fileHolders: Map<string, Set<string>> = new Map();
 let holderSeen: Map<string, number> = new Map();
@@ -448,8 +805,10 @@ let ignoredForSync: Set<string> = new Set();
 let channelSubscriptions: Set<string> = new Set();
 let pendingPersistRequests: Map<string, PersistRequest> = new Map();
 let rhoquHandlers: RhoQuOnHandler[] = [];
-let pollStore: Map<string, Poll> = new Map();
+let pollStore!: PollStore;
 let pollCards: Map<string, HTMLElement> = new Map();
+let estimateRound: EstimateRound | null = null;
+let estimateCards: Map<string, HTMLElement> = new Map();
 let groupStore: Map<string, Group> = new Map();
 // Macros are a per-BROWSER store, not per-room: a `+command` or `$name` you
 // define (or pick up from a peer) follows you into every room. Loaded once at
@@ -494,6 +853,8 @@ function setActiveRoom(ctx: RoomContext): void {
   unreachableWarned  = ctx.unreachableWarned;
   peerSeenAt         = ctx.peerSeenAt;
   libraryStore       = ctx.libraryStore;
+  wikiStore          = ctx.wikiStore;
+  wikiProposals      = ctx.wikiProposals;
   heldFiles          = ctx.heldFiles;
   fileHolders        = ctx.fileHolders;
   holderSeen         = ctx.holderSeen;
@@ -517,6 +878,8 @@ function setActiveRoom(ctx: RoomContext): void {
   rhoquHandlers = ctx.rhoquHandlers;
   pollStore          = ctx.pollStore;
   pollCards          = ctx.pollCards;
+  estimateRound      = ctx.estimateRound;
+  estimateCards      = ctx.estimateCards;
   groupStore         = ctx.groupStore;
   // macroStore is per-browser, not aliased per room
   retracted          = ctx.retracted;
@@ -535,8 +898,10 @@ function setPosixNet(p: PosixNet | null): void {
 }
 
 function lemmaToCapToken(name: string, tw: Uint8Array): string {
-  // The cap label sits between colons, so slugify spaces out of the name.
-  const label = name.trim().replace(/\s+/g, "-");
+  // The cap label sits between colons, so every character that could be a
+  // separator — whitespace, punctuation, a colon from a decision sentence — is
+  // folded to a dash. The name remains the identity; the label is cosmetic.
+  const label = name.trim().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "lemma";
   return `cap:${label}:${Array.from(tw).map(b => b.toString(16)).join("")}`;
 }
 
@@ -553,6 +918,42 @@ function nextEventNumber(): number {
   return max + 1;
 }
 
+/**
+ * Record a decision as a room lemma. `/decide`, the Decision toolbar button and
+ * a closed poll's "Record this decision" all come here.
+ *
+ * No twist grammar is exposed at Simple: the deterministic auto-allocation is
+ * the same one `/lemma` uses, so every peer derives the same lemma from the same
+ * sentence. First-write-wins by name; an existing non-decision lemma is refused.
+ */
+function recordDecision(
+  text: string,
+  explicitName?: string,
+  sys: (t: string) => void = (t) => addMessage("", t, "system"),
+): void {
+  const statement = canonLemma(text);
+  if (!statement) { sys("Give the decision a sentence."); return; }
+  const name = explicitName ?? statement;
+  const existing = lemmaStore.get(name);
+  if (existing) {
+    if (existing.decision) { sys(`already recorded: “${existing.text ?? name}”`); return; }
+    sys(`a lemma named @[${name}] already exists — record this decision with different wording`);
+    return;
+  }
+  const bytes = allocateTwists(name);
+  const twistsStr = twistsToSymbolic(bytes);
+  const check = resolveLemmaToBytes(twistsStr);
+  if (!check) { sys("could not allocate a capability for that decision"); return; }
+  const { balanced } = twistStats(check);
+  const who = myName || (qpeer ? shortId(qpeer.peerId) : "local");
+  const cap = balanced ? lemmaToCapToken(name, check) : undefined;
+  lemmaStore.set(name, { twists: twistsStr, who, cap, text: statement, decision: true });
+  sys(`decision recorded: “${statement}”`);
+  signedBroadcast({ kind: "lemma", name, twists: twistsStr, cap, who, text: statement, decision: true });
+  saveLemmas();
+  renderLemmas();
+}
+
 function allocateTwists(name: string): Uint8Array {
   // Deterministic ZFA-balanced sequence: each char yields one pos + one neg twist.
   const result: number[] = [];
@@ -566,54 +967,39 @@ function allocateTwists(name: string): Uint8Array {
 
 function saveLemmas(): void {
   const data = Object.fromEntries([...lemmaStore.entries()].map(([k, v]) => [k, v]));
-  localStorage.setItem(`qos-lemmas-${activeRoom.roomId}`, JSON.stringify(data));
+  saveCollection(localStorage, lemmasRecordSpec(activeRoom.roomId), data as Record<string, unknown>);
 }
 
 function loadLemmas(): void {
-  const raw = localStorage.getItem(`qos-lemmas-${activeRoom.roomId}`);
-  if (!raw) return;
-  try {
-    const data = JSON.parse(raw) as Record<string, LemmaEntry>;
-    for (const [name, entry] of Object.entries(data)) lemmaStore.set(name, entry);
+  const loaded = loadCollection(localStorage, lemmasRecordSpec(activeRoom.roomId), () => ({} as Record<string, unknown>));
+  if (loaded.status === "ok") {
+    for (const [name, entry] of Object.entries(loaded.value)) lemmaStore.set(name, entry as LemmaEntry);
     renderLemmas();
-  } catch { /* ignore corrupt data */ }
+  } else if (loaded.status !== "empty") {
+    console.warn(`[lemmas] record not loaded: ${loaded.status} — ${loaded.reason}`);
+  }
 }
 
 function saveLibrary(): void {
-  localStorage.setItem(`qos-library-${activeRoom.roomId}`,
-    JSON.stringify(Object.fromEntries(libraryStore.entries())));
-  // What we hold is per-room and per-browser: the entry is public, the bytes
-  // are not, and a peer that cleared its storage should say so rather than
-  // claim to still have them.
-  localStorage.setItem(`qos-library-held-${activeRoom.roomId}`, JSON.stringify([...heldFiles]));
-  // When a holder was last seen is what separates "offline" from "gone", and
-  // it only means anything across sessions.
-  localStorage.setItem(`qos-library-seen-${activeRoom.roomId}`,
-    JSON.stringify(Object.fromEntries(holderSeen)));
+  const bundle: LibraryBundle = {
+    entries: Object.fromEntries(libraryStore.entries()),
+    held: [...heldFiles],
+    seen: Object.fromEntries(holderSeen),
+  };
+  saveLibraryBundle(localStorage, activeRoom.roomId, bundle);
 }
 
 function loadLibrary(): void {
-  const raw = localStorage.getItem(`qos-library-${activeRoom.roomId}`);
-  if (raw) {
-    try {
-      for (const [hash, e] of Object.entries(JSON.parse(raw) as Record<string, LibraryEntry>)) {
-        const entry = entryFromWire(e);
-        if (entry && !isRetracted("library", hash)) libraryStore.set(hash, entry);
-      }
-    } catch { /* ignore corrupt data */ }
-  }
-  const held = localStorage.getItem(`qos-library-held-${activeRoom.roomId}`);
-  if (held) {
-    try { for (const h of JSON.parse(held) as string[]) heldFiles.add(h); }
-    catch { /* ignore corrupt data */ }
-  }
-  const seen = localStorage.getItem(`qos-library-seen-${activeRoom.roomId}`);
-  if (seen) {
-    try {
-      for (const [h, t] of Object.entries(JSON.parse(seen) as Record<string, number>)) {
-        if (typeof t === "number") holderSeen.set(h, t);
-      }
-    } catch { /* ignore corrupt data */ }
+  const loaded = loadLibraryBundle(localStorage, activeRoom.roomId);
+  if (loaded.status === "ok") {
+    for (const [hash, e] of Object.entries(loaded.value.entries)) {
+      const entry = entryFromWire(e);
+      if (entry && !isRetracted("library", hash)) libraryStore.set(hash, entry);
+    }
+    for (const h of loaded.value.held) heldFiles.add(h);
+    for (const [h, t] of Object.entries(loaded.value.seen)) holderSeen.set(h, t);
+  } else if (loaded.status !== "empty") {
+    console.warn(`[library] record not loaded: ${loaded.status} — ${loaded.reason}`);
   }
   // What this browser holds is a claim about a disk, so ask the disk. Storage
   // can be cleared without the room being told, and claiming to hold bytes we
@@ -690,22 +1076,16 @@ function addLibraryEntry(raw: unknown): LibraryEntry | null {
   return entry;
 }
 
-function savePolls(): void {
-  localStorage.setItem(`qos-polls-${activeRoom.roomId}`,
-    JSON.stringify(Object.fromEntries(pollStore.entries())));
-}
-
-
 function saveGroups(): void {
-  localStorage.setItem(`qos-groups-${activeRoom.roomId}`,
-    JSON.stringify(Object.fromEntries(groupStore.entries())));
+  saveCollection(localStorage, groupsRecordSpec(activeRoom.roomId), Object.fromEntries(groupStore.entries()) as Record<string, unknown>);
 }
 
 function loadGroups(): void {
-  const raw = localStorage.getItem(`qos-groups-${activeRoom.roomId}`);
-  if (!raw) return;
+  const loaded = loadCollection(localStorage, groupsRecordSpec(activeRoom.roomId), () => ({} as Record<string, unknown>));
+  if (loaded.status === "empty") return;
+  if (loaded.status !== "ok") { console.warn(`[groups] record not loaded: ${loaded.status} — ${loaded.reason}`); return; }
   try {
-    const data = JSON.parse(raw) as Record<string, Group>;
+    const data = loaded.value as Record<string, Group>;
     for (const [id, g] of Object.entries(data)) groupStore.set(id, g);
     // Ensure every group has a transcript card marker so it replays on reload —
     // groups created before card-replay shipped won't have one yet. Appended to
@@ -795,49 +1175,52 @@ function loadMacros(): void {
 /** The lookup `macro-lang` expands against — this browser's macros, by name. */
 const macroLookup = (name: string): MacroDef | undefined => macroStore.get(String(name).toLowerCase());
 
-function loadPolls(): void {
-  const raw = localStorage.getItem(`qos-polls-${activeRoom.roomId}`);
-  if (!raw) return;
-  try {
-    const data = JSON.parse(raw) as Record<string, Poll>;
-    for (const [id, p] of Object.entries(data)) pollStore.set(id, p);
-    renderPolls();
-  } catch { /* ignore corrupt data */ }
-}
-
 // Retraction tombstones — "<kind>:<id>" of removed gossiped items.
 function tombKey(kind: string, id: string): string { return `${kind}:${id}`; }
 function isRetracted(kind: string, id: string): boolean { return retracted.has(tombKey(kind, id)); }
 function markRetracted(kind: string, id: string): void { retracted.add(tombKey(kind, id)); saveRetracted(); }
 function saveRetracted(): void {
-  localStorage.setItem(`qos-retracted-${activeRoom.roomId}`, JSON.stringify([...retracted]));
+  saveCollection(localStorage, retractedRecordSpec(activeRoom.roomId), [...retracted].map(String));
 }
 function loadRetracted(): void {
-  const raw = localStorage.getItem(`qos-retracted-${activeRoom.roomId}`);
-  if (!raw) return;
-  try {
-    const arr = JSON.parse(raw);
-    if (Array.isArray(arr)) for (const k of arr) retracted.add(String(k));
-  } catch { /* ignore corrupt data */ }
+  const loaded = loadCollection(localStorage, retractedRecordSpec(activeRoom.roomId), () => [] as string[]);
+  if (loaded.status === "ok") for (const k of loaded.value) retracted.add(String(k));
+  else if (loaded.status !== "empty") console.warn(`[retracted] record not loaded: ${loaded.status} — ${loaded.reason}`);
 }
 
+/** Snapshot the note/obligation collections for the atomic ledger record. */
+function noteLedgerSnapshot(): NoteLedgerState {
+  return {
+    currencies: Object.fromEntries(currencyTokens),
+    notes: Object.fromEntries(noteStore),
+    receipts: Object.fromEntries(receiptStore),
+    redemptions: Object.fromEntries(redemptionsHonored),
+    knownCurrencies: Object.fromEntries(knownCurrencies),
+    seriesTerms: Object.fromEntries(seriesTerms),
+    acceptedTerms: Object.fromEntries(acceptedTerms),
+    lockedNotes: Object.fromEntries(lockedNotes),
+  };
+}
+
+// One atomic record write for the note/obligation invariant bundle
+// (`qos-note-ledger-<room>`), replacing the old eight-key sequence.
 function saveNotes(): void {
-  const room = activeRoom.roomId;
-  localStorage.setItem(`qos-currencies-${room}`,       JSON.stringify(Object.fromEntries(currencyTokens)));
-  localStorage.setItem(`qos-notes-${room}`,            JSON.stringify(Object.fromEntries(noteStore)));
-  localStorage.setItem(`qos-receipts-${room}`,         JSON.stringify(Object.fromEntries(receiptStore)));
-  localStorage.setItem(`qos-redemptions-${room}`,      JSON.stringify(Object.fromEntries(redemptionsHonored)));
-  localStorage.setItem(`qos-known-currencies-${room}`, JSON.stringify(Object.fromEntries(knownCurrencies)));
-  localStorage.setItem(`qos-series-terms-${room}`,     JSON.stringify(Object.fromEntries(seriesTerms)));
-  localStorage.setItem(`qos-accepted-terms-${room}`,   JSON.stringify(Object.fromEntries(acceptedTerms)));
-  localStorage.setItem(`qos-locked-notes-${room}`,     JSON.stringify(Object.fromEntries(lockedNotes)));
-  localStorage.setItem(`qos-ignored-sync-${room}`,     JSON.stringify(Array.from(ignoredForSync)));
-  localStorage.setItem(`qos-channel-subs-${room}`,     JSON.stringify(Array.from(channelSubscriptions)));
+  saveNoteLedger(localStorage, activeRoom.roomId, noteLedgerSnapshot());
 }
 
-function saveDyncap(): void {
+// Probe state and channel subscriptions are separate cells with their own keys,
+// not part of the note ledger's atomic unit.
+function saveIgnoredSync(): void {
+  saveCollection(localStorage, ignoredSyncRecordSpec(activeRoom.roomId), Array.from(ignoredForSync));
+}
+
+function saveChannelSubs(): void {
+  saveCollection(localStorage, channelSubsRecordSpec(activeRoom.roomId), Array.from(channelSubscriptions));
+}
+
+function saveDyncap(ctx = activeRoom): void {
   if (dyncapState) localStorage.setItem("qos-dyncap-state", serializeState(dyncapState));
-  localStorage.setItem(`qos-dyncap-chains-${activeRoom.roomId}`, serializeChain(dyncapChains));
+  saveCollection(localStorage, dyncapChainsRecordSpec(ctx.roomId), JSON.parse(serializeChain(ctx.dyncapChains)));
 }
 
 async function loadDyncap(): Promise<void> {
@@ -857,24 +1240,28 @@ async function loadDyncap(): Promise<void> {
 // concurrent outbound envelopes. Falls back to an unsigned send if dyncap
 // hasn't been initialized yet (early-init edge cases).
 function signedBroadcast(envelope: Record<string, unknown>): void {
+  const ctx=activeRoom, peer=qpeer, identity=dyncapState;
   signQueue = signQueue.then(async () => {
-    if (!qpeer) return;
-    if (!dyncapState) { qpeer.broadcast(envelope); return; }
-    const dyncap = await signEnvelope(dyncapState, activeRoom.roomId, envelope);
-    saveDyncap();
-    qpeer.broadcast({ ...envelope, dyncap });
+    if(!peer||ctx.qpeer!==peer||dyncapState!==identity)return;
+    if(!identity){peer.broadcast(envelope);return;}
+    const dyncap=await signEnvelope(identity,ctx.roomId,envelope);
+    if(ctx.qpeer!==peer||dyncapState!==identity)return;
+    saveDyncap(ctx);
+    peer.broadcast({...envelope,dyncap});
   }).catch(() => { /* swallow signing errors so the queue keeps moving */ });
 }
 
 function signedSend(peerId: string, envelope: Record<string, unknown>): boolean {
   // For direct sends we return synchronously (false if no peer/channel);
   // signing is queued and fires on the same channel.
-  if (!qpeer) return false;
+  const ctx = activeRoom, peer = ctx.qpeer, identity = dyncapState;
+  if (!peer) return false;
   signQueue = signQueue.then(async () => {
-    if (!qpeer || !dyncapState) return;
-    const dyncap = await signEnvelope(dyncapState, activeRoom.roomId, envelope);
-    saveDyncap();
-    qpeer.send(peerId, { ...envelope, dyncap });
+    if (!identity || dyncapState !== identity || ctx.qpeer !== peer) return;
+    const dyncap = await signEnvelope(identity, ctx.roomId, envelope);
+    if (dyncapState !== identity || ctx.qpeer !== peer) return;
+    saveDyncap(ctx);
+    peer.send(peerId, { ...envelope, dyncap });
   }).catch(() => { /* swallow */ });
   return true;
 }
@@ -886,12 +1273,47 @@ function qosCommandFor(ctx: RoomContext): QosCommand | null {
   if (!dyncapState) return null;
   const existing = qosCommands.get(ctx.roomId);
   if (existing) return existing;
+  const journalAnchor=dyncapState.anchor;
+  const journalScope=Array.from(sha256(new TextEncoder().encode(ctx.roomId)),b=>b.toString(16).padStart(2,"0")).join("");
+  const journalKey="qos-journal-v1:"+journalAnchor+":"+journalScope;
+  // The room-scoped origin-private byte cache is independent of the journal.
+  const volatileCache=new RoomByteCache();
   const cmd = new QosCommand({
+    loadJournal:()=>{const saved=localStorage.getItem(journalKey);return saved===null?null:JSON.parse(saved);},
+    loadSnapshot:name=>{const snapKey="qos-journal-v1:"+journalAnchor+":"+journalScope+":snapshot:"+name;const raw=localStorage.getItem(snapKey);return raw===null?null:JSON.parse(raw);},
+    saveSnapshot:(name,snapshot)=>{const snapKey="qos-journal-v1:"+journalAnchor+":"+journalScope+":snapshot:"+name;localStorage.setItem(snapKey,JSON.stringify(snapshot));},
+    saveJournal:events=>{
+      const encoded=JSON.stringify(events);
+      if(encoded.length>2*1024*1024)throw new Error("local journal checkpoint limit");
+      localStorage.setItem(journalKey,encoded);
+    },
+    memory:async()=>{
+      const scope=await objectIdentity(new TextEncoder().encode(ctx.roomId));
+      const cache=typeof navigator.storage?.getDirectory==="function"?new OpfsMemoryCache(scope):volatileCache;
+      const config=loadNodeConfig();
+      const network="node/"+await objectIdentity(new TextEncoder().encode(config.url.replace(/\/+$/,"")));
+      const backend=new RholoRegistryMemory(network,config);
+      return {service:new QosMemoryBytes(cache,[backend]),network};
+    },
+    deviceDriver:async descriptor=>{
+      if(descriptor.kind==="opfs-block"&&typeof navigator.storage?.getDirectory==="function")return opfsBlockDriver(journalScope,descriptor.id);
+      if(descriptor.kind==="zfa")return zfaDriver(achievesZfaPairwise,"qos-zfa-pairwise-wrapper");
+      if(descriptor.kind==="rholo-status")return rholoStatusDriver(loadNodeConfig().url);
+      // Never seize an active chat data channel, media track or socket.
+      return null;
+    },
     roomId: ctx.roomId,
     identity: dyncapState,
     transport: {
       broadcast: (data, opts) => { ctx.qpeer?.broadcast(data, opts); },
-      send: (target, data, opts) => ctx.qpeer ? ctx.qpeer.send(target, data, opts) : false,
+      send: (target, data, opts) => {
+        const peer = ctx.qpeer;
+        if (!peer) return false;
+        if (typeof data === "object" && data !== null &&
+            (data as {kind?: string}).kind === "qos-checkpoint" &&
+            (!supportsQosRecovery(peer, target) || ctx.dyncapChains.get(target)?.contested !== false)) return false;
+        return peer.send(target, data, opts);
+      },
     },
     say: (text) => {
       const prev = activeRoom;
@@ -911,13 +1333,18 @@ function qosCommandFor(ctx: RoomContext): QosCommand | null {
 
 /// Run one QOS command through the signing queue. `/qos`, `/ps`, and `/kill`
 /// share this path so they cannot race a chat broadcast for a dyncap seq.
-function runQosCommand(text: string, label = "/qos"): void {
-  if (!qpeer) { addMessage("", "not connected — connect first", "system"); return; }
-  const qos = qosCommandFor(activeRoom);
-  if (!qos) { addMessage("", "identity not ready yet — try again in a moment", "system"); return; }
-  const run = signQueue.then(() => qos.handle(text));
+function runQosCommand(text: string, label = "/qos", canDispatch?: () => boolean): Promise<string | void> {
+  const room = activeRoom;
+  if (!qpeer) { addMessage("", "not connected — connect first", "system"); return Promise.resolve(); }
+  const qos = qosCommandFor(room);
+  if (!qos) { addMessage("", "identity not ready yet — try again in a moment", "system"); return Promise.resolve(); }
+  const run = signQueue.then(() => {
+    if (canDispatch && !canDispatch()) throw new Error("RhoQu execution context changed before QOS dispatch");
+    return qos.handle(text);
+  });
   signQueue = run.then(() => undefined, () => undefined);
   void run.catch((e) => addMessage("", `⚠ ${label}: ${(e as Error)?.message ?? e}`, "system"));
+  return run;
 }
 
 /// Lazily bind the personal goal store to the current dyncap identity. A
@@ -929,6 +1356,47 @@ function goalsForIdentity(): GoalStore | null {
     goalStoreAnchor = dyncapState.anchor;
   }
   return goalStore;
+}
+
+// This panel intentionally reads the existing GoalStore and active-room /gov
+// objects only. It never signs, broadcasts, or persists a second group model.
+function refreshSuccessPanel(): void {
+  if (!successDialog.open) return;
+  const goals = goalsForIdentity();
+  if (!goals) {
+    successContent.textContent = "Identity is not ready yet.";
+    return;
+  }
+  renderSuccessPanel(successContent,
+    successSnapshot(
+      goals.list(), [...groupStore.values()], goals.listHabits(), goals.listReviews(),
+    ), {
+      addGoal(text, priority) {
+        goalsForIdentity()?.add(text, priority);
+        refreshSuccessPanel();
+      },
+      completeGoal(id) {
+        goalsForIdentity()?.complete(id);
+        refreshSuccessPanel();
+      },
+      addHabit(text, cadence) {
+        goalsForIdentity()?.addHabit(text, cadence);
+        refreshSuccessPanel();
+      },
+      tickHabit(id) {
+        goalsForIdentity()?.checkInHabit(id);
+        refreshSuccessPanel();
+      },
+      recordReview(text) {
+        goalsForIdentity()?.recordReview(text);
+        refreshSuccessPanel();
+      },
+      openGroup(id) {
+        successDialog.close();
+        const group = groupStore.get(id);
+        if (group) showGroupCard(group);
+      },
+    });
 }
 
 /// Verify an inbound envelope's dyncap if present. Returns a status string for
@@ -969,7 +1437,8 @@ async function verifyDyncapIfPresent(from: string, d: Record<string, unknown>): 
 function openProbeWindow(): void {
   if (probe.open) return;
   probe = { open: true, observations: [], contributors: new Set(), timer: null };
-  probe.timer = setTimeout(closeProbeWindow, PROBE_WINDOW_MS) as unknown as number;
+  const ctx=activeRoom;
+  probe.timer = setTimeout(()=>inRoom(ctx,closeProbeWindow), PROBE_WINDOW_MS) as unknown as number;
 }
 
 function recordSyncObservations(from: string, lemmas: Array<{ name?: string; twists?: string; cap?: string; who?: string }>,
@@ -980,21 +1449,25 @@ function recordSyncObservations(from: string, lemmas: Array<{ name?: string; twi
   // Weight by sender's dyncap chain depth; fresh peers get the minimum.
   const weight = Math.max(1, dyncapChains.get(from)?.lastSeq ?? 1);
   for (const e of lemmas) {
-    if (!e.name || !e.twists) continue;
+    if (!e.name || !e.twists || probe.observations.length>=SYNC_LIMITS.probeEntries) continue;
+    const value=normalizeValue({twists:e.twists,cap:e.cap??null},[]);
+    if(probe.observations.some(o=>o.peer===from&&o.storeName==="lemmas"&&o.key===e.name&&o.value===value))continue;
     probe.observations.push({
       storeName: "lemmas",
       key: e.name,
-      value: normalizeValue({ twists: e.twists, cap: e.cap ?? null }, []),
+      value,
       peer: from,
       weight,
     });
   }
   for (const e of currencies) {
-    if (!e.currency || !e.token) continue;
+    if (!e.currency || !e.token || probe.observations.length>=SYNC_LIMITS.probeEntries) continue;
+    const value=normalizeValue({currency:e.currency,issuer:e.issuer??null},[]);
+    if(probe.observations.some(o=>o.peer===from&&o.storeName==="currencies"&&o.key===e.token&&o.value===value))continue;
     probe.observations.push({
       storeName: "currencies",
       key: e.token,
-      value: normalizeValue({ currency: e.currency, issuer: e.issuer ?? null }, []),
+      value,
       peer: from,
       weight,
     });
@@ -1011,6 +1484,7 @@ function closeProbeWindow(): void {
   if (discrepancies.length === 0) return;
 
   let applied = 0;
+  const lemmaBudget=syncStoreBudget(lemmaStore),currencyBudget=syncStoreBudget(knownCurrencies);
   for (const d of discrepancies) {
     const leader = d.observations[0];
     const tally = `weight ${leader.weight} vs ${d.observations.slice(1).map(o => o.weight).join(", ")} · ${leader.count} vs ${d.observations.slice(1).map(o => o.count).join(", ")} peers`;
@@ -1031,26 +1505,32 @@ function closeProbeWindow(): void {
     const winner = JSON.parse(d.winner) as Record<string, unknown>;
     if (d.storeName === "lemmas") {
       const existing = lemmaStore.get(d.key);
+      if(!existing||isRetracted("lemma",d.key))continue;
       const expectedValue = existing ? normalizeValue({ twists: existing.twists, cap: existing.cap ?? null }, []) : null;
       if (expectedValue !== d.winner) {
-        lemmaStore.set(d.key, {
+        const entry={
           twists: String(winner.twists ?? ""),
-          who: existing?.who ?? "(majority)",
+          who: existing.who,
           cap: winner.cap === null ? undefined : winner.cap as string | undefined,
-          dyncap: existing?.dyncap,
-        });
+          dyncap: existing.dyncap,
+        };
+        if(!lemmaBudget(d.key,entry,true))continue;
+        lemmaStore.set(d.key,entry);
         applied++;
       }
     } else {
       const existing = knownCurrencies.get(d.key);
+      if(!existing)continue;
       const expectedValue = existing ? normalizeValue({ currency: existing.currency, issuer: existing.issuer ?? null }, []) : null;
       if (expectedValue !== d.winner) {
-        knownCurrencies.set(d.key, {
+        const entry={
           currency: String(winner.currency ?? ""),
           token: d.key,
           issuer: String(winner.issuer ?? "(majority)"),
-          dyncap: existing?.dyncap,
-        });
+          dyncap: existing.dyncap,
+        };
+        if(!currencyBudget(d.key,entry,true))continue;
+        knownCurrencies.set(d.key,entry);
         applied++;
       }
     }
@@ -1074,72 +1554,45 @@ function closeProbeWindow(): void {
     }
   }
 
+  if (losers.size > 0) saveIgnoredSync();
   if (applied > 0) {
     saveLemmas();
     saveNotes();
     renderLemmas();
     renderNotes();
-  } else {
-    saveNotes();   // persist ignoredForSync even if no winners changed local state
   }
 }
 
 function loadNotes(): void {
   const room = activeRoom.roomId;
-  const tryLoad = <T>(key: string, set: (k: string, v: T) => void) => {
-    const raw = localStorage.getItem(key);
-    if (!raw) return;
-    try {
-      const data = JSON.parse(raw) as Record<string, T>;
-      for (const [k, v] of Object.entries(data)) set(k, v);
-    } catch { /* ignore */ }
-  };
-  tryLoad<string>          (`qos-currencies-${room}`,       (k, v) => currencyTokens.set(k, v));
-  tryLoad<NoteEntry>       (`qos-notes-${room}`,            (k, v) => noteStore.set(k, v));
-  tryLoad<ReceiptEntry>    (`qos-receipts-${room}`,         (k, v) => receiptStore.set(k, v));
-  tryLoad<RedemptionRecord>(`qos-redemptions-${room}`,      (k, v) => redemptionsHonored.set(k, v));
-  tryLoad<KnownCurrency>   (`qos-known-currencies-${room}`, (k, v) => knownCurrencies.set(k, v));
-  tryLoad<SeriesTerms>     (`qos-series-terms-${room}`,     (k, v) => seriesTerms.set(k, v));
-  tryLoad<AcceptedTerms>   (`qos-accepted-terms-${room}`,   (k, v) => acceptedTerms.set(k, v));
+  const loaded = loadNoteLedger(localStorage, room);
+  if (loaded.status === "ok" || loaded.status === "empty") {
+    const state = loaded.state;
+    for (const [k, v] of Object.entries(state.currencies)) currencyTokens.set(k, v);
+    for (const [k, v] of Object.entries(state.notes)) noteStore.set(k, v as NoteEntry);
+    for (const [k, v] of Object.entries(state.receipts)) receiptStore.set(k, v as ReceiptEntry);
+    for (const [k, v] of Object.entries(state.redemptions)) redemptionsHonored.set(k, v as RedemptionRecord);
+    for (const [k, v] of Object.entries(state.knownCurrencies)) knownCurrencies.set(k, v as KnownCurrency);
+    for (const [k, v] of Object.entries(state.seriesTerms)) seriesTerms.set(k, v as SeriesTerms);
+    for (const [k, v] of Object.entries(state.acceptedTerms)) acceptedTerms.set(k, v as AcceptedTerms);
+    for (const [k, v] of Object.entries(state.lockedNotes)) lockedNotes.set(k, v as LockedNote);
+  } else {
+    // Quarantined/newer/unavailable: surfaces stay empty but the failure is visible.
+    console.warn(`[notes] ledger for room ${shortId(room)} not loaded: ${loaded.status} — ${loaded.reason}`);
+  }
   // Dyncap chain state (per-room)
-  const dynChainRaw = localStorage.getItem(`qos-dyncap-chains-${room}`);
-  if (dynChainRaw) {
-    for (const [k, v] of deserializeChain(dynChainRaw)) dyncapChains.set(k, v);
+  const chainsLoaded = loadCollection(localStorage, dyncapChainsRecordSpec(room), () => ({} as Record<string, unknown>));
+  if (chainsLoaded.status === "ok") {
+    for (const [k, v] of deserializeChain(JSON.stringify(chainsLoaded.value))) dyncapChains.set(k, v);
+  } else if (chainsLoaded.status !== "empty") {
+    console.warn(`[dyncap] chain record not loaded: ${chainsLoaded.status} — ${chainsLoaded.reason}`);
   }
   // Ignored-for-sync peers (per-room): peers whose snapshots lost a vote.
-  const ignoredRaw = localStorage.getItem(`qos-ignored-sync-${room}`);
-  if (ignoredRaw) {
-    try {
-      const list = JSON.parse(ignoredRaw) as string[];
-      if (Array.isArray(list)) for (const p of list) ignoredForSync.add(p);
-    } catch { /* ignore */ }
-  }
+  const ignored = loadCollection(localStorage, ignoredSyncRecordSpec(room), () => [] as string[]);
+  if (ignored.status === "ok") for (const p of ignored.value) ignoredForSync.add(p);
   // Channel subscriptions (per-room).
-  const chanRaw = localStorage.getItem(`qos-channel-subs-${room}`);
-  if (chanRaw) {
-    try {
-      const list = JSON.parse(chanRaw) as string[];
-      if (Array.isArray(list)) for (const n of list) channelSubscriptions.add(n);
-    } catch { /* ignore */ }
-  }
-  // Locked notes from a previous session are orphans: their proposal state
-  // lived in memory only and is gone after reload. Release each back to the
-  // wallet so the user doesn't lose value across a refresh.
-  const lockedRaw = localStorage.getItem(`qos-locked-notes-${room}`);
-  if (lockedRaw) {
-    try {
-      const data = JSON.parse(lockedRaw) as Record<string, LockedNote>;
-      for (const lock of Object.values(data)) {
-        noteStore.set(lock.token, {
-          token: lock.token,
-          currency: lock.currency,
-          denomination: lock.denomination,
-          receivedFrom: lock.receivedFrom,
-        });
-      }
-      localStorage.removeItem(`qos-locked-notes-${room}`);
-    } catch { /* */ }
-  }
+  const chan = loadCollection(localStorage, channelSubsRecordSpec(room), () => [] as string[]);
+  if (chan.status === "ok") for (const n of chan.value) channelSubscriptions.add(n);
   // Migration: seed knownCurrencies from currencies I issue if the registry is empty.
   if (knownCurrencies.size === 0 && currencyTokens.size > 0) {
     const me = myName || "you";
@@ -1159,9 +1612,8 @@ function setStatus(state: "disconnected" | "connecting" | "connected", label: st
   if (!isUiActive()) return;
   statusDot.className = `status-dot ${state === "disconnected" ? "" : state}`;
   statusText.textContent = label;
-  statusText.style.color = state === "connected" ? "#4caf50"
-                         : state === "connecting" ? "#ff9800"
-                         : "#555";
+  // The colour comes from the scheme tokens; the state is the only thing set here.
+  statusText.dataset.state = state;
 }
 
 // "connected · N peers" — the live count lets you watch peers drop and reconnect
@@ -1398,12 +1850,91 @@ function unreachablePeers(): string[] {
   return [...peers].filter((id) => !qpeer!.isReachable(id));
 }
 
+// The time of the last mark on screen. Reset whenever the transcript is
+// repainted from empty, which renderChatLine notices for itself.
+let lastTimeMarkAt: number | null = null;
+
+function renderTimeMark(at: number): void {
+  if (!messagesEl.firstChild) lastTimeMarkAt = null;
+  if (!needsTimeMark(at, lastTimeMarkAt)) return;
+  const mark = document.createElement("div");
+  mark.className = "msg time-mark";
+  mark.textContent = timeMarkText(at, lastTimeMarkAt, Date.now());
+  mark.title = new Date(at).toLocaleString();
+  messagesEl.appendChild(mark);
+  lastTimeMarkAt = at;
+}
+
+/** Everyone this browser knows by name in the active room, us included. */
+function knownNames(): string[] {
+  const out = new Set<string>();
+  for (const n of peerNames.values()) if (n && n.trim()) out.add(n.trim());
+  for (const n of lastKnownNames.values()) if (n && n.trim()) out.add(n.trim());
+  if (myName && myName.trim()) out.add(myName.trim());
+  return [...out];
+}
+
+/**
+ * Wrap mentions of known people in `<span class="mention">` — ours as
+ * `mention me` — walking text nodes only, so markup, links and code are left
+ * alone. Returns whether we were mentioned.
+ */
+function highlightMentions(el: HTMLElement, names: string[]): boolean {
+  if (!names.length) return false;
+  const me = (myName || "").trim().toLowerCase();
+  let mentionedMe = false;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement?.closest("a, code, pre, .mention") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  const nodes: Text[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+  for (const node of nodes) {
+    const text = node.data;
+    const found = findMentions(text, names);
+    if (!found.length) continue;
+    const frag = document.createDocumentFragment();
+    let pos = 0;
+    for (const m of found) {
+      if (m.start > pos) frag.appendChild(document.createTextNode(text.slice(pos, m.start)));
+      const span = document.createElement("span");
+      const isMe = me !== "" && m.name.toLowerCase() === me;
+      if (isMe) mentionedMe = true;
+      span.className = isMe ? "mention me" : "mention";
+      span.textContent = text.slice(m.start, m.end);
+      frag.appendChild(span);
+      pos = m.end;
+    }
+    if (pos < text.length) frag.appendChild(document.createTextNode(text.slice(pos)));
+    node.replaceWith(frag);
+  }
+  return mentionedMe;
+}
+
 function renderChatLine(line: ChatLine): void {
+  if (line.at) renderTimeMark(line.at);
   const div = document.createElement("div");
   div.className = `msg${line.kind === "system" ? " system-line" : ""}`;
   if (line.pollId) {
     div.className = "msg poll-msg";
     renderPollCardInto(div, line.pollId);
+    messagesEl.appendChild(div);
+    return;
+  }
+  if (line.estimateId) {
+    div.className = "msg estimate-msg";
+    renderEstimateCardInto(div, line.estimateId);
+    messagesEl.appendChild(div);
+    return;
+  }
+  if (line.decideKey) {
+    div.className = "msg estimate-msg";
+    renderDecideCardInto(div, line.decideKey);
+    messagesEl.appendChild(div);
+    return;
+  }
+  if (line.wikiKey) {
+    div.className = "msg wiki-msg";
+    div.appendChild(buildWikiCard(line.wikiKey));
     messagesEl.appendChild(div);
     return;
   }
@@ -1434,14 +1965,51 @@ function renderChatLine(line: ChatLine): void {
     renderMedia(textEl, line.media);
   } else {
     textEl.innerHTML = renderMarkdown(line.text);
+    if (line.kind !== "system" && highlightMentions(textEl, knownNames()) && line.kind === "peer") {
+      div.classList.add("mentions-me");
+    }
+  }
+  if (line.via) {
+    div.classList.add("synced");
+    div.title = `from ${line.via}'s transcript — relayed, not signed by the author`;
   }
   div.appendChild(fromEl);
   div.appendChild(textEl);
   messagesEl.appendChild(div);
 }
 
+// Private goal output is deliberately ephemeral and plain text. It is never
+// a room ChatLine, and is discarded on room replay or identity restoration.
+function isPrivateGoalCommand(text: string): boolean {
+  return /^\/\s*goal(?:\s|$)/i.test(text.trim());
+}
+function clearPrivateGoalOutput(): void {
+  messagesEl.querySelectorAll(".private-goal-output").forEach(el => el.remove());
+}
+function showPrivateGoalOutput(text: string): void {
+  if (!isUiActive()) return;
+  const line = document.createElement("div");
+  line.className = "msg system-line private-goal-output";
+  const label = document.createElement("span");
+  label.className = "text";
+  label.textContent = text;
+  line.appendChild(label);
+  messagesEl.appendChild(line);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+  const entries = messagesEl.querySelectorAll(".private-goal-output");
+  if (entries.length > 100) entries[0].remove();
+}
+
 function addMessage(from: string, text: string, kind: "peer" | "self" | "system" = "peer", label?: string): void {
-  const line: ChatLine = { from, text, kind, label };
+  pushChatLine({ from, text, kind, label, at: Date.now() });
+}
+
+/** A conversation line — typed chat, ours or a peer's — which a joiner is handed in `sync-chat`. */
+function addChat(from: string, text: string, kind: "peer" | "self", label?: string): void {
+  pushChatLine({ from, text, kind, label, at: Date.now(), chat: true });
+}
+
+function pushChatLine(line: ChatLine): void {
   activeRoom.chatLog.push(line);
   trimChatLog(activeRoom);
   saveChat(activeRoom);
@@ -1512,10 +2080,11 @@ function renderTabs(): void {
     tab.className = "tab"
       + (isActive ? " active" : "")
       + (ctx.hasUnread && !isActive ? " unread" : "");
-    tab.title = ctx.roomId + (ctx.hasUnread && !isActive ? " (unread)" : "");
+    const named = roomNames.get(ctx.roomId);
+    tab.title = (named ?? ctx.roomId) + (ctx.hasUnread && !isActive ? " (unread)" : "");
     const label = document.createElement("span");
     label.className = "tab-label";
-    label.textContent = (ctx.hasUnread && !isActive ? "● " : "") + shortId(ctx.roomId);
+    label.textContent = (ctx.hasUnread && !isActive ? "● " : "") + roomDisplayName(ctx.roomId);
     tab.appendChild(label);
     // Only show the close button when there's more than one tab open.
     if (rooms.size > 1) {
@@ -1543,6 +2112,14 @@ function switchToRoom(roomId: string): void {
   uiActiveRoom = next;
   next.hasUnread = false;        // viewing the room clears the unread flag
   applyActiveRoomToUI();
+  refreshSuccessPanel();
+}
+
+/** Repaint the visible transcript from the active room's log. */
+function repaintChat(): void {
+  messagesEl.innerHTML = "";
+  for (const line of activeRoom.chatLog) renderChatLine(line);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
 function applyActiveRoomToUI(): void {
@@ -1561,10 +2138,7 @@ function applyActiveRoomToUI(): void {
     msgInput.disabled = true;
     sendBtn.disabled  = true;
   }
-  // Chat history replay
-  messagesEl.innerHTML = "";
-  for (const line of activeRoom.chatLog) renderChatLine(line);
-  messagesEl.scrollTop = messagesEl.scrollHeight;
+  repaintChat();
   // Sidebar lists
   renderPeers();
   renderLemmas();
@@ -1582,6 +2156,7 @@ function applyActiveRoomToUI(): void {
 function openRoomTab(roomId: string): void {
   // Idempotent: if already joined, just switch.
   if (rooms.has(roomId)) { switchToRoom(roomId); return; }
+  ensureRoomNamed(roomId);
   const ctx = createRoom(roomId);
   rooms.set(roomId, ctx);
   // Load per-room persisted state from localStorage into the new context.
@@ -1590,15 +2165,41 @@ function openRoomTab(roomId: string): void {
   switchToRoom(roomId);
 }
 
+const ideationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function stopIdeationTimer(ctx: RoomContext): void {
+  const timer = ideationTimers.get(ctx.roomId);
+  if (timer !== undefined) clearTimeout(timer);
+  ideationTimers.delete(ctx.roomId);
+}
+function scheduleIdeation(ctx: RoomContext): void {
+  stopIdeationTimer(ctx);
+  const identity = dyncapState, peer = ctx.qpeer;
+  if (!identity || !peer || !peer.isSignalingUp()) return;
+  const at = ctx.ideation.nextDeadline(identity.seed);
+  if (at === undefined) return;
+  ideationTimers.set(ctx.roomId, setTimeout(() => {
+    ideationTimers.delete(ctx.roomId);
+    if (ctx.qpeer !== peer || dyncapState !== identity || !peer.isSignalingUp()) return;
+    try { ctx.ideation.advance(identity.seed, record => peer.broadcast({kind:"ideation-record",record})); }
+    catch { /* Do not retry a refused phase transition in a tight loop. */ return; }
+    scheduleIdeation(ctx);
+  }, Math.max(0, at - Date.now())));
+}
+
 function closeRoomTab(roomId: string): void {
   if (!rooms.has(roomId)) return;
   if (rooms.size <= 1) return;   // never close the last tab
   const ctx = rooms.get(roomId)!;
+  stopIdeationTimer(ctx);
   // Tear down the connection if any.
+  void qosCommands.get(roomId)?.releaseDevices();
   if (ctx.qpeer) { ctx.qpeer.disconnect(); ctx.qpeer = null; }
   if (ctx.posixNet) { ctx.posixNet.close(); ctx.posixNet = null; }
   rooms.delete(roomId);
   saveJoinedRooms();
+  // Leaving frees the name: uniqueness is among the rooms you're in, and a
+  // name held by a room with no tab would be "taken" by something invisible.
+  setRoomName(roomId, null);
   // If we closed the visible one, pick another to activate.
   if (uiActiveRoom.roomId === roomId) {
     const next = rooms.values().next().value as RoomContext;
@@ -1633,8 +2234,8 @@ function loadRoomState(ctx: RoomContext): void {
   loadLemmas();
   loadLibrary();
   renderLibrary();
+  loadWiki();
   loadNotes();
-  loadPolls();
   loadGroups();
   loadRetracted();
   if (previousActive) setActiveRoom(previousActive);
@@ -1649,15 +2250,274 @@ function extractRoomCap(input: string): string | null {
   return m ? m[1] : null;
 }
 
-function promptJoinRoom(): void {
-  const input = prompt("Join room — paste a cap:room:… token or a share URL");
-  if (!input) return;
+/** Join a room from a pasted invite URL or raw cap:room:… token. */
+function joinRoomFromInput(input: string): boolean {
   const roomId = extractRoomCap(input);
-  if (!roomId) { alert("Couldn't find a cap:room:… token in that input"); return; }
+  if (!roomId) return false;
   // Same reasoning as /room join: a legacy (pre-Pauli-closure) cap is still a
   // real room — the public room is one — so warn rather than refuse.
   if (!validateCapability(roomId)) addMessage("", `⚠ room cap is not ZFA-closed (a legacy token?) — joining anyway: ${roomId}`, "system");
+  const note = adoptInviteName(roomId, nameFromInvite(input));
+  const suggested = tierFromInvite(input);
+  if (suggested) {
+    roomTierSuggestions.set(roomId, suggested);
+    saveRoomTierSuggestions();
+  }
   openRoomTab(roomId);
+  if (note) addMessage("", note, "system");
+  const welcome = adoptInvitePreset(roomId, input);
+  if (welcome) addMessage("", welcome, "system");
+  return true;
+}
+
+/**
+ * Ask for a room invite link in the styled dialog (no native prompt/alert).
+ * Works at every tier: the link is the whole invitation.
+ */
+function joinRoomDialog(): Promise<void> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "room-name-overlay";
+    const card = document.createElement("div");
+    card.className = "room-name-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-label", "Join a room");
+    const title = document.createElement("div");
+    title.className = "room-name-title";
+    title.textContent = "Join a room";
+    const label = document.createElement("label");
+    label.className = "room-name-label";
+    label.textContent = "Room link or capability";
+    label.htmlFor = "join-room-input";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.id = "join-room-input";
+    input.className = "room-name-input";
+    input.placeholder = "paste an invite link or cap:room:… token";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    const err = document.createElement("div");
+    err.className = "room-name-error";
+    err.setAttribute("role", "alert");
+    const row = document.createElement("div");
+    row.className = "room-name-row";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "room-name-cancel";
+    cancel.textContent = "Cancel";
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "room-name-ok";
+    ok.textContent = "Join room";
+    row.append(cancel, ok);
+    card.append(title, label, input, err, row);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+
+    const refresh = (forceError = false): boolean => {
+      const roomId = extractRoomCap(input.value);
+      ok.disabled = !roomId;
+      err.textContent = forceError && !roomId
+        ? "Paste an invite link that contains room=cap:room:…, or the cap:room:… token itself."
+        : "";
+      return !!roomId;
+    };
+
+    let done = false;
+    const close = (): void => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      resolve();
+    };
+    const submit = (): void => {
+      const value = input.value;
+      if (!refresh(true)) { input.focus(); return; }
+      close();
+      joinRoomFromInput(value);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      else if (e.key === "Enter") { e.preventDefault(); submit(); }
+    };
+    document.addEventListener("keydown", onKey, true);
+    input.addEventListener("input", () => refresh());
+    cancel.addEventListener("click", close);
+    ok.addEventListener("click", submit);
+    overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+    refresh();
+    setTimeout(() => { input.focus(); }, 0);
+  });
+}
+
+/**
+ * Ask for a room name in a modal, checking it against the names this browser
+ * already uses as it's typed. A taken name keeps the dialog open with the
+ * reason and a one-click alternative. Resolves to the accepted name, or null
+ * if cancelled. `selfRoomId` is the room being renamed (its own name is fine).
+ */
+function roomNameDialog(title: string, okLabel: string, initial = "", selfRoomId?: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "room-name-overlay";
+    const card = document.createElement("div");
+    card.className = "room-name-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    const h = document.createElement("div");
+    h.className = "room-name-title";
+    h.textContent = title;
+    const lab = document.createElement("label");
+    lab.className = "room-name-label";
+    lab.textContent = "Room name";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "room-name-input";
+    input.maxLength = ROOM_NAME_MAX + 20;   // room to type past it and be told, not silently cut
+    input.placeholder = "e.g. Design review";
+    input.value = initial;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    lab.htmlFor = input.id = "room-name-input";
+    const preview = document.createElement("div");
+    preview.className = "room-name-preview";
+    const err = document.createElement("div");
+    err.className = "room-name-error";
+    err.setAttribute("role", "alert");
+    const suggestBtn = document.createElement("button");
+    suggestBtn.type = "button";
+    suggestBtn.className = "room-name-suggest";
+    suggestBtn.hidden = true;
+    const row = document.createElement("div");
+    row.className = "room-name-row";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "room-name-cancel";
+    cancel.textContent = "Cancel";
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "room-name-ok";
+    ok.textContent = okLabel;
+    row.append(cancel, ok);
+    card.append(h, lab, input, preview, err, suggestBtn, row);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+
+    const base = `${window.location.host}${window.location.pathname}`;
+    let shownError = false;   // only complain once they've tried, or typed a duplicate
+    const refresh = (forceError = false): ReturnType<typeof checkRoomName> => {
+      const check = checkRoomName(input.value, roomNames, selfRoomId);
+      const slug = slugify(input.value);
+      preview.textContent = slug ? `address: ${base}#/${slug}` : "";
+      // A duplicate is said as soon as it's typed; anything else (empty, too
+      // long) only once they've tried to submit, so the dialog doesn't open scolding.
+      if (forceError) shownError = true;
+      const say = !check.ok && (shownError || !!check.suggestion);
+      err.textContent = !check.ok && say ? check.error : "";
+      if (!check.ok && check.suggestion) {
+        suggestBtn.hidden = false;
+        suggestBtn.textContent = `Use “${check.suggestion}” instead`;
+        suggestBtn.dataset.name = check.suggestion;
+      } else {
+        suggestBtn.hidden = true;
+      }
+      ok.disabled = !check.ok;
+      return check;
+    };
+
+    let done = false;
+    const close = (result: string | null): void => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      resolve(result);
+    };
+    const submit = (): void => {
+      const check = refresh(true);
+      if (check.ok) close(check.name);
+      else input.focus();
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") { e.preventDefault(); close(null); }
+      else if (e.key === "Enter") { e.preventDefault(); submit(); }
+    };
+    document.addEventListener("keydown", onKey, true);
+    input.addEventListener("input", () => refresh());
+    suggestBtn.addEventListener("click", () => {
+      input.value = suggestBtn.dataset.name ?? input.value;
+      refresh();
+      input.focus();
+    });
+    cancel.addEventListener("click", () => close(null));
+    ok.addEventListener("click", submit);
+    overlay.addEventListener("click", (e) => { if (e.target === overlay) close(null); });
+    refresh();
+    setTimeout(() => { input.focus(); input.select(); }, 0);
+  });
+}
+
+/// Mint a fresh room capability under a chosen name and open it as a tab. A
+/// room is a bearer capability, so this is local generation only; inviting
+/// someone still means sharing the link (which carries the name along).
+function createNamedRoom(name: string): string {
+  const roomId = generateCapability("room");
+  setRoomName(roomId, name);     // before opening, so the first hash sync has the slug
+  openRoomTab(roomId);
+  return roomId;
+}
+
+async function newRoomTab(): Promise<void> {
+  const name = await roomNameDialog("New room", "Create room");
+  if (!name) return;
+  createNamedRoom(name);
+  addMessage("", `created room “${name}” — use Copy invite link to bring someone in`, "system");
+}
+
+/** Rename a joined room (the active one by default). */
+function renameRoom(roomId: string, name: string): void {
+  setRoomName(roomId, name);
+  renderTabs();
+  if (roomId === activeRoom.roomId) { syncRoomHash(); updateShareLink(); }
+}
+
+/**
+ * The address bar changed without a reload — someone typed a `#/slug`, or
+ * pasted an invite link into this tab. Open or switch to that room; the hash
+ * is then rewritten to the room's own form (which hides the cap again).
+ */
+function onRoomHashChange(): void {
+  // Switching the room rewrites the address; retain the actual incoming invite.
+  const incomingHref = window.location.href;
+  const { slug, params } = parseRoomHash(window.location.hash);
+  const cap = params.get("room");
+  if (cap && cap.startsWith("cap:room:")) {
+    const note = adoptInviteName(cap, nameFromInvite(incomingHref));
+    if (!validateCapability(cap)) addMessage("", `⚠ room cap is not ZFA-closed (a legacy token?) — joining anyway: ${cap}`, "system");
+    openRoomTab(cap);
+    const suggested = tierFromInvite(incomingHref);
+    if (suggested) {
+      roomTierSuggestions.set(cap, suggested);
+      saveRoomTierSuggestions();
+    }
+    if (note) addMessage("", note, "system");
+    const welcome = adoptInvitePreset(cap, incomingHref);
+    updateShareLink();
+    if (welcome) addMessage("", welcome, "system");
+  } else if (slug) {
+    const target = findRoomBySlug(slug, roomNames);
+    if (target && rooms.has(target)) switchToRoom(target);
+    else addMessage("", `no room called “${slug}” in this browser — an invite link carries the room capability, a name alone can't open one`, "system");
+  }
+  syncRoomHash();
+}
+
+function setTabMenuOpen(open: boolean): void {
+  tabMenuEl.hidden = !open;
+  tabAddBtn.setAttribute("aria-expanded", String(open));
+  if (open) tabNewBtn.focus();
 }
 
 function renderRoomProcess(): void {
@@ -1760,6 +2620,12 @@ function renderPeers(): void {
     li.addEventListener("click", () => insertRef(id));
     peerList.appendChild(li);
   }
+  // Ask exists at every tier, but only while an agent is actually here. CSS
+  // keys off this attribute; a sticky peerAgents entry for a departed agent is
+  // filtered out by the live `peers` roster.
+  const agentLive = [...peerAgents.keys()].some((id) => peers.has(id));
+  document.documentElement.dataset.agentLive = agentLive ? "yes" : "no";
+  palette?.refresh();
   renderRoomProcess();
 }
 
@@ -1851,26 +2717,52 @@ const mediaKindFor = (mime: string): MediaKind =>
   mime.startsWith("image/") ? "image" : mime.startsWith("audio/") ? "audio"
   : mime.startsWith("video/") ? "video" : "file";
 
+/** Re-evaluate pack/content visibility after a render changed what exists. */
+function syncFeatureVisibility(): void {
+  applyExperienceToDocument(experience);
+}
+
 function renderLemmas(): void {
   if (!isUiActive()) return;
-  lemmaCountEl.textContent = String(lemmaStore.size);
+  // Simple calls this list "Decisions" and shows only what was recorded as a
+  // decision — no @handles, twists, caps or hex. Advanced/Expert see every
+  // lemma, with the technical detail in the tooltip.
+  const simple = experience.tier === "simple";
+  const ordered = [...lemmaStore.entries()]
+    .filter(([, entry]) => !simple || entry.decision)
+    .sort((a, b) => Number(!!a[1].event) - Number(!!b[1].event));
+  const reviews = [...activeRoom.consent.reviewEntries()];
+  lemmaCountEl.textContent = String(ordered.length + reviews.length);
   lemmaListEl.innerHTML = "";
-  // Named claims first, then discovered closures (/search events) — both are
-  // lemmas, but a room's vocabulary reads better with the authored ones on top.
-  const ordered = [...lemmaStore.entries()].sort((a, b) => Number(!!a[1].event) - Number(!!b[1].event));
+  for (const [id] of reviews) {
+    const li = document.createElement("li");
+    li.appendChild(reviewSummary(id, true));
+    lemmaListEl.appendChild(li);
+  }
   for (const [name, entry] of ordered) {
     const li = document.createElement("li");
     li.className = "row-item";
     const label = document.createElement("span");
-    const shortText = entry.text && entry.text.length > 40 ? entry.text.slice(0, 39) + "…" : entry.text;
-    label.textContent = (entry.event ? "⌁ " : "") + lemmaRefStr(name) + (shortText ? ` — “${shortText}”` : "");
-    label.className = "row-label";
-    label.addEventListener("click", () => insertRef(lemmaRefStr(name)));
-    li.title = `${lemmaRefStr(name)}${entry.text ? `  “${entry.text}”` : ""}${entry.event ? "  (closure discovered by /search)" : ""}\n${entry.twists}${entry.cap ? `  cap: ${entry.cap}` : ""}  (by ${entry.who})`;
+    if (simple) {
+      const text = entry.text ?? name;
+      label.textContent = text;
+      label.className = "row-label";
+      label.addEventListener("click", () => { msgInput.value = text; msgInput.focus(); });
+      li.title = text;
+    } else {
+      const shortText = entry.text && entry.text.length > 40 ? entry.text.slice(0, 39) + "…" : entry.text;
+      label.textContent = (entry.event ? "⌁ " : "") + lemmaRefStr(name) + (shortText ? ` — “${shortText}”` : "");
+      label.className = "row-label";
+      label.addEventListener("click", () => insertRef(lemmaRefStr(name)));
+      li.title = `${lemmaRefStr(name)}${entry.text ? `  “${entry.text}”` : ""}${entry.event ? "  (closure discovered by /search)" : ""}\n${entry.twists}${entry.cap ? `  cap: ${entry.cap}` : ""}  (by ${entry.who})`;
+    }
     li.appendChild(label);
-    appendRemoveBtn(li, "forget this lemma", () => forgetLemma(name));
+    appendRemoveBtn(li, simple ? "forget this decision" : "forget this lemma", () => forgetLemma(name));
     lemmaListEl.appendChild(li);
   }
+  const block = lemmaListEl.closest("[data-feature]");
+  block?.setAttribute("data-has-content", (ordered.length + reviews.length) ? "true" : "false");
+  syncFeatureVisibility();
 }
 
 function renderNotes(): void {
@@ -1925,6 +2817,10 @@ function renderNotes(): void {
     appendRemoveBtn(li, "delete this note (destroys its value)", () => forgetNote(n.token));
     noteListEl.appendChild(li);
   }
+  // Inbound value is never hidden by an off pack: content reveals the block.
+  currencyListEl.closest("[data-feature]")?.setAttribute("data-has-content", knownCurrencies.size ? "true" : "false");
+  noteListEl.closest("[data-feature]")?.setAttribute("data-has-content", noteStore.size ? "true" : "false");
+  syncFeatureVisibility();
 }
 
 // ---------------------------------------------------------------------------
@@ -2156,6 +3052,7 @@ function pickFreeNote(currency: string, N: number): NoteEntry | null {
 }
 
 function detachFromFree(chosen: NoteEntry, N: number): { outgoing: string; change: NoteEntry | null } | null {
+  if (!validateCapability(chosen.token)) return null;
   if (chosen.denomination === N) {
     noteStore.delete(chosen.token);
     return { outgoing: chosen.token, change: null };
@@ -2163,6 +3060,7 @@ function detachFromFree(chosen: NoteEntry, N: number): { outgoing: string; chang
   const split = splitNote(chosen.token, N);
   if (!split) return null;
   const [paid, changeTok] = split;
+  if (noteStore.has(paid) || noteStore.has(changeTok) || lockedNotes.has(paid) || lockedNotes.has(changeTok)) return null;
   const change: NoteEntry = { token: changeTok, currency: chosen.currency, denomination: chosen.denomination - N };
   noteStore.delete(chosen.token);
   noteStore.set(changeTok, change);
@@ -2263,7 +3161,7 @@ function applyCommit(state: ProposalState, commitRows: CommitRow[]): boolean {
 // log, session log, input history, or a room broadcast. Self-contained inline
 // styles (no CSS-class dependency); resolves to the field values in order, or
 // null if cancelled. Password fields are masked (type=password).
-interface SecureField { label: string; type: "password" | "text" | "textarea"; placeholder?: string; value?: string }
+interface SecureField { label: string; type: "password" | "text" | "textarea" | "date"; placeholder?: string; value?: string }
 /**
  * Ask yes or no without stopping the page.
  *
@@ -2273,26 +3171,30 @@ interface SecureField { label: string; type: "password" | "text" | "textarea"; p
  * the app having died. It was doing that in front of a deploy, which is the
  * worst place for it: the moment someone is deciding whether to spend phlo.
  */
-function confirmDialog(title: string, body: string, okLabel = "OK"): Promise<boolean> {
+function confirmDialog(title: string, body: string, okLabel = "OK", buttonOnly = false): Promise<boolean> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
-    overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px";
+    overlay.className = "qos-dialog-overlay";
+    overlay.dataset.confirmDialog = "true";
     const card = document.createElement("div");
-    card.style.cssText = "background:#1b1d23;color:#e8e8ea;border:1px solid #3a3d46;border-radius:10px;max-width:440px;width:100%;padding:18px 18px 14px;box-shadow:0 8px 40px rgba(0,0,0,.5);font:14px/1.5 system-ui,sans-serif";
+    card.className = "qos-dialog";
     const h = document.createElement("div");
     h.textContent = title;
-    h.style.cssText = "font-weight:600;font-size:15px;margin-bottom:8px";
+    h.className = "qos-dialog-title";
     const p = document.createElement("div");
     p.textContent = body;
-    p.style.cssText = "font-size:13px;opacity:.85;white-space:pre-wrap;margin-bottom:14px";
+    p.className = "qos-dialog-body";
+    p.style.whiteSpace = "pre-wrap";
+    p.style.maxHeight = "55vh";
+    p.style.overflow = "auto";
     const row = document.createElement("div");
-    row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
+    row.className = "qos-dialog-row";
     const cancel = document.createElement("button");
     cancel.textContent = "Cancel";
-    cancel.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 14px;cursor:pointer";
+    cancel.className = "qos-dialog-secondary";
     const ok = document.createElement("button");
     ok.textContent = okLabel;
-    ok.style.cssText = "background:#3b6ef5;color:#fff;border:none;border-radius:6px;padding:7px 14px;cursor:pointer;font-weight:600";
+    ok.className = "qos-dialog-primary";
     row.append(cancel, ok);
     card.append(h, p, row);
     overlay.appendChild(card);
@@ -2306,52 +3208,68 @@ function confirmDialog(title: string, body: string, okLabel = "OK"): Promise<boo
       overlay.remove();
       resolve(answer);
     };
+    const isTop = (): boolean => {
+      const dialogs = document.querySelectorAll('[data-confirm-dialog="true"]');
+      return dialogs[dialogs.length - 1] === overlay;
+    };
     const onKey = (e: KeyboardEvent): void => {
+      if (!isTop()) return;
       if (e.key === "Escape") { e.preventDefault(); close(false); }
-      else if (e.key === "Enter") { e.preventDefault(); close(true); }
+      else if (e.key === "Enter") {
+        if (buttonOnly) {
+          // Let native keyboard activation of the focused button work. An
+          // unrelated Enter (including in the chat input) is not approval.
+          if (e.target !== ok && e.target !== cancel) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
+          return;
+        }
+        e.preventDefault(); close(true);
+      }
     };
     document.addEventListener("keydown", onKey, true);
-    cancel.addEventListener("click", () => close(false));
-    ok.addEventListener("click", () => close(true));
-    overlay.addEventListener("click", (e) => { if (e.target === overlay) close(false); });
-    setTimeout(() => ok.focus(), 0);
+    cancel.addEventListener("click", () => { if (isTop()) close(false); });
+    ok.addEventListener("click", () => { if (isTop()) close(true); });
+    overlay.addEventListener("click", (e) => { if (isTop() && e.target === overlay) close(false); });
+    setTimeout(() => { if (isTop()) (buttonOnly ? cancel : ok).focus(); }, 0);
   });
 }
 
 function secureDialog(title: string, fields: SecureField[], submitLabel = "OK"): Promise<string[] | null> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
-    overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px";
+    overlay.className = "qos-dialog-overlay";
     const card = document.createElement("div");
-    card.style.cssText = "background:#1b1d23;color:#e8e8ea;border:1px solid #3a3d46;border-radius:10px;max-width:440px;width:100%;padding:18px 18px 14px;box-shadow:0 8px 40px rgba(0,0,0,.5);font:14px/1.5 system-ui,sans-serif";
+    card.className = "qos-dialog";
     const h = document.createElement("div");
     h.textContent = title;
-    h.style.cssText = "font-weight:600;font-size:15px;margin-bottom:12px";
+    h.className = "qos-dialog-title";
     card.appendChild(h);
 
     const inputs: (HTMLInputElement | HTMLTextAreaElement)[] = [];
     for (const f of fields) {
       const lab = document.createElement("label");
       lab.textContent = f.label;
-      lab.style.cssText = "display:block;font-size:12px;opacity:.8;margin:8px 0 4px";
+      lab.className = "qos-dialog-label";
       card.appendChild(lab);
       const el = document.createElement(f.type === "textarea" ? "textarea" : "input") as HTMLInputElement | HTMLTextAreaElement;
       if (f.type !== "textarea") (el as HTMLInputElement).type = f.type;
       if (f.placeholder) el.placeholder = f.placeholder;
       if (f.value) el.value = f.value;
-      el.style.cssText = "width:100%;box-sizing:border-box;background:#0f1013;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:8px 10px;font:13px/1.4 ui-monospace,monospace" + (f.type === "textarea" ? ";min-height:70px;resize:vertical" : "");
+      el.className = f.type === "textarea" ? "qos-dialog-textarea" : "qos-dialog-input";
       card.appendChild(el);
       inputs.push(el);
     }
 
     const btnRow = document.createElement("div");
-    btnRow.style.cssText = "display:flex;gap:8px;justify-content:flex-end;margin-top:14px";
+    btnRow.className = "qos-dialog-row";
     const cancelBtn = document.createElement("button");
     cancelBtn.textContent = "Cancel";
-    cancelBtn.style.cssText = "background:#2a2d35;color:#e8e8ea;border:1px solid #3a3d46;border-radius:6px;padding:7px 14px;cursor:pointer";
+    cancelBtn.className = "qos-dialog-secondary";
     const okBtn = document.createElement("button");
     okBtn.textContent = submitLabel;
-    okBtn.style.cssText = "background:#3b6ef5;color:#fff;border:none;border-radius:6px;padding:7px 14px;cursor:pointer;font-weight:600";
+    okBtn.className = "qos-dialog-primary";
     btnRow.appendChild(cancelBtn);
     btnRow.appendChild(okBtn);
     card.appendChild(btnRow);
@@ -3533,7 +4451,99 @@ function runChainChannel(parts: string[], rawRest: string, sys: (t: string) => v
   }
 }
 
-function handleCommand(raw: string): string[] {
+// ---- agent ownership and fork grants (/agent grant · grants · revoke · fork) ----
+const sys = (text: string) => addMessage("", text, "system");
+// One owner capability per browser: every agent added from here carries it
+// (QOS_AGENT_OWNER), so this browser can ask any of them for a fork grant.
+const AGENT_OWNER_KEY = "qos-agent-owner";
+function agentOwnerCap(create: boolean): string | null {
+  try {
+    const have = localStorage.getItem(AGENT_OWNER_KEY);
+    if (have && OWNER_TOKEN_RE.test(have)) return have;
+    if (!create) return null;
+    const fresh = generateCapability("owner");
+    localStorage.setItem(AGENT_OWNER_KEY, fresh);
+    return fresh;
+  } catch {
+    return create ? generateCapability("owner") : null;   // no storage: owner for this line only
+  }
+}
+/** Agents we asked something, and until when an answer is expected — an unasked reply is ignored. */
+const pendingAgentCtl = new Map<string, number>();
+function pickAgentFor(which?: string): { peerId: string } | { error: string } {
+  const present = [...peerAgents].filter(([id]) => peers.has(id));
+  if (!present.length) return { error: "no AI agent is in this room right now" };
+  if (which) {
+    const t = liveAgentTarget(present, peerNames, which);
+    return t ? { peerId: t.peerId } : { error: `no agent "${which}" here — /agent lists them` };
+  }
+  if (present.length > 1) return { error: `${present.length} agents here — say which: ${present.map(([id, r]) => `${r} (${peerLabel(id)})`).join(", ")}` };
+  return { peerId: present[0][0] };
+}
+function onAgentCtlReply(from: string, d: Record<string, unknown>): void {
+  const until = pendingAgentCtl.get(from);
+  if (!until || until < Date.now()) return;
+  pendingAgentCtl.delete(from);
+  const who = peerLabel(from);
+  const text = String(d.text ?? "").slice(0, 2000);
+  if (!d.ok) { sys(`✗ ${who}: ${text}`); return; }
+  const token = typeof d.token === "string" && FORK_TOKEN_RE.test(d.token) ? d.token : null;
+  if (d.op === "grant" && token) {
+    const line = `/agent fork ${token}`;
+    sys(`✓ ${who}: ${text}`);
+    sys("Give this line to whoever should have a copy; they paste it in their own room:");
+    sys("```\n" + (hideRoom ? maskCap(line, token) : line) + "\n```");
+    navigator.clipboard?.writeText(line).then(() => sys("✓ copied to your clipboard"), () => {});
+    sys(`  The copy brings ${who}'s role and skills, not this room's memory. It runs on that agent's computer and AI account. `
+      + `/agent revoke ${String(d.id ?? "")} stops new copies; add stop to remove the running ones.`);
+    return;
+  }
+  sys(`${who}:`);
+  for (const l of text.split("\n")) sys(`  ${l}`);
+}
+let lastRoleControlAt = 0;
+async function sendRoleControl(ctx: RoomContext, peer: string, owner: string,
+  command: { op: string; action?: string; minutes?: number; reason?: string }): Promise<void> {
+  const at = lastRoleControlAt = Math.max(Date.now(), lastRoleControlAt + 1);
+  const request = { ...command, at, kind: "agent-ctl" };
+  const ownerKey = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(owner));
+  const key = await crypto.subtle.importKey("raw", ownerKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, roleControlBytes(ctx.roomId, peer, request) as BufferSource);
+  const proof = Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, "0")).join("");
+  pendingAgentCtl.set(peer, Date.now() + 30_000);
+  if (!ctx.qpeer?.send(peer, { ...request, proof })) {
+    pendingAgentCtl.delete(peer);
+    throw new Error("The agent could not be reached. Try again when it reconnects.");
+  }
+}
+
+/** Ask the agent behind a fork grant for a copy of itself in the active room. */
+function forkAgentHere(token: string, name?: string): void {
+  const room = activeRoom;
+  const say = (t: string) => { const prev = activeRoom; setActiveRoom(room); try { sys(t); } finally { setActiveRoom(prev); } };
+  let done = false;
+  // The grant is a room capability: the agent listens in the room it names, so
+  // joining it for a moment is how a request reaches the agent from here.
+  const tp: QOSPeer = new QOSPeer({
+    signalingUrl: room.signalingUrl, roomId: token, peerId: generateCapability("peer"), iceServers: [],
+    onPeerReady: (id) => { tp.send(id, { kind: "fork-request", room: room.roomId, signal: room.signalingUrl, ...(name ? { name } : {}) }); },
+    onMessage: (_from, data) => {
+      const d = data as Record<string, unknown> | null;
+      if (done || !d || d.kind !== "fork-reply") return;
+      done = true; clearTimeout(timer); tp.disconnect();
+      say(d.ok ? `✓ ${String(d.text ?? "")}` : `✗ ${String(d.text ?? "")}`);
+    },
+  });
+  const timer = setTimeout(() => {
+    if (done) return;
+    done = true; tp.disconnect();
+    say("✗ no answer from the agent behind that grant — its computer may be off, or the grant revoked.");
+  }, 20_000);
+  say("asking the agent behind that grant for a copy in this room… (its owner's agent will hold this room's link, like any member)");
+  void tp.connect().catch(() => { if (!done) { done = true; clearTimeout(timer); say("✗ couldn't connect to ask"); } });
+}
+
+function handleCommand(raw: string, commandOptions: { directInput?: boolean; recordId?: (id: string) => void } = {}): string[] {
   const body = raw.slice(1).trim();
   const parts = body.split(/\s+/);
   const cmd = parts[0].toLowerCase();
@@ -3541,74 +4551,52 @@ function handleCommand(raw: string): string[] {
   // collapsed to single spaces. A multi-line one keeps its lines: joining them
   // would put a rholang `//` comment and the rest of the program on one line,
   // commenting out everything after it.
-  const arg = body.includes("\n")
+  // Shell quoting is semantic: do not collapse internal spaces before lexing.
+  const arg = body.includes("\n") || cmd === "sh" || cmd === "spawn" || cmd === "pkg" || cmd === "svc"
     ? body.slice(cmd.length).replace(/^[^\S\n]+/, "")
     : parts.slice(1).join(" ");
   const lines: string[] = [];
-  const sys = (text: string) => { addMessage("", text, "system"); lines.push(text); };
+  const sys = (text: string) => {
+    if (cmd === "goal") {
+      showPrivateGoalOutput(text);
+      return; // Don't return private results to room automation callers.
+    }
+    addMessage("", text, "system"); lines.push(text);
+  };
 
   switch (cmd) {
-    case "help": {
-      const topic = arg.trim().replace(/^\//, "").toLowerCase();
-      if (topic) {
-        const detail = CMD_HELP[topic];
-        if (detail) { sys(`/${topic}:`); for (const l of detail) sys("  " + l); }
-        else sys(`no help for '/${topic}' — type /help for the full list`);
+    case "bridge": {
+      const action = arg.trim().toLowerCase() || "status";
+      if (action !== "on" && action !== "off" && action !== "status") {
+        sys("usage: /bridge on | off | status");
         break;
       }
-      sys("QLF slash commands:  (click a command, or type /help <command>, for details)");
-      for (const l of [
-        "  /help            — show this help",
-        "  /id              — your peer ID and ZFA proof",
-        "  /name [your name] — set the display name peers see (blank shows it)",
-        "  /password [show] — password-protect your identity (+ publish to your groups)",
-        "  /login [handle]  — restore a former identity (from a group, or a recovery string)",
-        "  /cap [label]     — generate a new ZFA capability",
-        "  /grant [label]   — generate and share a ZFA capability token",
-        "  /zfa [token]     — validate a capability token",
-        "  /braket <state>  — evaluate bra-ket (states: 0 1 + - i -i)",
-        "  /qucalc [twists] — evaluate RhoQuCalc twist sequence",
-        "  /conj <twists>   — Hermitian adjoint (reverse + parity-flip); flags self-adjoint",
-        "  /freq [n|twists] — ZFA frequency spectrum; C(2n,n) arrangements at level n",
-        "  /qlf-action <tw> — propose a history string for the room to verify",
-        "  /zfa-check <tw>  — verify ZFA closure locally (count-balanced ∧ pauli-closed)",
-        "  /coupling [tw …] — was the room's closure shared, or several side by side?",
-        "  /search [pos]    — the admissible next closures from a QuCalc position (computed locally)",
-        "  /solve [pos]     — pick the one closure the substrate takes (least free action); residual if none",
-        "  /estimate [sub]  — group numeric estimate: new <q> · <number> · status · close (median)",
-        "  /dump            — summary of all logic shared this session",
-        "  /lemma           — list named lemmas",
-        "  /lemma <claim>   — register a claim; mark the handle: /lemma All men are @mortal  →  @mortal",
-        "  /lemma <c> | <tw> — with explicit twists (else auto-allocated from the handle)",
-        "  /request <n>     — request @n from whoever holds it",
-        "  /pass <n> <peer> — transfer @n directly to a named peer",
-        "  /note [sub]      — promissory notes (declare|grant [| terms]|pass|redeem|terms|accept|split|merge|balance)",
-        "  /rdv [sub]       — n-party atomic rendezvous (swap|accept|reject|abort|list)",
-        "  /poll [sub]      — group vote: new <q> [| seeds] [ranked] · add <opt> · vote · status · lock · close · remove · list",
-        "  /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list",
-        "  /gov <sub>       — liquid-democracy groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · uri · say · status",
-        "  /dyncap [sub]    — hash-only dynamic capabilities (status|peers)",
-        "  /qos [sub]       — named QOS processes: start · status · suspend · resume · terminate",
-        "  /ps              — QOS process table (pid · name · state · owner)",
-        "  /kill <name|id>  — terminate a process you own (owner-only alias)",
-        "  /goal [sub]      — private personal goals: add · list · done · review · share",
-        "  /ask <question>  — ask the room's AI agent (facilitator first; reports if none is present)",
-        "  /probe [sub]     — discrepancy probe window state (status|clear)",
-        "  /room [sub]      — multi-room tabs (list|join <cap>|leave|ref)",
-        "  /share <sel> to <room>  — bridge a lemma/chat/note into another tab",
-        "  /channel [sub]   — tagged messages (listen|unlisten|send <name> <text>|list)",
-        "  /render          — animate this room (perspectives, closures, groups)",
-        "  /script <c1>;…   — sequential command chain (// to skip a segment)",
-        "  /persist [sub]   — agreed-replication of public state (@lemma|currency …)",
-        "  /rholang locker  — your names and identity on chain: locker · register · bind · resolve · record · grant",
-        "  /macro [sub]     — write a +command: define · list · show · find · echo (a body of / commands, or of rholang)",
-        "  +name <args>     — run a command somebody here defined (++text to send a literal + line)",
-        "  /rhoqu <src>     — RhoQu macro: process/new/parallel/call → /commands",
-        "  /rholang <sub>   — run rholang on rnode: eval · deploy · echo · read · status · config (multi-line, end with a blank line)",
-        "  @name in args    — expand named lemma (e.g. /qucalc @major @minor)",
-        "  [multi word]      — a spaced name: /lemma [all men are mortal]  ·  cite as @[all men are mortal]",
-        "  //message        — send a message starting with /",
-      ]) sys(linkifyHelp(l));
+      if (!qpeer) { sys("not connected — connect first"); break; }
+      // The bridge peer is a room member: it watches for this exact line and
+      // does not relay it as chat. Everyone else just sees the control line.
+      qpeer.broadcast({ kind: "chat", text: `/bridge ${action}` });
+      sys(action === "status"
+        ? "→ asked the room's bridge for its status"
+        : `→ asked the room's bridge to turn ${action}`);
+      break;
+    }
+    case "help": {
+      const rawTopic = arg.trim().replace(/^\//, "");
+      const all = /^(--all|all)$/i.test(rawTopic);
+      const topic = all ? "" : rawTopic.toLowerCase();
+      if (topic) {
+        const detail = CMD_HELP[topic];
+        if (detail) {
+          sys(`/${topic}:`);
+          for (const l of detail) sys("  " + l);
+          if (!commandVisible(topic, experience)) {
+            sys(`  (not listed in ${tierLabel(experience.tier)} — available at a higher Experience; this is the escape hatch)`);
+          }
+        } else sys(`no help for '/${topic}' — type /help for the full list`);
+        break;
+      }
+      sys(all ? "Every command:" : `Commands in ${tierLabel(experience.tier)}:  (click one, or type /help <command>, for details)`);
+      for (const l of helpLines(experience, all)) sys(linkifyHelp(l));
       break;
     }
 
@@ -3638,13 +4626,14 @@ function handleCommand(raw: string): string[] {
       myNameEl.value = myName;
       localStorage.setItem("qos-name", myName);
       renderPeers();
-      if (qpeer) signedBroadcast({ kind: "name", name: myName });
+      if (qpeer) signedBroadcast({ kind: "name", name: myName, qosRecovery: 1 });
       sys(`✓ name set to "${myName}"`);
       break;
     }
 
     case "cap": {
       const label = arg || "cap";
+      if (label.includes(":")) { sys("capability labels cannot contain ':'"); break; }
       const token = generateCapability(label);
       const tw = tokenTwists(token)!;
       const { pos, neg } = twistStats(tw);
@@ -3655,6 +4644,7 @@ function handleCommand(raw: string): string[] {
 
     case "grant": {
       const label = arg || "cap";
+      if (label.includes(":")) { sys("capability labels cannot contain ':'"); break; }
       const token = generateCapability(label);
       const tw = tokenTwists(token)!;
       const { pos, neg } = twistStats(tw);
@@ -3669,6 +4659,85 @@ function handleCommand(raw: string): string[] {
       break;
     }
 
+    case "evidence": {
+      if (!dyncapState) { sys("Room identity is still loading."); break; }
+      const ctx = activeRoom;
+      ctx.evidence.handle(arg, dyncapState.seed,
+        record => ctx.qpeer?.broadcast({ kind: "deliberation-evidence", record }), sys,
+        author => {
+          const lines: string[] = [];
+          for (const g of ctx.groupStore.values()) {
+            const m = Object.values(g.members).find(m => m.roomKey === author);
+            if (!m) continue;
+            const level = trustLevels(g)[m.peerId] ?? 0;
+            lines.push("Current group-scoped trust attestation: " + g.name + " (" + g.id + "), level " + level + "; not evidence of truth");
+            for (const [rater, ratings] of Object.entries(g.trustRatings ?? {})) {
+              const rating = ratings[m.peerId];
+              if (rating !== undefined) lines.push("Current rating in group " + g.id + " by " + rater + ": " + rating + "; scoped attestation, not evidence of truth");
+            }
+          }
+          return lines;
+        });
+      break;
+    }
+
+    case "consent": {
+      if (!dyncapState) { sys("Room identity is still loading."); break; }
+      const ctx = activeRoom;
+      const out = decideSay(sys);
+      ctx.consent.handle(arg, dyncapState.seed,
+        record => { out.published = true; ctx.qpeer?.broadcast({ kind: "consent-record", record }); }, out.say);
+      out.flush();
+      syncDecideCards();
+      refreshDecideCards();
+      break;
+    }
+
+    case "ideate": {
+      if (!dyncapState) { sys("Room identity is still loading."); break; }
+      const ctx = activeRoom;
+      const out = decideSay(sys);
+      if (/^forecast(?:\s|$)/.test(arg.trim())) {
+        const raw = arg.trim().split(/\s+/).slice(1).join(" ");
+        const mode = parseForecastMode(raw);
+        if (!raw) {
+          sys(`Forecast preference for rounds you open: ${forecastModeFor(ctx.roomId)}. Use /ideate forecast off | ask | required to change it.`);
+        } else if (!mode) {
+          sys("Choose forecast mode off, ask or required.");
+        } else {
+          const saved = setRoomForecast(ctx.roomId, mode);
+          updateShareLink();
+          sys(`Forecast preference for this room: ${mode}${saved ? "." : " (this session only; storage refused)."} It does not bind other participants.`);
+        }
+        break;
+      }
+      const opening = /^open(?:\s|$)/.test(arg.trim());
+      let prediction: string | undefined;
+      if (opening) {
+        const mode = forecastModeFor(ctx.roomId);
+        const choice = chooseOpeningForecast(mode, () => prompt(
+          "What do you predict will happen? Saved privately before opening. " +
+          (mode === "required" ? "A nonblank prediction is required by your selected preference. Cancel to stop." :
+            "Optional: leave blank or cancel to open without a prediction.")));
+        if (!choice.open) { sys("Round not opened: your selected forecast mode requires a prediction."); break; }
+        prediction = choice.prediction;
+      }
+      ctx.ideation.handle(arg, dyncapState.seed,
+        record => {
+          // Advancing an older deadline must not hide any refused opening.
+          if (!opening || record.data.kind === "open") out.published = true;
+          ctx.qpeer?.broadcast({ kind: "ideation-record", record });
+        },
+        (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say, Date.now(), prediction);
+      out.flush();
+      scheduleIdeation(ctx);
+      // Starting a round makes this a Decide-together room: its invite links say so.
+      if (out.published && /^open\b/.test(arg.trim()) && setRoomPreset(ctx.roomId, "decide")) updateShareLink();
+      syncDecideCards();
+      refreshDecideCards();
+      break;
+    }
+
     case "poll": {
       const sub = (parts[1] ?? "").toLowerCase();
       if (!sub || sub === "list") {
@@ -3678,7 +4747,7 @@ function handleCommand(raw: string): string[] {
         } else {
           sys(`polls (${pollStore.size}):`);
           for (const p of [...pollStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
-            sys(`  ${p.status === "open" ? "●" : "✓"} ${p.id}  "${p.question}"  [${p.method}]  ${p.options.length} options · ${Object.keys(p.ballots).length} ballots`);
+            sys(`  ${projectPollListLine(p)}`);
           }
         }
         break;
@@ -3692,7 +4761,8 @@ function handleCommand(raw: string): string[] {
         const question = (bar < 0 ? rest : rest.slice(0, bar)).trim();
         const options = bar < 0 ? [] : rest.slice(bar + 1).split(",").map((s) => s.trim()).filter(Boolean);
         if (!question) { sys("a poll needs a question: /poll new <question> [| seed options] [ranked]"); break; }
-        createPoll(question, options, method);
+        const poll = createPoll(question, options, method);
+        commandOptions.recordId?.(poll.id);
         sys(`poll created: "${question}" [${method}]${options.length ? ` — ${options.length} seed options` : " — open for nominations (use /poll add … or the card's add box)"}`);
         break;
       }
@@ -3734,8 +4804,8 @@ function handleCommand(raw: string): string[] {
         if (sub === "remove" || sub === "delete") { forgetPoll(poll); break; }
         if (sub === "lock") { lockNominations(poll); sys(`nominations locked for "${poll.question}"`); break; }
         if (sub === "close") {
-          closePoll(poll);
-          if (poll.status === "closed" && poll.result) sys(`closed "${poll.question}" — ${summarizeWinners(poll, poll.result)}`);
+          const closed = closePoll(poll);
+          if (closed.status === "closed" && closed.result) sys(`closed "${closed.question}" — ${summarizeWinners(closed, closed.result)}`);
           break;
         }
         const counts = liveCounts(poll);
@@ -3766,8 +4836,10 @@ function handleCommand(raw: string): string[] {
       }
       if (gsub === "new") {
         if (!grest) { sys("usage: /gov new <group name>"); break; }
+        if (!dyncapState || grest.length > 240) { sys("Use a group name of up to 240 characters after your identity loads."); break; }
+        if (!myPeerId()) { sys("Join a room before creating a group."); break; }
         const ng = createGroup(grest);
-        sys(`🏛 created group “${ng.name}” — you are admin. /gov member add <peer>, /gov issue <title>, /gov vote …`);
+        sys(`🏛 created group “${ng.name}” — you are admin. /gov member invite <peer>, /gov issue <title>, /gov vote …`);
         showGroupCard(ng);
         break;
       }
@@ -3805,16 +4877,7 @@ function handleCommand(raw: string): string[] {
         break;
       }
       if (gsub === "member") {
-        const op = (gParts[1] || "").toLowerCase();
-        if (op === "add" || op === "remove") {
-          if (!isAdmin(g, meId, meAnchor)) { sys("only an admin can manage members"); break; }
-          const pid = gParts[2] ? findPeerByName(gParts[2]) : null;
-          if (!pid) { sys(`usage: /gov member ${op} <peer>  (peer not found)`); break; }
-          if (op === "add") { const role: Role = (gParts[3] || "").toLowerCase() === "admin" ? "admin" : "member"; govSetMember(g, pid, role, peerLabel(pid)); sys(`added ${peerLabel(pid)} as ${role}`); }
-          else { if (pid === g.creator) { sys("can't remove the group creator"); break; } govRemoveMember(g, pid); sys(`removed ${peerLabel(pid)}`); }
-          break;
-        }
-        for (const m of Object.values(g.members)) sys(`  ${m.role === "admin" ? "★" : "·"} ${m.label}`);
+        handleGroupMembership(g, gParts.slice(1), sys);
         break;
       }
       if (gsub === "issue") {
@@ -3961,7 +5024,7 @@ function handleCommand(raw: string): string[] {
       if (gsub === "locker") {
         const want = grest.trim();
         if (!want) {
-          sys(g.locker ? `${g.name} uses the locker at ${g.locker}`
+          sys(g.locker ? `${g.name} uses the locker at ${g.locker}  (local annotation — not verified on chain)`
                        : `${g.name} has no locker recorded. An admin: /gov locker rho:id:…  (/rholang locker install mints one)`);
           break;
         }
@@ -3978,7 +5041,7 @@ function handleCommand(raw: string): string[] {
         // browser with someone's key, and only they can say where it landed.
         const want = grest.trim();
         if (!want) {
-          sys(g.uri ? `${g.name} on chain: ${g.uri}   (/rholang read ${g.uri})`
+          sys(g.uri ? `${g.name} on chain (local annotation): ${g.uri}   (/rholang read ${g.uri})`
                     : `${g.name} has no on-chain record. Deploy one, then: /gov uri rho:id:…`);
           break;
         }
@@ -3991,6 +5054,7 @@ function handleCommand(raw: string): string[] {
         break;
       }
       if (gsub === "claim") {
+        if (g.membership) { sys("This group uses voluntary admissions. Ask a current admin for an invitation."); break; }
         // Re-attach an orphaned group to this identity.
         //
         // A member record written before anchors were stamped carries no
@@ -4538,6 +5602,14 @@ function handleCommand(raw: string): string[] {
       signedBroadcast({ kind: "lemma", name: lemmaName, twists: resolvedTwistsStr, cap: lemCap, who: lemWho, text: lemText });
       saveLemmas();
       renderLemmas();
+      commandOptions.recordId?.(lemmaRefStr(lemmaName));
+      break;
+    }
+
+    case "decide":
+    case "decision": {
+      if (!arg) { sys("usage: /decide <what the room decided>"); break; }
+      recordDecision(arg, undefined, sys);
       break;
     }
 
@@ -4940,7 +6012,7 @@ function handleCommand(raw: string): string[] {
               if (newEntries.length) {
                 saveLemmas();
                 renderLemmas();
-                signedBroadcast({ kind: "sync-lemmas", entries: newEntries });
+                for(const batch of syncBatches("sync-lemmas",newEntries,()=>console.warn("Oversized lemma retained locally")))signedBroadcast(batch);
               }
             });
             const overflow = foundHistories.length >= EVENT_LEMMA_CAP * 4 || (done.found > foundHistories.length && saved >= EVENT_LEMMA_CAP);
@@ -5285,6 +6357,7 @@ function handleCommand(raw: string): string[] {
       // outgoing token and (if split) the change note already re-registered.
       // Always undoable by re-adding `chosen` and removing `change`.
       const detach = (chosen: NoteEntry, N: number): { outgoing: string; change: NoteEntry | null } | null => {
+        if (!validateCapability(chosen.token)) return null;
         if (chosen.denomination === N) {
           noteStore.delete(chosen.token);
           return { outgoing: chosen.token, change: null };
@@ -5292,6 +6365,7 @@ function handleCommand(raw: string): string[] {
         const split = splitNote(chosen.token, N);
         if (!split) return null;
         const [paid, changeTok] = split;
+        if (noteStore.has(paid) || noteStore.has(changeTok) || lockedNotes.has(paid) || lockedNotes.has(changeTok)) return null;
         const change: NoteEntry = { token: changeTok, currency: chosen.currency, denomination: chosen.denomination - N };
         noteStore.delete(chosen.token);
         noteStore.set(changeTok, change);
@@ -5413,6 +6487,7 @@ function handleCommand(raw: string): string[] {
             unit = currency;
             note = mintNote(currency, N);
           }
+          if (noteStore.has(note) || lockedNotes.has(note)) { sys("mint refused: token collision; no new note issued"); break; }
           noteStore.set(note, { token: note, currency: unit, denomination: N });
           saveNotes();
           renderNotes();
@@ -5420,6 +6495,7 @@ function handleCommand(raw: string): string[] {
           sys(`  ${note}`);
           if (gTerms) sys(`  terms: ${gTerms}`);
           if (qpeer) qpeer.broadcast({ kind: "note-grant", currency: unit, denomination: N, who });
+          commandOptions.recordId?.(note);
           break;
         }
 
@@ -5498,8 +6574,9 @@ function handleCommand(raw: string): string[] {
           const held = noteStore.get(tokenArg);
           if (!held) { sys(`you don't hold that note`); break; }
           const split = splitNote(tokenArg, a);
-          if (!split) { sys(`invalid split: a must be 1..${held.denomination - 1}`); break; }
+          if (!split) { sys("split refused: invalid amount, closure, or identical children; original retained"); break; }
           const [t1, t2] = split;
+          if (noteStore.has(t1) || noteStore.has(t2) || lockedNotes.has(t1) || lockedNotes.has(t2)) { sys("split refused: token collision; original retained"); break; }
           noteStore.delete(tokenArg);
           noteStore.set(t1, { token: t1, currency: held.currency, denomination: a });
           noteStore.set(t2, { token: t2, currency: held.currency, denomination: held.denomination - a });
@@ -5520,7 +6597,7 @@ function handleCommand(raw: string): string[] {
           if (!h1 || !h2) { sys("both tokens must be notes you hold"); break; }
           if (h1.currency !== h2.currency) { sys(`currency mismatch: ${h1.currency} vs ${h2.currency}`); break; }
           const merged = mergeNotes(t1Arg, t2Arg);
-          if (!merged) { sys("merge failed"); break; }
+          if (!merged || noteStore.has(merged) || lockedNotes.has(merged)) { sys("merge refused: invalid input or token collision; originals retained"); break; }
           noteStore.delete(t1Arg);
           noteStore.delete(t2Arg);
           noteStore.set(merged, { token: merged, currency: h1.currency, denomination: h1.denomination + h2.denomination });
@@ -5528,6 +6605,7 @@ function handleCommand(raw: string): string[] {
           renderNotes();
           sys(`merged ${h1.currency}: ${h1.denomination} + ${h2.denomination} = ${h1.denomination + h2.denomination}`);
           sys(`  ${merged}`);
+          commandOptions.recordId?.(merged);
           break;
         }
 
@@ -5673,6 +6751,7 @@ function handleCommand(raw: string): string[] {
             sys(`cannot reach ${targetName} — data channel not open`);
             break;
           }
+          commandOptions.recordId?.(id);
           sys(`· proposed rendezvous ${shortRdvId(id)} to ${targetName}`);
           sys(`  you give ${giveCur} ${giveN}, get ${getCur} ${getN}`);
           sys(`  expires in ${Math.round(RDV_TIMEOUT_MS / 1000)}s — /rdv abort ${shortRdvId(id)} to cancel`);
@@ -5913,7 +6992,7 @@ function handleCommand(raw: string): string[] {
       } else if (sub === "clear") {
         const n = ignoredForSync.size;
         ignoredForSync.clear();
-        saveNotes();
+        saveIgnoredSync();
         sys(`cleared ${n} ignored-for-sync entries`);
       } else {
         sys(`unknown subcommand: /probe ${sub}`);
@@ -5965,21 +7044,26 @@ function handleCommand(raw: string): string[] {
           break;
         }
         const goal = goals.add(parsed.text, parsed.priority);
+        refreshSuccessPanel();
         sys(`🎯 added **${goal.id}** — ${goal.text} · ${goal.priority}`);
         break;
       }
       if (sub === "done") {
         if (!rest) { sys("usage: /goal done <id>"); break; }
         const goal = goals.complete(rest);
+        refreshSuccessPanel();
         sys(goal ? `✓ ${goal.id} done — ${goal.text}` : `no goal ${rest} — /goal list`);
         break;
       }
       if (sub === "remove") {
         if (!rest) { sys("usage: /goal remove <id>"); break; }
-        sys(goals.remove(rest) ? `removed ${rest}` : `no goal ${rest} — /goal list`);
+        const removed = goals.remove(rest);
+        refreshSuccessPanel();
+        sys(removed ? `removed ${rest}` : `no goal ${rest} — /goal list`);
         break;
       }
       if (sub === "share") {
+        if (!commandOptions.directInput) { sys("share requires direct /goal share input; automation cannot publish private goals"); break; }
         if (!rest) { sys("usage: /goal share <id>"); break; }
         const shared = goals.share(rest);
         if (!shared) { sys(`no goal ${rest} — /goal list`); break; }
@@ -5987,6 +7071,55 @@ function handleCommand(raw: string): string[] {
         // Explicit, signed, one goal only. Personal state never syncs implicitly.
         signedBroadcast({ kind: "goal-share", goal: shared, by: myName || "a peer" });
         sys(`→ shared ${shared.id} into the room — this one goal only`);
+        break;
+      }
+      if (sub === "habit") {
+        const verb = rest.split(/\s+/, 1)[0]?.toLowerCase() || "list";
+        const args = rest.slice(verb.length).trim();
+        if (verb === "add") {
+          const split = args.lastIndexOf("|");
+          const text = (split < 0 ? args : args.slice(0, split)).trim();
+          const cadence = (split < 0 ? "daily" : args.slice(split + 1).trim().toLowerCase());
+          if (!text || (cadence !== "daily" && cadence !== "weekly")) {
+            sys("usage: /goal habit add <text> [| daily|weekly]");
+            break;
+          }
+          const h = goals.addHabit(text, cadence);
+          refreshSuccessPanel();
+          sys("habit added: " + h.id + " · " + h.text + " (" + h.cadence + ")");
+          break;
+        }
+        if (verb === "tick") {
+          const h = goals.checkInHabit(args);
+          refreshSuccessPanel();
+          sys(h ? "✓ checked in: " + h.id : "unknown habit — /goal habit list");
+          break;
+        }
+        if (verb === "remove") {
+          const removed = goals.removeHabit(args);
+          refreshSuccessPanel();
+          sys(removed ? "habit removed: " + args : "unknown habit — /goal habit list");
+          break;
+        }
+        if (verb !== "list") { sys("usage: /goal habit add|tick|remove|list"); break; }
+        const habits = goals.listHabits();
+        if (!habits.length) { sys("no personal habits yet"); break; }
+        for (const h of habits) sys(h.id + " · " + h.text + " · " + h.cadence + " · " + h.checkIns.length + " check-ins");
+        break;
+      }
+      if (sub === "review" && rest.startsWith("note ")) {
+        const review = goals.recordReview(rest.slice(5));
+        refreshSuccessPanel();
+        sys("review " + review.id + " saved locally");
+        break;
+      }
+      if (sub === "review" && rest === "history") {
+        const reviews = goals.listReviews();
+        if (!reviews.length) { sys("no review history yet"); break; }
+        for (const r of reviews.slice(-15)) sys(r.id + " · " +
+          new Date(r.at).toISOString().slice(0, 10) +
+          " · " + r.open + " open · " + r.done + " done · " +
+          r.habitsChecked + " habits checked" + (r.text ? " — " + r.text : ""));
         break;
       }
       if (sub === "review") {
@@ -6016,13 +7149,174 @@ function handleCommand(raw: string): string[] {
       const agent = pickAskAgent(presentAgents);
       if (!agent) {
         sys("no AI agent is in this room right now — /ask needs a facilitator, scribe, skeptic, or other agent present.");
-        sys("  Start one with scripts/qos-cli/run-agents.sh, then try /ask again.");
+        sys("  [/agent add](help:agent) gives you the one command that adds one, then try /ask again.");
         break;
       }
       const text = agentAskText(agent, question);
       qpeer.broadcast({ kind: "chat", text });
       const role = agent.role === "facilitator" ? "facilitator" : agent.role;
       sys(`→ asked the ${role} (${peerLabel(agent.peerId)}) — ${text}`);
+      break;
+    }
+
+    case "top":case "dmesg":case "trace":case "stat":case "snapshot":case "restore":case "branch":
+      runQosCommand(cmd+" "+arg,"/"+cmd);
+      break;
+
+    case "pkg":case "svc":
+      runQosCommand(cmd+" "+arg,"/"+cmd);
+      break;
+
+    case "dev":
+      runQosCommand("dev "+arg,"/dev");
+      break;
+
+    case "fs":
+      runQosCommand("fs "+arg,"/fs");
+      break;
+
+    case "whoami": case "chmod": case "chown":
+      runQosCommand(cmd+" "+arg,"/"+cmd);
+      break;
+
+    case "sh": case "spawn": case "exec": case "wait": case "jobs": case "fg": case "bg":
+      runQosCommand(cmd+" "+arg,"/"+cmd);
+      break;
+
+    case "agent":
+    case "agents": {
+      // /agent            — who's here
+      // /agent add [role] [name]   — the one command that puts an agent in this room
+      // /agent claude [role] [name] — the same, worded for a Claude Code session
+      const [sub0, ...restWords] = arg.trim().split(/\s+/).filter(Boolean);
+      const sub = (sub0 ?? "list").toLowerCase();
+      if (sub === "list" || sub === "ls") {
+        const present = [...peerAgents].filter(([id]) => peers.has(id));
+        if (present.length === 0) {
+          sys("no AI agent is in this room right now.");
+        } else {
+          sys(`${present.length} AI agent${present.length === 1 ? "" : "s"} here:`);
+          for (const [id, role] of present) {
+            sys(`  ${peerLabel(id)} — ${role} · talk to it with /${agentCommand(role)} help`);
+          }
+        }
+        sys("  /agent add [role] [name] [--ai claude|deepseek|…] — add one. Roles: " + AGENT_ROLES.map((r) => r.role).join(", ")
+          + " · AI: " + AGENT_PROVIDERS.map((p) => p.id).join(", ") + " (/agent roles for what each is)");
+        break;
+      }
+      if (sub === "roles" || sub === "providers") {
+        sys("Roles:");
+        for (const r of AGENT_ROLES) sys(`  ${r.role} — ${r.what}`);
+        sys("AI providers (--ai), each a plugin in scripts/qos-cli/ai-providers — or your own:");
+        for (const p of AGENT_PROVIDERS) sys(`  ${p.id} — ${p.what}${p.key ? ` · needs ${p.key} on the agent's computer` : ""}`);
+        sys("  Leave --ai out and the agent uses the claude CLI if it finds one, else whichever API key is set.");
+        sys("Skills: rules and context an agent follows for an activity. Every agent has the standard ones: " + STANDARD_SKILLS.join(", ")
+          + ". In the room, /<role> use <skill> starts one, /<role> rules shows it, /<role> play <move> plays. "
+          + "--skill <name> makes one the starting activity; --skill /abs/path.md adds your own.");
+        break;
+      }
+      if (sub === "role-grant" || sub === "role-grants" || sub === "role-revoke") {
+        const owner = agentOwnerCap(false);
+        if (!owner) { sys("This browser has no agent owner capability. Use /agent add to start your own agent."); break; }
+        const [args, ...purpose] = restWords.join(" ").split("|");
+        const values = args.trim().split(/\s+/).filter(Boolean);
+        const action = sub === "role-grants" ? undefined : values.shift()?.toLowerCase();
+        if (sub !== "role-grants" && (!action || !ROLE_ACTIONS.includes(action))) {
+          sys("Choose a room action: " + ROLE_ACTIONS.join(", ") + ".");
+          break;
+        }
+        const minutes = sub === "role-grant" ? Number(values.shift()) : undefined;
+        const reason = purpose.join("|").trim();
+        if (sub === "role-grant" && (!minutes || !Number.isInteger(minutes) ||
+          minutes < 1 || minutes > MAX_ROLE_GRANT_MINUTES || !reason || reason.length > 200)) {
+          sys("Use /agent role-grant <action> <minutes> [agent] | <purpose>.");
+          break;
+        }
+        const target = pickAgentFor(values.join(" ") || undefined);
+        if ("error" in target) { sys(target.error); break; }
+        const ctx = activeRoom;
+        void sendRoleControl(ctx, target.peerId, owner, {
+          op: sub, action, minutes, reason: sub === "role-grant" ? reason : undefined,
+        }).catch(error => {
+          const previous = activeRoom;
+          setActiveRoom(ctx);
+          try { sys(String(error?.message ?? error)); } finally { setActiveRoom(previous); }
+        });
+        break;
+      }
+      if (sub === "grant" || sub === "grants" || sub === "revoke") {
+        // Owner commands go to the agent as a DIRECT envelope carrying this
+        // browser's owner capability — never as chat, which every peer sees.
+        const owner = agentOwnerCap(false);
+        if (!owner) { sys("✗ this browser isn't the owner of an agent. The agent you add with /agent add is yours — its owner is whoever added it."); break; }
+        const parsed = sub === "grant" ? parseGrantArgs(restWords) : sub === "revoke" ? parseRevokeArgs(restWords) : { agent: restWords[0] };
+        if ("error" in parsed) { sys(`✗ ${parsed.error}`); break; }
+        const target = pickAgentFor(parsed.agent);
+        if ("error" in target) { sys(`✗ ${target.error}`); break; }
+        const env: Record<string, unknown> = { kind: "agent-ctl", op: sub, owner };
+        if (sub === "grant") { const g = parsed as { uses?: number; days?: number }; if (g.uses) env.uses = g.uses; if (g.days) env.days = g.days; }
+        if (sub === "revoke") { const r = parsed as { id: string; stop: boolean }; env.id = r.id; env.stop = r.stop; }
+        pendingAgentCtl.set(target.peerId, Date.now() + 30_000);
+        if (!qpeer?.send(target.peerId, env)) { sys(`✗ couldn't reach ${peerLabel(target.peerId)} right now`); break; }
+        sys(`asking ${peerLabel(target.peerId)}…`);
+        break;
+      }
+      if (sub === "fork") {
+        const f = parseForkArgs(restWords);
+        if ("error" in f) { sys(`✗ ${f.error}`); break; }
+        forkAgentHere(f.token, f.name);
+        break;
+      }
+      if (sub !== "add" && sub !== "claude") {
+        sys("usage: /agent · /agent add [role] [name] [--ai <provider>] [--model <m>] [--skill <s>] · /agent claude [role] [name] [--ai …] · /agent roles");
+        break;
+      }
+      const req = parseAgentRequest(restWords.join(" "));
+      if ("error" in req) { sys(`✗ ${req.error}`); break; }
+      const cap = activeRoom.roomId;
+      const sig = activeRoom.signalingUrl;
+      const owner = agentOwnerCap(true)!;
+      const shell = agentShellCommand(cap, req, sig, owner);
+      const prompt = agentClaudePrompt(roomUrl(), req, sig, owner);
+      // The owner capability never shows on screen (it is in every screen share);
+      // the clipboard holds it in full.
+      const show = (t: string) => maskCap(hideRoom ? maskCap(t, cap) : t, owner);
+      const prov = providerOf(req);
+      const who = (req.name ? `${req.role} named ${req.name}` : req.role)
+        + (prov && prov.id !== "none" ? ` running on ${prov.id}${req.model ? ` (${req.model})` : ""}` : prov ? " with no AI" : "")
+        + (req.skills?.length ? ` that knows ${req.skills.join(", ")}` : "");
+      const copied = sub === "claude" ? prompt : shell;
+      navigator.clipboard?.writeText(copied).then(
+        () => sys(`✓ copied the ${sub === "claude" ? "request for Claude" : "command"} to your clipboard${hideRoom ? " (in full — the room is hidden on screen)" : ""}`),
+        () => sys("couldn't reach the clipboard — copy it from above" + (hideRoom ? " after /room show" : "")),
+      );
+      if (sub === "claude") {
+        sys(`To have Claude add a ${who} with no terminal on your side, paste this into your own Claude Code session at https://claude.ai/code :`);
+        sys(prov?.key ? `  **You need your own ${prov.key}**, set in that session's environment — not in the room.`
+          : "  **It runs on your own Claude plan** (the session's Claude).");
+        sys("```\n" + show(prompt) + "\n```");
+        sys("  Its cloud environment must allow quantum-os-signaling.onrender.com, and an agent there lasts only minutes after the chat goes quiet — "
+          + `for one that stays, use /agent add on a computer that stays on. Guide: ${AGENT_DOCS_URL}`);
+      } else {
+        sys(`To add a ${who} to this room, paste this into a terminal on any computer with git and Node 18+:`);
+        sys("```\n" + show(shell) + "\n```");
+        if (prov?.key) {
+          sys(`  **You need your own ${prov.key}.** Set it on that computer first (export ${prov.key}=…). It stays there — never type it into the room.`);
+        } else if (prov?.id === "claude") {
+          sys("  **You need your own Claude plan:** the claude CLI installed and logged in on that computer.");
+        } else if (!prov) {
+          sys("  **You need your own AI account on that computer:** the claude CLI logged in (your Claude plan), or ANTHROPIC_API_KEY or DEEPSEEK_API_KEY set there. "
+            + "The agent's AI runs on your account, not the room's. Without one the line stops and says how to set it up. Keys never go in the room.");
+        }
+        sys("  It joins within seconds and stays while that computer is on. Type /agent to see it arrive.");
+        if (req.skills?.length) {
+          const c = agentCommand(req.role);
+          sys(`  Once it's here: /${c} rules shows the rules it follows, /${c} play <move> takes a turn.`);
+        }
+        sys("  No terminal? /agent claude gives the same request worded for Claude Code.");
+      }
+      sys("  ⚠ It carries this room's link — whoever you give it to can join the room.");
+      sys("  This browser becomes the agent's owner: /agent grant lets someone in another room have a copy of it.");
       break;
     }
 
@@ -6192,13 +7486,13 @@ function handleCommand(raw: string): string[] {
         if (!name) { sys("usage: /channel listen <name>"); break; }
         if (channelSubscriptions.has(name)) { sys(`already listening on '${name}'`); break; }
         channelSubscriptions.add(name);
-        saveNotes();
+        saveChannelSubs();
         sys(`· listening on channel '${name}'`);
       } else if (sub === "unlisten") {
         if (!name) { sys("usage: /channel unlisten <name>"); break; }
         if (!channelSubscriptions.has(name)) { sys(`not listening on '${name}'`); break; }
         channelSubscriptions.delete(name);
-        saveNotes();
+        saveChannelSubs();
         sys(`· unlistened from channel '${name}'`);
       } else if (sub === "send") {
         const text = cParts.slice(2).join(" ");
@@ -6220,6 +7514,7 @@ function handleCommand(raw: string): string[] {
 
     case "rhoqu": {
       const src = arg.trim();
+      if (src === "package") { openRhoQuPackageUI(dyncapState?.anchor); break; }
       // Subcommands for managing registered on-handlers.
       if (src === "list") {
         if (rhoquHandlers.length === 0) {
@@ -6231,6 +7526,10 @@ function handleCommand(raw: string): string[] {
         break;
       }
       if (src === "clear") {
+        if (!commandOptions.directInput) {
+          sys("Enter /rhoqu clear directly to remove channel handlers.");
+          break;
+        }
         const n = rhoquHandlers.length;
         rhoquHandlers.length = 0;
         activeRoom.rhoquHandlers = rhoquHandlers;   // keep RoomContext field in sync
@@ -6241,11 +7540,20 @@ function handleCommand(raw: string): string[] {
         sys("usage: /rhoqu <source>");
         sys("  /rhoqu list                          — show registered on-handlers");
         sys("  /rhoqu clear                         — drop all on-handlers in this room");
-        sys("  process P(a, b) { /grant $a; /lemma $b; } P(fork-a, alice);");
-        sys("  if has(@met-bob) { /qucalc @met-bob; } else { /lemma met-bob ^v; }");
+        sys("  /rhoqu package                       — preview, import, or export a process package");
+        sys("  process P(lemma) { /qucalc $lemma; } P(@alice);");
+        sys("  bind pid /qos start Decision; /qos status $pid;");
+        sys("  if has(@met-bob) { /qucalc @met-bob; } else { /qucalc ^v; }");
+        sys("  when peers() >= 2 { /qucalc @shared; } else { /qucalc ^v; } — runtime branch");
+        sys("  concurrent { /qucalc ^v; /qucalc <>; } — concurrent local branches");
         sys("  on forks(msg) { /qucalc @msg; }      — register a channel-msg handler");
         break;
       }
+      if (!commandOptions.directInput) {
+        sys("Enter the RhoQu program directly to review and approve it.");
+        break;
+      }
+      const pendingHandlers: RhoQuOnHandler[] = [];
       const rhoCtx: RhoQuContext = {
         hasLemma:  (name) => lemmaStore.has(canonLemma(name)),
         balance:   (currency) => {
@@ -6260,24 +7568,77 @@ function handleCommand(raw: string): string[] {
         peerCount:    () => peers.size,
         isConnected:  () => qpeer !== null,
         myCurrentSeq: () => dyncapState?.seqByRoom[activeRoom.roomId] ?? 0,
-        registerOnHandler: (h) => { rhoquHandlers.push(h); },
+        registerOnHandler: (h) => { pendingHandlers.push(h); },
       };
-      let cmds: string[];
+      let process: RhoFlatProcess;
       try {
-        cmds = rhoquTranspile(src, rhoCtx);
+        process = rhoquTranspileProcess(src, rhoCtx);
       } catch (e) {
         if (e instanceof RhoQuError) sys(`· ${e.message}`);
         else sys(`· rhoqu parse error: ${String(e)}`);
         break;
       }
-      const handlersAfter = rhoquHandlers.length;
-      sys(`· rhoqu transpiled to ${cmds.length} command${cmds.length === 1 ? "" : "s"}`);
-      let executed = 0;
-      for (const c of cmds) {
-        try { runInput(c); executed++; }
-        catch (err) { sys(`· rhoqu error on '${c}': ${String(err)}`); }
-      }
-      sys(`· rhoqu: ${executed} executed${handlersAfter > 0 ? `, ${handlersAfter} on-handler${handlersAfter === 1 ? "" : "s"} active` : ""}`);
+      const commandCount = countRhoProcessCommands(process);
+      sys("RhoQu IR contains " + commandCount + " commands; runtime branches evaluate at execution.");
+      const runtimeSnapshot = (): RhoQuRuntimeSnapshot => {
+        const balances: Record<string, number> = Object.create(null);
+        for (const note of noteStore.values()) balances[note.currency] = (balances[note.currency] ?? 0) + note.denomination;
+        return {
+          lemmaNames: [...lemmaStore.keys()].map(canonLemma),
+          balances,
+          declaredCurrencies: [...knownCurrencies.values()].map((entry) => entry.currency),
+          peerCount: peers.size,
+          connected: qpeer !== null,
+          currentSeq: dyncapState?.seqByRoom[activeRoom.roomId] ?? 0,
+        };
+      };
+      const executionRoom = activeRoom;
+      const executionAnchor = dyncapState?.anchor;
+      const executionPeer = qpeer;
+      const canDispatch = () =>
+        activeRoom === executionRoom && dyncapState?.anchor === executionAnchor && qpeer === executionPeer;
+      const report = (text: string): void => {
+        if (rooms.get(executionRoom.roomId) !== executionRoom) return;
+        const visibleRoom = activeRoom;
+        setActiveRoom(executionRoom);
+        try { addMessage("", text, "system"); } finally { setActiveRoom(visibleRoom); }
+      };
+      const run = async (): Promise<void> => {
+        const plan = formatRhoQuProcess(process);
+        const handlerSource = pendingHandlers.length ? "\n\nChannel handler source:\n" + src : "";
+        if (!(await confirmDialog("Review RhoQu program", plan + handlerSource, "Run program", true))) return;
+        if (!canDispatch()) throw new Error("RhoQu execution context changed");
+        rhoquHandlers.push(...pendingHandlers);
+        const results = await executeRhoProcessAsync(process, async (command, { binding }) => {
+          if (!canDispatch()) throw new Error("RhoQu execution context changed");
+          if (!allowsRhoQuCommand(command, "approved")) {
+            throw new Error("command requires direct entry outside RhoQu");
+          }
+          if (binding && !rhoquCommandProducesId(command)) {
+            throw new Error("this command does not return a bindable ID");
+          }
+          if (/^\/\s*qos(?:\s|$)/i.test(command)) {
+            const id = await runQosCommand(command.replace(/^\/\s*qos\s*/i, ""), "/qos", canDispatch);
+            return id ? { lines: [], id } : { lines: [] };
+          }
+          let id: string | undefined;
+          const lines = handleCommand(command.trim(), { recordId: (value) => { id = value; } });
+          return id ? { lines, id } : { lines };
+        }, {
+          strictBindings: true,
+          evaluateWhen: (condition, env) => {
+            if (!canDispatch()) throw new Error("RhoQu execution context changed");
+            return evaluateRhoQuRuntimeCondition(condition, env, runtimeSnapshot());
+          },
+        });
+        const dispatched = results.filter((result) => result.ok).length;
+        for (const result of results) {
+          if (!result.ok) report("· RhoQu: " + result.error);
+        }
+        report("· RhoQu: " + dispatched + "/" + results.length + " dispatched"
+          + (pendingHandlers.length ? ", " + pendingHandlers.length + " channel handlers registered" : ""));
+      };
+      void run().catch((error) => report("· RhoQu: " + String(error)));
       break;
     }
 
@@ -6414,7 +7775,8 @@ function handleCommand(raw: string): string[] {
           const active = ctx.roomId === activeRoom.roomId ? " ←" : "";
           const connected = ctx.qpeer ? "  ●" : "";
           const full = hideRoom ? "" : `  ${ctx.roomId}`;
-          sys(`  ${shortId(ctx.roomId)}${full}${connected}${active}`);
+          const named = roomNames.has(ctx.roomId) ? `“${roomNames.get(ctx.roomId)}”  ` : "";
+          sys(`  ${named}${shortId(ctx.roomId)}${full}${connected}${active}`);
         }
       } else if (sub === "join") {
         const target = rParts.slice(1).join(" ").trim();
@@ -6428,8 +7790,40 @@ function handleCommand(raw: string): string[] {
         // public room unjoinable by command while its link worked, which
         // read as "0 peers" with no explanation.
         if (!validateCapability(roomId)) sys(`⚠ room cap is not ZFA-closed (a legacy token?) — joining anyway: ${roomId}`);
+        const note = adoptInviteName(roomId, nameFromInvite(target));
         openRoomTab(roomId);
-        sys(`joined room ${shortId(roomId)} (switched to new tab)`);
+        if (note) sys(note);
+        sys(`joined room ${roomDisplayName(roomId)} (switched to new tab)`);
+      } else if (sub === "new") {
+        // `/room new <name>` names it inline; bare `/room new` asks, like the + ROOM menu.
+        const wanted = arg.trim().slice(rParts[0].length).trim();
+        const created = (name: string): void => {
+          createNamedRoom(name);
+          sys(`created room “${name}” (new tab — Copy invite link to bring someone in)`);
+        };
+        if (wanted) {
+          const check = checkRoomName(wanted, roomNames);
+          if (check.ok) created(check.name);
+          else sys(`⚠ ${check.error}${check.suggestion ? ` Try “${check.suggestion}”.` : ""} — no room was created`);
+        } else {
+          void roomNameDialog("New room", "Create room").then((name) => { if (name) created(name); });
+        }
+      } else if (sub === "name" || sub === "rename") {
+        const wanted = arg.trim().slice(rParts[0].length).trim();
+        const roomId = activeRoom.roomId;
+        const current = roomNames.get(roomId) ?? "";
+        const renamed = (name: string): void => {
+          renameRoom(roomId, name);
+          sys(`this room is now called “${name}” here — invite links carry the new name`);
+        };
+        if (wanted) {
+          const check = checkRoomName(wanted, roomNames, roomId);
+          if (check.ok) renamed(check.name);
+          else sys(`⚠ ${check.error}${check.suggestion ? ` Try “${check.suggestion}”.` : ""} — name unchanged`);
+        } else {
+          void roomNameDialog(current ? "Rename room" : "Name this room", "Save", current, roomId)
+            .then((name) => { if (name) renamed(name); });
+        }
       } else if (sub === "leave") {
         if (rooms.size <= 1) { sys("cannot leave the last room"); break; }
         const leavingId = activeRoom.roomId;
@@ -6445,9 +7839,12 @@ function handleCommand(raw: string): string[] {
         const target = rParts.slice(1).join(" ").trim();
         const roomId = extractRoomCap(target) || activeRoom.roomId;
         sys(`room: ${roomId}`);
-        sys(`  share URL: ${window.location.origin}${window.location.pathname}#room=${roomId}`);
+        if (roomNames.has(roomId)) sys(`  name: ${roomNames.get(roomId)}`);
+        sys(`  share URL: ${roomUrl(roomId)}`);
       } else {
         sys(`unknown subcommand: /room ${sub}`);
+        sys("  /room new [name]                 — mint a fresh room under a name and open it in a new tab");
+        sys("  /room name [name]                — rename the active room (no name opens the dialog)");
         sys("  /room list                       — list joined rooms");
         sys("  /room join <cap:room:…|url>      — open a new tab for the named room");
         sys("  /room leave                      — close the active tab");
@@ -6574,9 +7971,20 @@ function handleCommand(raw: string): string[] {
         if (!parsed.state) { addMessage("", "recovery string is missing identity data", "system"); return; }
         const restored = await deserializeState(parsed.state, activeRoom.roomId);
         if (!restored) { addMessage("", "recovery string is corrupt (bad seed)", "system"); return; }
+        clearPrivateGoalOutput();
+        inputHistory.length = 0;
+        histIdx = -1;
+        histDraft = "";
+        discardPending();
+        msgInput.value = "";
+        palette.hide();
         dyncapState = restored;
+        identityEpoch++;
+        await Promise.all([...qosCommands.values()].map(q=>q.releaseDevices()));
+        for (const ctx of rooms.values()) scheduleIdeation(ctx);
         qosCommands.clear();   // old controllers hold the previous identity
         goalStore = null; goalStoreAnchor = "";   // personal goals are identity-scoped
+        refreshSuccessPanel();
         saveDyncap();
         if (typeof parsed.name === "string" && parsed.name.trim()) {
           myName = parsed.name.trim();
@@ -6586,10 +7994,15 @@ function handleCommand(raw: string): string[] {
         localStorage.setItem("qos-vault", vault); // keep it available on this browser too
         reconcileGroups(myPeerId(), restored.anchor);   // re-link my group membership to the restored anchor
         renderPeers();
-        if (qpeer) signedBroadcast({ kind: "name", name: myName });
+        if (qpeer) signedBroadcast({ kind: "name", name: myName, qosRecovery: 1 });
         addMessage("", `✓ identity restored — anchor ${restored.anchor.slice(0, 16)}…${myName ? ` (${myName})` : ""}`, "system");
         addMessage("", "peers who knew this identity — and groups you belong to — will re-recognize you as it re-announces.", "system");
       })();
+      break;
+    }
+
+    case "wiki": {
+      handleWikiCommand(arg);
       break;
     }
 
@@ -6781,6 +8194,27 @@ function handleCommand(raw: string): string[] {
           finally { setActiveRoom(prev); }
         };
       };
+
+      // Explicitly surrender a socket already created by the user, not an
+      // active chat transport. After adoption the legacy socket surface no
+      // longer retains access to it.
+      if(ssub==="device"){
+        const [_,conn,process,handle,...extra]=sParts;
+        const socket=socketConns.get(conn),controller=qosCommandFor(cmdCtx);
+        if(!socket||!controller||!process||!handle||extra.length){sys("usage: /socket device <connection-id> <process> <open-mesh-session>");break;}
+        const report=(message:string)=>{
+          const prev=activeRoom;setActiveRoom(cmdCtx);
+          try{addMessage("",message,"system");}finally{setActiveRoom(prev);}
+        };
+        const connections=socketConns;
+        void controller.attachDevice(process,handle,"mesh-socket",()=>{
+          if(connections.get(conn)!==socket)throw Error("socket no longer available");
+          connections.delete(conn);socket.onData=null;socket.onClose=null;
+          return meshSocketDriver(socket);
+        }).then(adopted=>report(adopted?"socket transferred to device session":"device transfer refused"),
+          ()=>report("device transfer failed"));
+        break;
+      }
 
       if (ssub === "listen") {
         const port = Number(sParts[1]);
@@ -7187,7 +8621,7 @@ function handleCommand(raw: string): string[] {
           if (cfg.locker) sys(`locker ${cfg.locker}`);
           else {
             const fromGroup = lockerFromGroups();
-            sys(fromGroup ? `no locker of your own — using ${fromGroup.group}'s: ${fromGroup.uri}`
+            sys(fromGroup ? `no locker of your own — using ${fromGroup.group}'s (local annotation): ${fromGroup.uri}`
                           : "no locker set");
           }
           sys("  /rholang locker <uri>    — point at one somebody installed");
@@ -7216,7 +8650,7 @@ function handleCommand(raw: string): string[] {
             sys("  a group can carry one for its members: /gov locker rho:id:…");
             break;
           }
-          if (!cfg.locker && groupLocker) sys(`using ${groupLocker.group}'s locker  ${groupLocker.uri}`);
+          if (!cfg.locker && groupLocker) sys(`using ${groupLocker.group}'s locker (local annotation)  ${groupLocker.uri}`);
           if (!cfg.key)    { sys("no key — /rholang key generate first"); break; }
           const a = rest.split(/\s+/).filter(Boolean);
           let program: string | null = null;
@@ -7384,7 +8818,13 @@ function handleCommand(raw: string): string[] {
                 return;
               }
               const k = generateDeployKey();
-              saveNodeConfig({ ...loadNodeConfig(), key: k });
+              try {
+                await setDeployKey(k);
+                saveNodeConfig(loadNodeConfig());
+              } catch (e) {
+                addMessage("", `✗ could not store the deploy key: ${(e as Error)?.message ?? e}`, "system");
+                return;
+              }
               addMessage("", "✓ deploy key generated (stored in this browser only)", "system");
               addMessage("", `  address ${revAddressOf(k)}`, "system");
               addMessage("", "  it holds no REV until a wallet funds it — a deploy from an unfunded key fails at pre-charge", "system");
@@ -7392,17 +8832,30 @@ function handleCommand(raw: string): string[] {
             break;
           }
           if (rest.toLowerCase() === "forget") {
-            const { key: _drop, ...without } = cfg;
-            saveNodeConfig(without as NodeConfig);
-            sys("✓ deploy key removed from this browser");
+            void (async () => {
+              try {
+                await clearDeployKey();
+                saveNodeConfig(loadNodeConfig());
+                addMessage("", "✓ deploy key removed from this browser", "system");
+              } catch (e) {
+                addMessage("", `✗ could not remove the deploy key: ${(e as Error)?.message ?? e}`, "system");
+              }
+            })();
             break;
           }
           try {
             const addr = revAddressOf(rest);
-            saveNodeConfig({ ...cfg, key: rest.trim().replace(/^0x/, "") });
-            sys("✓ deploy key set (stored in this browser only)");
-            sys(`  address ${addr}`);
-            sys("  it holds no REV until a wallet funds it — a deploy from an unfunded key fails at pre-charge");
+            void (async () => {
+              try {
+                await setDeployKey(rest.trim().replace(/^0x/, ""));
+                saveNodeConfig(loadNodeConfig());
+                sys("✓ deploy key set (stored in this browser only)");
+                sys(`  address ${addr}`);
+                sys("  it holds no REV until a wallet funds it — a deploy from an unfunded key fails at pre-charge");
+              } catch (e) {
+                sys(`✗ could not store the deploy key: ${(e as Error)?.message ?? e}`);
+              }
+            })();
           } catch {
             sys("✗ not a secp256k1 secret key — expected 32 bytes of base16");
           }
@@ -7415,8 +8868,24 @@ function handleCommand(raw: string): string[] {
       break;
     }
 
-    default:
+    default: {
+      // A custom agent may announce a role the browser has no dedicated case
+      // for (e.g. heckler). `/ask` already routes to it; direct `/<role>` does
+      // too, as long as that peer is in the live roster — never a stale cache.
+      const presentAgents = [...peerAgents].filter(([id]) => peers.has(id));
+      const target = liveAgentTarget(presentAgents, peerNames, cmd);
+      if (target) {
+        if (!qpeer) { sys("not connected — connect first"); break; }
+        const out = `/${target.command}${arg.trim() ? " " + arg.trim() : ""}`;
+        qpeer.broadcast({ kind: "chat", text: out });
+        const who = target.name && target.name.toLowerCase() !== target.role
+          ? `${target.name} (${target.role})`
+          : `the room's ${target.role} agent(s)`;
+        sys(`→ relayed to ${who} — each answers for itself (there may be several, or none). The browser doesn't vouch for any.`);
+        break;
+      }
       sys(`unknown command: /${cmd}  (type /help for list)`);
+    }
   }
 
   return lines;
@@ -7449,6 +8918,7 @@ async function connect(): Promise<void> {
     return;
   }
   if (qpeer) {
+    await qosCommands.get(activeRoom.roomId)?.releaseDevices();
     qpeer.disconnect();
     setQpeer(null);
     posixNet?.close();
@@ -7494,6 +8964,38 @@ async function connect(): Promise<void> {
   // after connect() returns — by which point `net` (built just below, from
   // `newPeer` itself) is assigned. See docs/connection.md "posix-net".
   let net: PosixNet;
+  // Silent signaling resumes do not repeat the fresh-join handshake. Reuse
+  // its negotiated ready envelope as a bounded request to replay author history.
+  // v1 peers that only offer once still understand it (no unknown chat kind).
+  const JOURNAL_REPAIR_INTERVAL = 5_000;
+  const receivedJournal = new Map<string, number>();
+  let repairTimer: ReturnType<typeof setTimeout> | undefined;
+  const negotiatedRecovery = new Set<string>();
+  const offeredJournal = new Map<string, number>();
+  const offeringJournal = new Set<string>();
+  const remoteRecoveryReady = new Set<string>();
+  const confirmedRecovery = new Set<string>();
+  const offerJournal = (peerId: string) => {
+    if (!negotiatedRecovery.has(peerId) || !remoteRecoveryReady.has(peerId)) return;
+    confirmedRecovery.add(peerId);
+    const now = Date.now();
+    if (offeringJournal.has(peerId) || now - (offeredJournal.get(peerId) ?? -Infinity) < JOURNAL_REPAIR_INTERVAL) return;
+    const author = ctx.dyncapChains.get(peerId);
+    if (!author || author.contested) return;
+    const identity = dyncapState;
+    const qos = qosCommandFor(ctx);
+    if (!qos) return;
+    offeredJournal.set(peerId, now);
+    offeringJournal.add(peerId);
+    void Promise.all([signQueue, qos.ownJournalForPeer()]).then(([, events]) => {
+      const current = ctx.dyncapChains.get(peerId);
+      if (ctx.qpeer !== newPeer || dyncapState !== identity ||
+          !confirmedRecovery.has(peerId) || !current || current.contested ||
+          current.anchor !== author.anchor || events?.length === 0) return;
+      newPeer.send(peerId, { kind: "qos-journal-sync", events });
+    }).catch(() => { /* An unreadable local journal cannot supply history. */ })
+      .finally(() => offeringJournal.delete(peerId));
+  };
   const newPeer = new QOSPeer({
     signalingUrl,
     roomId,
@@ -7518,9 +9020,26 @@ async function connect(): Promise<void> {
           ctx.hasJoinedOnce = true;
         }
         openProbeWindow();
+        // Wait one interval so the original pairing's offer/receive budget
+        // has expired. One repair round per reconnect, no periodic flooding.
+        if (repairTimer !== undefined) clearTimeout(repairTimer);
+        if (confirmedRecovery.size > 0) {
+          repairTimer = setTimeout(() => {
+            repairTimer = undefined;
+            if (ctx.qpeer !== newPeer) return;
+            for (const id of confirmedRecovery) {
+              if (ctx.dyncapChains.get(id)?.contested !== false || !newPeer.isReachable(id)) continue;
+              newPeer.send(id, {kind: "qos-recovery-ready", version: 1});
+              offerJournal(id);
+            }
+          }, JOURNAL_REPAIR_INTERVAL + 250);
+        }
+        scheduleIdeation(ctx);
       } finally { setActiveRoom(prev); }
     },
     onSignalingClose() {
+      if (repairTimer !== undefined) { clearTimeout(repairTimer); repairTimer = undefined; }
+      stopIdeationTimer(ctx);
       const prev = activeRoom; setActiveRoom(ctx);
       try {
         setStatus("connecting", "reconnecting…");
@@ -7539,7 +9058,21 @@ async function connect(): Promise<void> {
     },
     async onMessage(from, data) {
       const prev = activeRoom; setActiveRoom(ctx);
+      const scopeEpoch = identityEpoch;
+      const scopeCurrent = (): boolean => rooms.get(ctx.roomId) === ctx && identityEpoch === scopeEpoch;
       try {
+      if (!ctx.syncBudget.admit(from, data)) {
+        if (boundedSyncKind((data as { kind?: string } | null)?.kind)) {
+          const now = Date.now();
+          let byPeer = syncThrottleNoted.get(ctx);
+          if (!byPeer) syncThrottleNoted.set(ctx, byPeer = new Map());
+          if (now - (byPeer.get(from) ?? 0) >= 60_000) {
+            byPeer.set(from, now);
+            if (isUiActive()) addMessage("", `  · sync throttled from ${peerLabel(from)} (rate or size limit reached)`, "system");
+          }
+        }
+        return;
+      }
       // Hearing from a peer is proof it is present. A peer reached only over
       // the flood relay (no direct channel — common for an agent that is a
       // ring neighbor of someone else) never fires onChannelOpen, and if a
@@ -7562,8 +9095,9 @@ async function connect(): Promise<void> {
         // for isReachable) — nothing to do here, receiving it at all is the
         // point (it updates lastHeardVia inside peer.ts before this fires).
         if (d.kind === "presence") return;
+        if (d.kind === "agent-ctl-reply") { onAgentCtlReply(from, d); return; }
         if (d.kind === "name") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           const nm = String(d.name ?? "");
           if (status.startsWith("  · refused")) {
             // A display name is cosmetic — anyone can `/name` anything, and the
@@ -7581,6 +9115,20 @@ async function connect(): Promise<void> {
             }
             addMessage("", `${peerLabel(from)} ${status.trim()} — showing its claimed name with ⚠; treat its identity as unverified`, "system");
             return;
+          }
+          // A legacy or unsigned name is never an opt-in to recovery traffic.
+          if (d.qosRecovery === 1 && d.dyncap && ctx.qpeer === newPeer &&
+              ctx.dyncapChains.get(from)?.contested === false) {
+            if (!negotiatedRecovery.has(from)) {
+              negotiatedRecovery.add(from);
+              // Acknowledge only after verification. The remote must have seen
+              // our name before it can acknowledge us; do not race the async
+              // name verifier with a journal on the other transport path.
+              // Unsigned by design: a compatibility signal, not authorization.
+              // Journal and checkpoint contents are verified independently.
+              newPeer.send(from, {kind: "qos-recovery-ready", version: 1});
+            }
+            offerJournal(from);
           }
           peerNames.set(from, nm);
           if (nm.trim()) lastKnownNames.set(from, nm);   // sticky cache — survives flaps so the label persists across reconnects
@@ -7628,7 +9176,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "lemma") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) {
             addMessage(from, `/lemma ${String(d.name ?? "")}`, "peer", peerLabel(from));
             addMessage("", status, "system");
@@ -7639,6 +9187,7 @@ async function connect(): Promise<void> {
           const twists = String(d.twists ?? "").trim();
           const cap = d.cap ? String(d.cap) : undefined;
           const text = d.text ? canonLemma(String(d.text)) : undefined;
+          const decision = d.decision === true;
           const who = peerLabel(from);
           const dyncap = (d.dyncap as DyncapField | undefined);
           // Lemmas are content-addressed by name. First-write-wins: if we
@@ -7652,12 +9201,27 @@ async function connect(): Promise<void> {
             return;
           }
           if (existing && existing.twists === twists) {
-            return;   // idempotent re-broadcast, silent
+            // Idempotent re-broadcast, silent — but a later decision flag on an
+            // existing name is worth keeping (cosmetic, first-write-wins by name).
+            if (decision && !existing.decision) {
+              existing.decision = true;
+              saveLemmas();
+              renderLemmas();
+            }
+            return;
           }
           if (name && twists) {
-            lemmaStore.set(name, { twists, who, cap, dyncap, text: text && text !== name ? text : undefined });
-            addMessage(from, `/lemma ${text ?? lemmaArgStr(name)}${text ? "" : ` ${twists}`}`, "peer", who);
-            addMessage("", `  ${lemmaRefStr(name)} registered from ${who}${text ? `  “${text}”` : ""}${cap ? `  [cap: ${cap}]` : ""}${dyncap ? `  [signed seq=${dyncap.seq}]` : ""}`, "system");
+            lemmaStore.set(name, { twists, who, cap, dyncap, decision: decision || undefined,
+              text: text && text !== name ? text : undefined });
+            if (decision) {
+              // A decision is a plain act in the transcript; the lemma and its
+              // capability are the Expert view of the same thing.
+              addMessage(from, `recorded a decision: “${text ?? name}”`, "peer", who);
+              addMessage("", `  ✓ decision saved for the room${dyncap ? `  [signed seq=${dyncap.seq}]` : ""}`, "system");
+            } else {
+              addMessage(from, `/lemma ${text ?? lemmaArgStr(name)}${text ? "" : ` ${twists}`}`, "peer", who);
+              addMessage("", `  ${lemmaRefStr(name)} registered from ${who}${text ? `  “${text}”` : ""}${cap ? `  [cap: ${cap}]` : ""}${dyncap ? `  [signed seq=${dyncap.seq}]` : ""}`, "system");
+            }
             saveLemmas();
             renderLemmas();
           }
@@ -7688,7 +9252,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "note-declare") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) {
             addMessage(from, `/note declare ${String(d.currency ?? "")}`, "peer", peerLabel(from));
             addMessage("", status, "system");
@@ -7809,7 +9373,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "note-series") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const seriesKey    = String(d.seriesKey ?? "");
           const baseCurrency = String(d.baseCurrency ?? "");
@@ -7862,25 +9426,35 @@ async function connect(): Promise<void> {
             addMessage("", `  · dropped sync-lemmas from ${peerLabel(from)} (ignored: losing observer)`, "system");
             return;
           }
-          const entries = raw as Array<{ name?: string; twists?: string; who?: string; cap?: string; dyncap?: DyncapField; event?: boolean; text?: string }>;
+          const entries = raw as Array<{ name?: string; twists?: string; who?: string; cap?: string; dyncap?: DyncapField; event?: boolean; decision?: boolean; text?: string }>;
           const who = peerLabel(from);
           // Record observations for the probe window even when we also apply.
           // Pair with sync-currencies if it arrives in the same handshake.
-          if (probe.open) recordSyncObservations(from, entries, []);
+          const observed: typeof entries=[];
+          const canAdd=syncStoreBudget(lemmaStore);
           let added = 0;
           let addedEvents = 0;
+          let limited = false;
           for (const e of entries) {
             const name   = canonLemma(String(e.name ?? ""));
             const twists = String(e.twists ?? "").trim();
             if (!name || !twists) continue;
-            if (lemmaStore.has(name) || isRetracted("lemma", name)) continue;
+            if (isRetracted("lemma", name)) continue;
             const tw = resolveLemmaToBytes(twists);
             if (!tw || !achievesZfa(tw)) continue;
+            if(lemmaStore.has(name)){observed.push({...e,name,twists});continue;}
             const text = e.text ? canonLemma(String(e.text)) : undefined;
-            lemmaStore.set(name, { twists, who: e.who || who, cap: e.cap, dyncap: e.dyncap, event: e.event, text: text && text !== name ? text : undefined });
+            const entry={ twists, who: e.who || who.slice(0,256), cap: e.cap, dyncap: e.dyncap,
+              event: e.event, decision: e.decision || undefined,
+              text: text && text !== name ? text : undefined };
+            if(!canAdd(name,entry)){limited=true;continue;}
+            lemmaStore.set(name,entry);
+            observed.push({...e,name,twists});
             added++;
             if (e.event) addedEvents++;
           }
+          if(probe.open&&observed.length)recordSyncObservations(from,observed,[]);
+          if(limited)noteSyncLimit(ctx,"lemma");
           if (added > 0) {
             saveLemmas();
             renderLemmas();
@@ -7899,19 +9473,26 @@ async function connect(): Promise<void> {
           }
           const entries = raw as Array<{ currency?: string; token?: string; issuer?: string; dyncap?: DyncapField }>;
           const who = peerLabel(from);
-          if (probe.open) recordSyncObservations(from, [], entries);
+          const observed: typeof entries=[];
+          const canAdd=syncStoreBudget(knownCurrencies);
           let added = 0;
+          let limited = false;
           for (const e of entries) {
             const currency = String(e.currency ?? "").trim();
             const token    = String(e.token    ?? "").trim();
             if (!currency || !token) continue;
-            if (knownCurrencies.has(token)) continue;
             const parsed = parseNoteLabel(token);
             if (!parsed || parsed.kind !== "token" || parsed.currency !== currency) continue;
             if (!validateCapability(token)) continue;
-            knownCurrencies.set(token, { currency, token, issuer: e.issuer || who, dyncap: e.dyncap });
+            if(knownCurrencies.has(token)){observed.push({...e,currency,token});continue;}
+            const entry={currency,token,issuer:e.issuer||who.slice(0,256),dyncap:e.dyncap};
+            if(!canAdd(token,entry)){limited=true;continue;}
+            knownCurrencies.set(token,entry);
+            observed.push({...e,currency,token});
             added++;
           }
+          if(probe.open&&observed.length)recordSyncObservations(from,[],observed);
+          if(limited)noteSyncLimit(ctx,"currency");
           if (added > 0) {
             saveNotes();
             renderNotes();
@@ -7921,7 +9502,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "state-discrepancy") {
-          await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           const storeName = String(d.storeName ?? "");
           const key       = String(d.key       ?? "");
           const obsRaw    = d.observations;
@@ -8164,13 +9745,20 @@ async function connect(): Promise<void> {
           // RhoQu `on channel(x) { … }` handlers fire on every matching
           // channel-msg regardless of subscription. Each fires once per
           // delivery; the body runs with `x` bound to the payload.
-          for (const h of rhoquHandlers) {
+          for (const h of [...rhoquHandlers]) {
             if (h.channel !== ch) continue;
             try {
               const cmds = h.trigger(payload);
               if (cmds.length === 0) continue;
               addMessage("", `  · rhoqu on ${ch}(${h.binding}=${payload}) → ${cmds.length} cmd${cmds.length === 1 ? "" : "s"}`, "system");
               for (const c of cmds) {
+                // Channel handlers are automatic/asynchronous and have no approval
+                // UI context. Never let inbound messages trigger approval-gated
+                // operations (deploys, key changes, claims, resets, sockets).
+                if (!allowsRhoQuCommand(c, "channel")) {
+                  addMessage("", `  · rhoqu on-handler blocked '${c}': requires approved local execution`, "system");
+                  continue;
+                }
                 try { handleCommand(c); }
                 catch (err) { addMessage("", `  · rhoqu trigger error: ${String(err)}`, "system"); }
               }
@@ -8180,149 +9768,247 @@ async function connect(): Promise<void> {
           }
           return;
         }
+        if (d.kind === "wiki-page" || d.kind === "sync-wiki") {
+          // Signed only: who may write a key is decided by the sender's anchor.
+          if (!d.dyncap) return;
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          const raws = d.kind === "wiki-page" ? [d.entry] : (Array.isArray(d.entries) ? d.entries as unknown[] : []);
+          receiveWikiEntries(from, raws, d.kind === "wiki-page");
+          return;
+        }
+        if (d.kind === "wiki-propose" || d.kind === "wiki-vote" || d.kind === "wiki-proposal-status" || d.kind === "sync-wiki-proposals") {
+          if (!d.dyncap) return;
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          receiveWikiProposalEnvelope(from, d);
+          return;
+        }
+        if (d.kind === "deliberation-evidence") {
+          if (ctx.evidence.receive(d.record) && !d.sync) {
+            addMessage("", "Signed deliberation evidence received. Use /evidence list.", "system");
+          }
+          return;
+        }
+        if (d.kind === "decision-review") {
+          if (d.sync && ignoredForSync.has(from)) return;
+          if (typeof d.id === "string" && ctx.consent.acceptReview(d.id, d.review)) {
+            renderLemmas();
+            refreshDecideCards();
+          }
+          return;
+        }
+        if (d.kind === "consent-record") {
+          const accepted = ctx.consent.receive(d.record, d.sync === true);
+          if (accepted) renderLemmas();
+          if (accepted && !d.sync) {
+            const { data } = d.record as RoomRecord<ConsentEvent>;
+            if (experience.tier === "expert" && (data.kind === "open" || data.kind === "close")) {
+              addMessage("", `Consent round ${data.kind === "open" ? "opened" : "closed"}. Use /consent status ${data.id}.`, "system");
+            }
+          }
+          // Live or synced: a joiner is handed open rounds with sync:true, and
+          // must get the same card a peer who was here saw open.
+          if (accepted) syncDecideCards();
+          refreshDecideCards();
+          return;
+        }
+        if (d.kind === "ideation-record") {
+          // Standalone record signatures, not the forwarding envelope, are
+          // this candidate's authorship model. Do not accept sync from peers
+          // excluded by the local probe. A generic retract cannot erase a
+          // signed round: its own withdrawal/closure records govern replay.
+          if (d.sync && ignoredForSync.has(from)) return;
+          const accepted = ctx.ideation.receive(d.record);
+          if (accepted) scheduleIdeation(ctx);
+          // Live or synced, like consent above: a late joiner gets the card too.
+          if (accepted) syncDecideCards();
+          if (accepted && !d.sync) {
+            const { data } = d.record as RoomRecord<IdeationEvent>;
+            // The card carries the round and re-reads its phase on every record;
+            // Expert also keeps the terse transcript lines.
+            if (experience.tier === "expert") {
+              if (data.kind === "open") addMessage("", `Sealed ideation opened. View it with /ideate status ${data.id}.`, "system");
+              if (data.kind === "lock") addMessage("", `Reveal phase opened. Use /ideate reveal ${data.id} to share your idea.`, "system");
+              if (data.kind === "close") addMessage("", `Sealed ideation ${data.id} closed.`, "system");
+            }
+          }
+          refreshDecideCards();
+          return;
+        }
         if (d.kind === "poll-open") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const id = String(d.id ?? "");
-          if (!id || pollStore.has(id)) return;                    // idempotent
-          if (isRetracted("poll", id)) return;                     // tombstoned — don't heal back
+          if (!id || ctx.pollStore.has(id)) return;                    // idempotent
+          if (isRetracted("poll", id)) return;                         // tombstoned — don't heal back
           const options: PollOption[] = [];
           if (Array.isArray(d.options)) {
             for (const o of d.options as unknown[]) {
-              if (o && typeof o === "object") {
-                const r = o as Record<string, unknown>;
-                const text = String(r.text ?? "").trim();
-                if (!text) continue;
-                options.push({ id: String(r.id ?? optionId(text)), text, by: String(r.by ?? "?"), at: typeof r.at === "number" ? r.at : Date.now() });
-              }
+              const opt = coercePollOption(o);
+              if (opt) options.push(opt);
             }
           }
-          const poll: Poll = {
-            id, question: String(d.question ?? ""), options,
+          dispatchPoll({
+            type: "open", source: "remote", id,
+            question: String(d.question ?? ""),
             method: d.method === "ranked" ? "ranked" : "approval",
-            creator: from, creatorLabel: String(d.creatorLabel ?? peerLabel(from)),
+            options,
+            creator: from,
+            creatorLabel: String(d.creatorLabel ?? peerLabel(from)),
             createdAt: typeof d.createdAt === "number" ? d.createdAt : Date.now(),
-            status: "open", ballots: {},
-          };
-          flushBufferedOptions(poll);                              // out-of-order options
-          flushBufferedBallots(poll);                              // out-of-order ballots
-          pollStore.set(id, poll);
-          savePolls();
-          renderPolls();
-          addPollCard(poll);
+          }, { id: dyncapEventId(d) }, ctx);
           return;
         }
         if (d.kind === "poll-option") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const pollId = String(d.pollId ?? "");
           if (isRetracted("poll", pollId)) return;                     // tombstoned
-          const text = String(d.text ?? "").trim();
-          if (!text) return;
-          const opt: PollOption = {
-            id: String(d.id ?? optionId(text)), text,
+          const opt = coercePollOption({
+            id: d.id, text: d.text,
             by: String(d.by ?? peerLabel(from)),
             at: typeof d.at === "number" ? d.at : Date.now(),
-          };
-          const poll = pollStore.get(pollId);
-          if (!poll) { bufferOption(pollId, opt); return; }            // arrived before poll-open
-          if (poll.nominationsLocked || poll.status === "closed") return;
-          if (!mergeOption(poll, opt)) return;                         // duplicate
-          savePolls();
-          refreshPollCard(poll);
-          renderPolls();
+          });
+          if (!opt) return;
+          dispatchPoll({ type: "option", source: "remote", pollId, opt }, { id: dyncapEventId(d) }, ctx);
           return;
         }
         if (d.kind === "poll-lock") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
-          const poll = pollStore.get(String(d.pollId ?? ""));
-          if (!poll || from !== poll.creator) return;
-          poll.nominationsLocked = true;
-          savePolls();
-          refreshPollCard(poll);
+          const pollId = String(d.pollId ?? "");
+          dispatchPoll({ type: "lock", source: "remote", pollId, actor: from }, { id: dyncapEventId(d) }, ctx);
           return;
         }
         if (d.kind === "poll-ballot") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const pollId = String(d.pollId ?? "");
           if (isRetracted("poll", pollId)) return;                     // tombstoned
-          const choices = Array.isArray(d.choices)
-            ? (d.choices as unknown[]).map(String).filter((x) => x.length > 0) : [];
-          const poll = pollStore.get(pollId);
-          if (!poll) { bufferBallot(pollId, from, choices); return; }   // arrived before poll-open
-          if (poll.status === "closed") return;                        // late ballot ignored
-          poll.ballots[from] = choices;                                // latest wins
-          savePolls();
-          refreshPollCard(poll);
-          renderPolls();
+          const choices = Array.isArray(d.choices) ? normalizeChoices(d.choices) : [];
+          const admission = membershipReceipt(d.admission);
+          const poll = ctx.pollStore.get(pollId);
+          if (poll) {
+            if (poll.status === "closed") return;
+            const linked = groupPoll(poll);
+            if (linked && (!linked.group.members[from] || linked.group.members[from].admission !== admission)) return;
+          }
+          const seq = dyncapSeq(d);
+          dispatchPoll({
+            type: "ballot", source: "remote", pollId, peer: from, choices,
+            ...(admission ? { admission } : {}),
+            ...(seq === undefined ? {} : { seq }),
+          }, { id: dyncapEventId(d) }, ctx);
           return;
         }
         if (d.kind === "poll-close") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
-          const poll = pollStore.get(String(d.pollId ?? ""));
+          const pollId = String(d.pollId ?? "");
+          const poll = ctx.pollStore.get(pollId);
           if (!poll || poll.status === "closed") return;               // idempotent
           if (from !== poll.creator) return;                           // only creator closes
-          poll.status = "closed";
-          poll.result = tally(poll);
-          savePolls();
-          refreshPollCard(poll);
-          renderPolls();
-          postPollClosedMessage(poll);
+          const weights = syncedGroupWeights(d.groupWeights) ?? currentGroupWeights(poll);
+          dispatchPoll({
+            type: "close", source: "remote", pollId, actor: from,
+            ...(weights !== undefined ? { groupWeights: weights } : {}),
+          }, { id: dyncapEventId(d) }, ctx);
           return;
         }
         if (d.kind === "estimate-open") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const id = String(d.id ?? "");
-          if (!id || estimateRound?.id === id) return;                 // idempotent
-          estimateRound = {
+          if (!id || ctx.estimateRound?.id === id) return;             // idempotent
+          const round: EstimateRound = {
             id, question: String(d.question ?? ""), creator: from,
             values: new Map(), open: true,
             tally: d.tally === "mean" ? "mean" : "median",
           };
-          addMessage("", `📊 estimate round opened by ${peerLabel(from)} — “${estimateRound.question}” (submit with /estimate <number>)`, "system");
+          // Values / a close that arrived before the open are applied here.
+          const buffered = estimateValueBuffer.get(id);
+          if (buffered) {
+            for (const [p, v] of buffered) round.values.set(p, v);
+            estimateValueBuffer.delete(id);
+          }
+          const closeFrom = estimateCloseBuffer.get(id);
+          if (closeFrom && closeFrom === round.creator) {
+            round.open = false;
+            estimateCloseBuffer.delete(id);
+          }
+          ctx.estimateRound = round;
+          estimateRound = round;
+          saveEstimateRound(ctx);
+          addEstimateCard(round);
+          addMessage("", `📊 estimate round opened by ${peerLabel(from)} — “${round.question}” (submit with /estimate <number>)`, "system");
           return;
         }
         if (d.kind === "estimate-value") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
-          if (!estimateRound || estimateRound.id !== String(d.id ?? "") || !estimateRound.open) return;
+          const id = String(d.id ?? "");
           const v = Number(d.value);
           if (isNaN(v)) return;
-          estimateRound.values.set(from, v);                           // latest wins
+          const round = ctx.estimateRound;
+          if (!round || round.id !== id || !round.open) {              // arrived before its open
+            const m = estimateValueBuffer.get(id) ?? new Map<string, number>();
+            m.set(from, v);
+            estimateValueBuffer.set(id, m);
+            return;
+          }
+          round.values.set(from, v);                                   // latest wins
+          saveEstimateRound(ctx);
+          refreshEstimateCard(round);
           return;
         }
         if (d.kind === "estimate-close") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
-          if (!estimateRound || estimateRound.id !== String(d.id ?? "")) return;
-          if (from !== estimateRound.creator) return;                  // only opener closes
-          estimateRound.open = false;
-          addMessage("", `📊 estimate round closed by ${peerLabel(from)} — “${estimateRound.question}” (type /estimate status)`, "system");
+          const id = String(d.id ?? "");
+          const round = ctx.estimateRound;
+          if (!round || round.id !== id) { estimateCloseBuffer.set(id, from); return; }
+          if (from !== round.creator) return;                          // only opener closes
+          round.open = false;
+          saveEstimateRound(ctx);
+          refreshEstimateCard(round);
+          addMessage("", `📊 estimate round closed by ${peerLabel(from)} — “${round.question}” (type /estimate status)`, "system");
+          return;
+        }
+        if (d.kind === "sync-chat") {
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          if (ignoredForSync.has(from)) return;
+          mergeChatFromPeer(from, d.lines);
           return;
         }
         if (d.kind === "sync-polls") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           if (!Array.isArray(d.polls)) return;
+          const envelopeId = dyncapEventId(d);
           let added = 0, updated = 0;
           for (const raw of d.polls as unknown[]) {
-            const r = mergePollFromSync(raw);
-            if (r === "added") { added++; const p = pollStore.get(String((raw as Record<string, unknown>).id)); if (p) { addPollCard(p); if (p.status === "closed") postPollClosedMessage(p); } }
-            else if (r === "updated") { updated++; const p = pollStore.get(String((raw as Record<string, unknown>).id)); if (p) refreshPollCard(p); }
+            const rawId = raw && typeof raw === "object"
+              ? String((raw as Record<string, unknown>).id ?? "") : "";
+            if (!rawId || isRetracted("poll", rawId)) continue;
+            const existing = ctx.pollStore.get(rawId);
+            const fallbackWeights = existing ? currentGroupWeights(existing) : undefined;
+            const commit = dispatchPoll({
+              type: "sync", source: "sync", raw,
+              ...(fallbackWeights !== undefined ? { fallbackWeights } : {}),
+            }, { id: envelopeId ? `${envelopeId}:sync:${rawId}` : undefined }, ctx);
+            const outcome = commit.outcome as { status?: string } | undefined;
+            if (commit.changed && outcome?.status === "added") added++;
+            else if (commit.changed && outcome?.status === "updated") updated++;
           }
           if (added > 0 || updated > 0) {
-            savePolls();
-            renderPolls();
             if (added > 0) addMessage("", `  · synced ${added} poll${added === 1 ? "" : "s"} from ${peerLabel(from)}`, "system");
           }
           return;
         }
         if (d.kind === "retract") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const what = String(d.what ?? "");
           const id = String(d.id ?? "");
@@ -8341,11 +10027,10 @@ async function connect(): Promise<void> {
             return;
           }
           if (what === "poll") {
-            const poll = pollStore.get(id);
+            const poll = ctx.pollStore.get(id);
             if (!poll || from !== poll.creator) return;   // only the creator can retract a poll for everyone
             markRetracted("poll", id);
             removePollLocal(poll);
-            renderPolls();
             addMessage("", `🗳 poll retracted by ${peerLabel(from)} — “${poll.question}”`, "system");
           } else if (what === "lemma") {
             const name = canonLemma(id);
@@ -8373,7 +10058,7 @@ async function connect(): Promise<void> {
             addMessage("", `  · $${id.toLowerCase()} retracted by ${peerLabel(from)}`, "system");
           } else if (what === "group") {
             const g = groupStore.get(id);
-            if (!g || from !== g.creator) return;          // only the creator disbands for everyone
+            if (!g || from !== g.creator || !isAdmin(g, from)) return;
             markRetracted("group", id);
             groupStore.delete(id);
             const node = govCards.get(id); if (node?.isConnected) node.remove();
@@ -8385,7 +10070,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "macro-define") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const def = macroFromWire(d, from);
           if (!def) return;
@@ -8407,7 +10092,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "sync-macros") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           if (ignoredForSync.has(from)) return;
           const raws = Array.isArray(d.macros) ? d.macros : [];
@@ -8433,18 +10118,63 @@ async function connect(): Promise<void> {
           }
           return;
         }
+        if (d.kind === "gov-identity") {
+          const record = d.record;
+          if (!verifyRoomRecord<{ kind: "peer"; peer: string }>(membershipScope(ctx.roomId), record) ||
+              record.data?.kind !== "peer" || record.data.peer !== from) return;
+          const known = ctx.groupPeerKeys.get(from);
+          if (known && known !== record.author) return;
+          ctx.groupPeerKeys.set(from, record.author);
+          for (const g of groupStore.values()) {
+            const prior = Object.values(g.members).find(m => m.roomKey === record.author);
+            if (prior && prior.peerId !== from && !g.members[from]) {
+              rekeyMember(g, prior.peerId, from);
+              refreshMembership(g);
+            } else if (bindMembershipPeer(g, from, record.author)) refreshMembership(g);
+          }
+          return;
+        }
+        if (d.kind === "group-membership") {
+          const id = String(d.groupId ?? "");
+          if (isRetracted("group", id) || !Array.isArray(d.records)) return;
+          const existing = groupStore.get(id);
+          const g = existing ?? groupFromRoot(ctx.roomId, id, d.root);
+          if (!g || !mergeMembership(g, ctx.roomId, d.records)) return;
+          if (!existing) { groupStore.set(id, g); addGroupCard(g); }
+          refreshMembership(g);
+          if (dyncapState) {
+            const me = membershipSigner(ctx.roomId, dyncapState.seed).author;
+            if (nextMembershipAction(g, me).pending.some(offer => (d.records as RoomRecord<unknown>[])
+              .some(record => record?.signature === offer.signature))) {
+              addMessage("", "Group invitation for “" + g.name + "”. Use /gov show and /gov member list.", "system");
+            }
+          }
+          return;
+        }
         if (d.kind === "group-open") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const id = String(d.id ?? "");
           if (!id || groupStore.has(id) || isRetracted("group", id)) return;
           const creatorLabel = String(d.creatorLabel ?? peerLabel(from));
-          const g: Group = {
+          const rootGroup = signedGroupId(id) ? groupFromRoot(ctx.roomId, id, d.root) : null;
+          if (signedGroupId(id) && rootGroup?.creator !== from) return;
+          const g: Group = rootGroup ?? {
             id, name: String(d.name ?? ""), creator: from, creatorLabel,
             createdAt: typeof d.createdAt === "number" ? d.createdAt : Date.now(),
             members: { [from]: { peerId: from, role: "admin", label: creatorLabel, at: Date.now() } },
             delegations: {}, issues: [],
           };
+          if (rootGroup) {
+            const member = g.members[from];
+            member.anchor = dyncapChains.get(from)?.anchor;
+            const known = ctx.groupPeerKeys.get(from);
+            if (known && known !== member.roomKey) return;
+            ctx.groupPeerKeys.set(from, member.roomKey!);
+          } else {
+            const key = ctx.groupPeerKeys.get(from);
+            if (key) bindMembershipPeer(g, from, key);
+          }
           groupStore.set(id, g);
           saveGroups(); renderGroups();
           addMessage(from, `created group “${g.name}”`, "peer", creatorLabel);
@@ -8452,10 +10182,10 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "group-member") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
-          if (!g || !isAdmin(g, from, dyncapChains.get(from)?.anchor)) return;   // only admins manage membership
+          if (!g || g.membership || !isAdmin(g, from, dyncapChains.get(from)?.anchor)) return;
           const peerId = String(d.peerId ?? ""); if (!peerId) return;
           if (d.remove === true) { delete g.members[peerId]; delete g.delegations[peerId]; }
           else g.members[peerId] = { peerId, role: d.role === "admin" ? "admin" : "member", label: String(d.label ?? peerLabel(peerId)), at: Date.now() };
@@ -8463,7 +10193,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "group-meta") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           if (!g || !isAdmin(g, from, dyncapChains.get(from)?.anchor)) return;    // only admins set group currencies
@@ -8479,7 +10209,7 @@ async function connect(): Promise<void> {
         // Self-signed only: nobody publishes somebody else's chain identity,
         // and a wrong one would silently misdirect a delegation.
         if (d.kind === "gov-chain") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const who = String(d.member ?? from);
@@ -8492,27 +10222,29 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "gov-delegate") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const delegator = String(d.delegator ?? from);
           if (!g || from !== delegator || !isMember(g, delegator)) return;   // self-signed only
           const delegate = d.delegate == null ? null : String(d.delegate);
           const issueId2 = d.issueId ? String(d.issueId) : null;
-          const ok = delegate === null || (isMember(g, delegate) && delegate !== delegator);
-          if (!ok) return;
+          const fromAdmission = typeof d.fromAdmission === "string" ? d.fromAdmission : undefined;
+          const toAdmission = typeof d.toAdmission === "string" ? d.toAdmission : undefined;
+          const entry = delegate ? { delegate, at: Date.now(), fromAdmission, toAdmission } : null;
+          if (g.members[delegator]?.admission !== fromAdmission || (entry && !delegationApplies(g, delegator, entry))) return;
           if (issueId2) {                                                    // per-issue delegate
             g.topicDelegations ??= {};
             const m = (g.topicDelegations[issueId2] ??= {});
-            if (delegate === null) delete m[delegator]; else m[delegator] = { delegate, at: Date.now() };
+            if (!entry) delete m[delegator]; else m[delegator] = entry;
             if (Object.keys(m).length === 0) delete g.topicDelegations[issueId2];
-          } else if (delegate === null) delete g.delegations[delegator];
-          else g.delegations[delegator] = { delegate, at: Date.now() };
+          } else if (!entry) delete g.delegations[delegator];
+          else g.delegations[delegator] = entry;
           saveGroups(); renderGroups(); refreshGroupCard(g);
           return;
         }
         if (d.kind === "gov-trust") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const rater = String(d.rater ?? from);
@@ -8529,7 +10261,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "gov-censure") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const censurer = String(d.censurer ?? from);
@@ -8548,7 +10280,7 @@ async function connect(): Promise<void> {
           // group so they can recover it in a new browser. Self-signed: the
           // publisher's verified anchor must equal the vault's anchor. FWW by
           // handle; only the same anchor may overwrite (with a newer `at`).
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const fromAnchor = (d.dyncap as DyncapField | undefined)?.anchor;
@@ -8566,7 +10298,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "group-issue") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           if (!g || !isMember(g, from)) return;
@@ -8583,7 +10315,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "group-vote") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           if (!g || !isMember(g, from)) return;
@@ -8593,7 +10325,7 @@ async function connect(): Promise<void> {
         }
         if (d.kind === "group-msg") {
           // Per-group inbox: a member's message, surfaced only to fellow members.
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
           const text = String(d.text ?? "");
@@ -8602,11 +10334,12 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "sync-gov") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           if (!Array.isArray(d.groups)) return;
           let changed = 0;
           for (const raw of d.groups as unknown[]) {
+            if (!raw || typeof raw !== "object") continue;
             const gid = String((raw as Record<string, unknown>).id ?? "");
             const had = groupStore.has(gid);
             if (mergeGroupFromSync(raw)) {
@@ -8616,6 +10349,43 @@ async function connect(): Promise<void> {
             }
           }
           if (changed) { saveGroups(); renderGroups(); }
+          return;
+        }
+        if (d.kind === "qos-recovery-ready") {
+          if (ctx.qpeer === newPeer && d.version === 1) {
+            remoteRecoveryReady.add(from);
+            offerJournal(from);
+          }
+          return;
+        }
+        if (d.kind === "qos-checkpoint") {
+          if (ctx.qpeer === newPeer && negotiatedRecovery.has(from) &&
+              ctx.dyncapChains.get(from)?.contested === false) qosCommandFor(ctx)?.receiveCheckpoint(from, d.snapshot);
+          return;
+        }
+        if (d.kind === "qos-journal-sync") {
+          if (ctx.qpeer !== newPeer || !negotiatedRecovery.has(from)) return;
+          const now = Date.now();
+          if (now - (receivedJournal.get(from) ?? -Infinity) < JOURNAL_REPAIR_INTERVAL) return;
+          const author = ctx.dyncapChains.get(from);
+          if (!author || author.contested) return;
+          const qos = qosCommandFor(ctx);
+          if (!qos) return;
+          receivedJournal.set(from, now);
+          const report = (message: string) => {
+            if (ctx.qpeer !== newPeer) return;
+            const previousRoom = activeRoom;
+            setActiveRoom(ctx);
+            try { addMessage("", message, "system"); } finally { setActiveRoom(previousRoom); }
+          };
+          if (d.events === null) {
+            report("Peer QOS journal exceeds the automatic recovery limit");
+            return;
+          }
+          void qos.recoverPeerJournal(from, author.anchor, d.events).then(added => {
+            if (added === null) report("Refused part or all of a peer QOS journal");
+            else if (added > 0) report(`Recovered ${added} QOS events from a peer`);
+          }).catch(() => report("Peer QOS journal recovery failed"));
           return;
         }
         if (d.kind === "qos-event") {
@@ -8637,7 +10407,7 @@ async function connect(): Promise<void> {
           return;
         }
         if (d.kind === "library-entry") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const entry = addLibraryEntry(d.entry);
           if (entry) {
@@ -8651,13 +10421,13 @@ async function connect(): Promise<void> {
         // signature would prove only who sent bytes that are checked anyway.
         if (String(d.kind ?? "").startsWith("lib-")) { libraryFetch.inbound(from, d); return; }
         if (d.kind === "library-have") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           noteHolder(from, d.hashes);
           return;
         }
         if (d.kind === "sync-library") {
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const list = Array.isArray(d.entries) ? d.entries : [];
           let added = 0;
@@ -8667,7 +10437,7 @@ async function connect(): Promise<void> {
         }
         if (d.kind === "goal-share") {
           if (!d.dyncap || typeof d.dyncap !== "object") return;   // share is signed by construction
-          const status = await verifyDyncapIfPresent(from, d); setActiveRoom(ctx);
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = d.goal as Record<string, unknown> | undefined;
           const text = g && typeof g.text === "string" ? g.text.trim() : "";
@@ -8682,7 +10452,7 @@ async function connect(): Promise<void> {
         }
         if (d.kind === "chat" || "text" in d) {
           const text = "text" in d ? String(d.text) : String(d.message ?? JSON.stringify(d));
-          addMessage(from, text, "peer", peerLabel(from));
+          addChat(from, text, "peer", peerLabel(from));
           return;
         }
       }
@@ -8717,16 +10487,24 @@ async function connect(): Promise<void> {
         // socket blip does not re-serve the room's whole state.
         peers.add(peerId);
         renderPeers();
-        signedSend(peerId, { kind: "name", name: myName });
+        announceGroupIdentity(ctx, peerId);
+        signedSend(peerId, { kind: "name", name: myName, qosRecovery: 1 });
+        // Recovery payloads are sent only after the remote name handshake
+        // explicitly advertises support; live events and chat are unchanged.
+        // The conversation so far, as this browser saw it, so a joiner reads
+        // the room from where it is rather than from an empty screen.
+        const said = transcriptForSync(chatLinesForSync());
+        if (said.length > 0) signedSend(peerId, { kind: "sync-chat", lines: said });
         if (lemmaStore.size > 0) {
           const entries = Array.from(lemmaStore.entries()).map(([name, e]) => ({
-            name, twists: e.twists, who: e.who, cap: e.cap, dyncap: e.dyncap, event: e.event, text: e.text,
+            name, twists: e.twists, who: e.who, cap: e.cap, dyncap: e.dyncap,
+            event: e.event, decision: e.decision, text: e.text,
           }));
-          signedSend(peerId, { kind: "sync-lemmas", entries });
+          for(const batch of syncBatches("sync-lemmas",entries,()=>console.warn("Oversized sync record retained locally")))signedSend(peerId,batch);
         }
         if (knownCurrencies.size > 0) {
           const entries = Array.from(knownCurrencies.values());
-          signedSend(peerId, { kind: "sync-currencies", entries });
+          for(const batch of syncBatches("sync-currencies",entries,()=>console.warn("Oversized sync record retained locally")))signedSend(peerId,batch);
         }
         if (seriesTerms.size > 0) {
           const entries = Array.from(seriesTerms.values());
@@ -8736,6 +10514,16 @@ async function connect(): Promise<void> {
           const polls = Array.from(pollStore.values());
           signedSend(peerId, { kind: "sync-polls", polls });
         }
+        for (const record of ctx.evidence.records()) ctx.qpeer?.send(peerId, { kind: "deliberation-evidence", record, sync: true });
+        for (const record of ctx.consent.records()) ctx.qpeer?.send(peerId, { kind: "consent-record", record, sync: true });
+        for (const [id, review] of ctx.consent.reviewEntries()) {
+          ctx.qpeer?.send(peerId, { kind: "decision-review", id, review, sync: true });
+        }
+        for (const record of ctx.ideation.records()) ctx.qpeer?.send(peerId, { kind: "ideation-record", record, sync: true });
+        // Every voice of every wiki page, in envelopes kept well under the
+        // relay's frame cap (a page alone may be up to wiki.MAX_PAGE_BYTES).
+        for (const batch of wikiSyncBatches()) signedSend(peerId, { kind: "sync-wiki", entries: batch });
+        for (const batch of wikiProposalBatches()) signedSend(peerId, { kind: "sync-wiki-proposals", proposals: batch });
         if (libraryStore.size > 0) {
           // The index, never the bytes: a joiner learns what the room has and
           // asks for what it wants.
@@ -8744,10 +10532,7 @@ async function connect(): Promise<void> {
         // And what we are holding, so their list says what can be had rather
         // than only what once existed.
         announceHeld(peerId);
-        if (groupStore.size > 0) {
-          const groups = Array.from(groupStore.values());
-          signedSend(peerId, { kind: "sync-gov", groups });
-        }
+        for (const group of groupStore.values()) signedSend(peerId, { kind: "sync-gov", groups: [group] });
         if (macroStore.size > 0) {
           const macros = Array.from(macroStore.values());
           signedSend(peerId, { kind: "sync-macros", macros });
@@ -8800,6 +10585,11 @@ async function connect(): Promise<void> {
         try {
           pendingLeaves.delete(id);
           peers.delete(id);
+          receivedJournal.delete(id);
+          negotiatedRecovery.delete(id);
+          offeredJournal.delete(id);
+          remoteRecoveryReady.delete(id);
+          confirmedRecovery.delete(id);
           // Their bytes left with them: availability is about who is here, and
           // a departed holder listed as one is the broken link this design is
           // built to avoid.
@@ -8864,6 +10654,7 @@ async function connect(): Promise<void> {
     hasSocketChannel: (peerId, kind) => newPeer.hasSocketChannel(peerId, kind),
     sendSocketFrame: (peerId, kind, data) => newPeer.sendSocketFrame(peerId, kind, data),
   });
+  recoveryPeers.set(newPeer, confirmedRecovery);
   setQpeer(newPeer);
   setPosixNet(net);
   newPeer.connect();
@@ -8881,9 +10672,9 @@ async function connect(): Promise<void> {
  */
 let pendingLines: string[] = [];
 const MSG_PLACEHOLDER_FULL = msgInput.placeholder;
-/** What the empty composer says — plainer at geek level "low". */
+/** What the empty composer says — plainer in the Simple experience. */
 const msgPlaceholder = (): string =>
-  readGeekLevel() === "low" ? "Message the room…" : MSG_PLACEHOLDER_FULL;
+  experience.tier === "simple" ? "Message the room…" : MSG_PLACEHOLDER_FULL;
 
 /** Show how many lines are held, so a half-entered message is never invisible. */
 function paintPending(): void {
@@ -8926,7 +10717,16 @@ function send(): void {
   if (!text) { discardPending(); return; }
   if (!qpeer) return;
   discardPending();
-  pushHistory(text);
+  if (isPrivateGoalCommand(text)) {
+    msgInput.value = "";
+    palette.hide();
+    try { handleCommand(text, { directInput: true }); }
+    catch { showPrivateGoalOutput("Personal goal operation failed; inspect the private overview."); }
+    return;
+  }
+  // Sealed ideas must stay out of chat, the command history and /dump.
+  const ideationCommand = /^\/ideate(?:\s|$)/i.test(text);
+  if (!ideationCommand) pushHistory(text);
   msgInput.value = "";
   // The box is empty now, so any open completion/usage menu is stale.
   // Assigning .value fires no "input" event, so it will not close itself —
@@ -8935,17 +10735,18 @@ function send(): void {
   // Enter sends the line, sitting over the transcript until something else
   // happens to touch the palette.
   palette.hide();
+  if (ideationCommand) { handleCommand(text); return; }
   if (text.startsWith("//")) {
     const escaped = text.slice(1);
     qpeer.broadcast({ kind: "chat", text: escaped });
-    addMessage("", escaped, "self");
+    addChat("", escaped, "self");
     return;
   }
   // `++text` escapes a literal `+` line into chat, the way `//` does for `/`.
   if (text.startsWith("++")) {
     const escaped = text.slice(1);
     qpeer.broadcast({ kind: "chat", text: escaped });
-    addMessage("", escaped, "self");
+    addChat("", escaped, "self");
     return;
   }
   // `+name` is a user-defined command. Only an identifier-shaped name is taken
@@ -8969,17 +10770,17 @@ function send(): void {
     const cmd = parts[0].toLowerCase();
     const arg = parts.slice(1).join(" ");
     addMessage("", text, "self");
-    const lines = handleCommand(text);
+    const lines = handleCommand(text, { directInput: true });
     if (cmd !== "help" && cmd !== "dump") {
       sessionLog.push({ who: myName || "you", cmd, arg, summary: lines[0] ?? "" });
     }
-    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "goal" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
+    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
       qpeer.broadcast({ kind: "qlf", cmd, arg, lines });
     }
     return;
   }
   qpeer.broadcast({ kind: "chat", text });
-  addMessage("", text, "self");
+  addChat("", text, "self");
 }
 
 // ---------------------------------------------------------------------------
@@ -8990,8 +10791,11 @@ function send(): void {
  * The URL that lets someone else in. Built from the active room rather than
  * read off the address bar, which may deliberately no longer carry it.
  */
-function roomUrl(): string {
-  return `${window.location.origin}${window.location.pathname}#room=${activeRoom.roomId}`;
+function roomUrl(roomId: string = activeRoom.roomId): string {
+  // An invite carries the room's suggested Experience (an advisory hint the
+  // joiner's Settings offers, never applies). The address bar does not.
+  const suggested = suggestedTierFor(roomId) ?? experience.tier;
+  return `${window.location.origin}${window.location.pathname}${roomHash(roomId, true, suggested)}`;
 }
 
 function updateShareLink(): void {
@@ -9018,23 +10822,100 @@ function updateShareLink(): void {
     : "Hide the room capability — keep it off screen shares and recordings";
 }
 
-// Geek level "low" shows one button in place of the share row's link, copy and
-// reveal controls. It copies the same URL the copy button does.
+// Simple and Advanced show one invite button in place of the share row's raw
+// link, copy and reveal controls. It copies the same URL the copy button does.
 const inviteBtn = document.getElementById("invite-btn") as HTMLButtonElement | null;
-inviteBtn?.addEventListener("click", () => {
-  const label = inviteBtn.textContent;
-  navigator.clipboard.writeText(roomUrl()).then(() => {
-    inviteBtn.textContent = "✓ Link copied — send it to someone";
-    setTimeout(() => { inviteBtn.textContent = label; }, 2000);
-  });
-});
 
-copyBtn.addEventListener("click", () => {
-  navigator.clipboard.writeText(roomUrl()).then(() => {
-    copyBtn.textContent = "copied!";
-    setTimeout(() => { copyBtn.textContent = "copy"; }, 1500);
-  });
-});
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* fall through to the selection fallback */ }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const exec = (document as Document & { execCommand?: (cmd: string) => boolean }).execCommand;
+    const ok = typeof exec === "function" ? exec.call(document, "copy") : false;
+    ta.remove();
+    return ok;
+  } catch { return false; }
+}
+
+function showInviteFallback(url: string): void {
+  const overlay = document.createElement("div");
+  overlay.className = "room-name-overlay";
+  const card = document.createElement("div");
+  card.className = "room-name-card";
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-modal", "true");
+  card.setAttribute("aria-label", "Invite link");
+  const title = document.createElement("div");
+  title.className = "room-name-title";
+  title.textContent = "Copy this invite link";
+  const label = document.createElement("label");
+  label.className = "room-name-label";
+  label.textContent = "Clipboard was unavailable — select and copy the link";
+  label.htmlFor = "invite-fallback-link";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.id = "invite-fallback-link";
+  input.className = "room-name-input";
+  input.readOnly = true;
+  input.value = url;
+  const row = document.createElement("div");
+  row.className = "room-name-row";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "room-name-ok";
+  closeBtn.textContent = "Close";
+  row.append(closeBtn);
+  card.append(title, label, input, row);
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+  const close = (): void => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+  };
+  document.addEventListener("keydown", onKey, true);
+  closeBtn.addEventListener("click", close);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  setTimeout(() => { input.focus(); input.select(); }, 0);
+}
+
+async function copyInviteLink(button: HTMLButtonElement | null, copiedLabel = "✓ Link copied — send it to someone"): Promise<boolean> {
+  const url = roomUrl();
+  const ok = await writeClipboard(url);
+  if (!ok) {
+    showInviteFallback(url);
+    return false;
+  }
+  if (button) {
+    if (!button.dataset.copyLabel) button.dataset.copyLabel = button.textContent ?? "";
+    button.textContent = copiedLabel;
+    const timer = setTimeout(() => {
+      if (button.isConnected) button.textContent = button.dataset.copyLabel ?? "";
+    }, 2000);
+    // Keep only the latest timer per button.
+    const prior = (button as HTMLButtonElement & { _copyTimer?: ReturnType<typeof setTimeout> })._copyTimer;
+    if (prior) clearTimeout(prior);
+    (button as HTMLButtonElement & { _copyTimer?: ReturnType<typeof setTimeout> })._copyTimer = timer;
+  }
+  return true;
+}
+
+inviteBtn?.addEventListener("click", () => { void copyInviteLink(inviteBtn); });
+copyBtn.addEventListener("click", () => { void copyInviteLink(copyBtn, "copied!"); });
 
 hideBtn.addEventListener("click", () => setHideRoom(!hideRoom));
 
@@ -9060,6 +10941,12 @@ function toggleSidebar(open?: boolean): void {
 }
 toggleBtn.addEventListener("click", () => toggleSidebar());
 overlayEl.addEventListener("click", () => toggleSidebar(false));
+successOpenBtn.addEventListener("click", () => {
+  if (!successDialog.open) successDialog.showModal();
+  refreshSuccessPanel();
+  toggleSidebar(false);
+});
+successCloseBtn.addEventListener("click", () => successDialog.close());
 
 // ---------------------------------------------------------------------------
 // Rich text (safe Markdown subset) + persistent chat transcript
@@ -9101,12 +10988,8 @@ function renderMarkdown(src: string): string {
 }
 
 function loadChat(roomId: string): ChatLine[] {
-  try {
-    const raw = localStorage.getItem(`qos-chat-${roomId}`);
-    if (!raw) return [];
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr : [];
-  } catch { return []; }
+  const loaded = loadCollection(localStorage, chatRecordSpec(roomId), () => [] as unknown[]);
+  return loaded.status === "ok" ? (loaded.value as ChatLine[]) : [];
 }
 
 function saveChat(room: RoomContext): void {
@@ -9115,12 +10998,53 @@ function saveChat(room: RoomContext): void {
     // localStorage quota). A media line reloads as a labelled placeholder.
     const slim = room.chatLog.slice(-200).map((l) =>
       l.media ? { ...l, media: { ...l.media, url: "" } } : l);
-    localStorage.setItem(`qos-chat-${room.roomId}`, JSON.stringify(slim));
+    saveCollection(localStorage, chatRecordSpec(room.roomId), slim as unknown[]);
   } catch { /* storage quota — drop silently */ }
 }
 
+/** This room's conversation lines as `sync-chat` carries them — ours under our own peer id. */
+function chatLinesForSync(): TranscriptLine[] {
+  const me = myPeerId();
+  const out: TranscriptLine[] = [];
+  for (const l of activeRoom.chatLog) {
+    if (!l.chat || !l.at || !l.text) continue;
+    const self = l.kind === "self";
+    out.push({ from: self ? me : l.from, label: self ? (myName || undefined) : l.label, text: l.text, at: l.at });
+  }
+  return out;
+}
+
+/**
+ * Merge a peer's transcript (`sync-chat`) into this room's log: lines we
+ * already have are skipped, the rest go in at their time and are marked as
+ * relayed by that peer, since a line in their transcript is their account of
+ * who said it.
+ */
+function mergeChatFromPeer(relayer: string, raw: unknown): void {
+  const incoming = sanitizeTranscript(raw, Date.now());
+  if (!incoming.length) return;
+  const me = myPeerId();
+  const via = peerLabel(relayer);
+  const { log, added } = mergeTranscript(activeRoom.chatLog, incoming, (l): ChatLine => {
+    const self = l.from === me;
+    // A name we already know for that id beats the one we were handed.
+    const known = peerNames.get(l.from) || lastKnownNames.get(l.from);
+    return {
+      from: self ? "" : l.from, text: l.text, kind: self ? "self" : "peer",
+      label: self ? undefined : (known || l.label || shortId(l.from)),
+      at: l.at, chat: true, via,
+    };
+  }, me);
+  if (!added) return;
+  activeRoom.chatLog.splice(0, activeRoom.chatLog.length, ...log);
+  trimChatLog(activeRoom);
+  saveChat(activeRoom);
+  if (isUiActive()) repaintChat(); else markUnread(activeRoom);
+  addMessage("", `  · ${added} earlier message${added === 1 ? "" : "s"} from ${via}'s transcript`, "system");
+}
+
 function addMedia(from: string, media: MediaAttachment, kind: "peer" | "self", label?: string): void {
-  const line: ChatLine = { from, text: "", kind, label, media };
+  const line: ChatLine = { from, text: "", kind, label, media, at: Date.now() };
   activeRoom.chatLog.push(line);
   trimChatLog(activeRoom);
   saveChat(activeRoom);
@@ -9177,32 +11101,73 @@ function navHistory(delta: number): boolean {
 function showWelcome(): void {
   const div = document.createElement("div");
   div.className = "welcome";
-  div.innerHTML =
-    "<h3>⬡ Welcome to QuantumOS</h3>" +
-    "A peer-to-peer room — no server holds your data. To get started:" +
-    "<ol>" +
-    "<li>Set a <strong>display name</strong> in the left sidebar.</li>" +
-    "<li>Click <strong>Connect</strong>, then <strong>copy</strong> the share link and send it to a peer.</li>" +
-    "<li>Type a message — <strong>Markdown</strong> works: <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, links.</li>" +
-    "<li>Use the <strong>action buttons</strong> above, or type <code>/</code> to browse every command.</li>" +
-    "</ol>" +
-    "<div class=\"tip\">Capabilities, lemmas, promissory notes and atomic swaps are all one click — or one slash — away.</div>";
-  div.classList.add("geek-med");
+  div.id = "welcome";
+  // Relative, so it resolves under the /quantum-os/ base in production and
+  // at the root in dev (the page is always the app root; rooms are the hash).
+  const icon = "<h3><img class=\"welcome-icon\" src=\"qos-icon.svg\" alt=\"\">";
+  if (experience.tier === "simple") {
+    div.innerHTML =
+      icon + "Welcome</h3>" +
+      "<p>This is a private room. Nothing is stored on a server — it lives with the people in it.</p>" +
+      "<ol>" +
+      "<li>Type <strong>your name</strong> on the left.</li>" +
+      "<li>Press <strong>Connect</strong>.</li>" +
+      "<li>Press <strong>Copy invite link</strong> above and send it to whoever you want here.</li>" +
+      "<li>Chat below, or press <strong>Call</strong> to talk face to face.</li>" +
+      "<li>To decide something together, use <strong>Poll</strong>, <strong>Estimate</strong> or <strong>Decision</strong> above.</li>" +
+      "</ol>" +
+      "<div class=\"tip\">More of the room is in Settings: Advanced adds notes, groups and automation; Expert shows everything. Typed commands always work.</div>";
+  } else if (experience.tier === "advanced") {
+    div.innerHTML =
+      icon + "Welcome to QuantumOS</h3>" +
+      "<p>A peer-to-peer room — no server holds your data.</p>" +
+      "<ol>" +
+      "<li>Set a <strong>display name</strong> in the left sidebar.</li>" +
+      "<li>Click <strong>Connect</strong>, then copy the <strong>invite link</strong> and send it to a peer.</li>" +
+      "<li>Use <strong>Poll</strong>, <strong>Estimate</strong> or <strong>Decision</strong> to decide together; <strong>Files</strong> shares documents.</li>" +
+      "<li>Settings turns on notes, governance, custom commands and AI agents.</li>" +
+      "</ol>" +
+      "<div class=\"tip\"><strong>Markdown</strong> works: <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, links. Type <code>/</code> for the commands this Experience offers.</div>";
+  } else {
+    div.innerHTML =
+      icon + "Welcome to QuantumOS</h3>" +
+      "<p>A peer-to-peer room — no server holds your data.</p>" +
+      "<ol>" +
+      "<li>Set a <strong>display name</strong> in the left sidebar.</li>" +
+      "<li>Click <strong>Connect</strong>, then copy the <strong>share link</strong> and send it to a peer.</li>" +
+      "<li>Type a message — <strong>Markdown</strong> works: <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, links.</li>" +
+      "<li>Use the <strong>action buttons</strong> above, or type <code>/</code> to browse every command.</li>" +
+      "</ol>" +
+      "<div class=\"tip\">Capabilities, lemmas, promissory notes and atomic swaps are all one click — or one slash — away.</div>";
+  }
+  const actions = document.createElement("div");
+  actions.className = "welcome-actions";
+  const action = (kind: string, label: string): HTMLButtonElement => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "welcome-action";
+    btn.dataset.welcomeAction = kind;
+    btn.textContent = label;
+    return btn;
+  };
+  const copyBtn = action("invite", "🔗 Copy invite link");
+  const newBtn = action("new", "＋ New room");
+  const joinBtn = action("join", "Join with a link");
+  copyBtn.addEventListener("click", () => { void copyInviteLink(copyBtn); });
+  newBtn.addEventListener("click", () => { void newRoomTab(); });
+  joinBtn.addEventListener("click", () => { void joinRoomDialog(); });
+  actions.append(copyBtn, newBtn, joinBtn);
+  div.appendChild(actions);
+  // A tier change may already have painted one; never show two.
+  document.getElementById("welcome")?.remove();
   messagesEl.appendChild(div);
-  // The same welcome for geek level "low": both are in the page and CSS shows
-  // the one that matches, so switching level needs no re-render.
-  const plain = document.createElement("div");
-  plain.className = "welcome geek-low";
-  plain.innerHTML =
-    "<h3>👋 Welcome</h3>" +
-    "This is a private room. Nothing is stored on a server — it lives with the people in it." +
-    "<ol>" +
-    "<li>Type <strong>your name</strong> on the left.</li>" +
-    "<li>Press <strong>Connect</strong>.</li>" +
-    "<li>Press <strong>Copy invite link</strong> above and send it to whoever you want here.</li>" +
-    "<li>Chat below, or press <strong>Call</strong> to talk face to face.</li>" +
-    "</ol>";
-  messagesEl.appendChild(plain);
+}
+
+/** Replace the empty-room welcome when the Experience changes. */
+function refreshWelcome(): void {
+  if (!activeRoom || activeRoom.chatLog.length > 0) return;
+  document.getElementById("welcome")?.remove();
+  showWelcome();
 }
 
 function initUx(): void {
@@ -9218,6 +11183,7 @@ function initUx(): void {
       run: (text) => { msgInput.value = text; send(); },
     },
     document.getElementById("cmd-menu"),
+    { experience: () => experience },
   );
   palette.mountActions(document.getElementById("actions-row"));
 
@@ -9380,48 +11346,56 @@ function initUx(): void {
   document.getElementById("call-view")?.addEventListener("click", () => calls.toggleView());
   document.getElementById("call-full")?.addEventListener("click", () => calls.toggleFull());
 
-  // Geek level: CSS does most of it (index.html, keyed on <html data-geek>);
-  // this is the part CSS cannot reach. "low" opens calls in speaker view —
-  // the view button still switches, the level only sets where it starts.
-  const applyGeek = (level: GeekLevel) => {
-    calls.setView(level === "low" ? "speaker" : "grid");
-    paintPending();
-  };
-  applyGeek(mountGeekToggle(document.getElementById("geek-toggle"), applyGeek).level());
+  // Experience: Settings owns the selector; applyExperience paints the DOM and
+  // tells the palette, calls and welcome. A browser with pre-tier state gets the
+  // one-time chooser, pre-selected per resolveExperience.
+  settings = mountSettings({
+    button: document.getElementById("settings-btn"),
+    experience: () => experience,
+    onChange: (exp) => applyExperience(exp),
+    appearance: () => appearance,
+    onAppearanceChange: (a) => applyAppearance(a),
+    snapshot: () => ({
+      experience,
+      appearance,
+      roomSuggestion: suggestedTierFor(activeRoom.roomId),
+      roomName: roomDisplayName(activeRoom.roomId),
+      version: appVersionEl?.textContent ?? "",
+      loadError: settingsPrefsLoadError,
+    }),
+    commit: async () => {
+      const expResult = await settingsPrefs.commitExperience(experience);
+      if (!expResult.ok) return expResult;
+      const appResult = await settingsPrefs.commitAppearance(appearance);
+      if (!appResult.ok) return appResult;
+      settingsPrefsLoadError = null;
+      return { ok: true, revision: expResult.revision, mode: expResult.mode };
+    },
+    run: (text) => {
+      msgInput.value = text;
+      if (qpeer) { send(); return; }
+      // Settings identity/help actions must work before Connect (msgInput is
+      // disabled until signaling opens, so send() would drop the line).
+      msgInput.value = "";
+      addMessage("", text, "self");
+      for (const line of handleCommand(text)) addMessage("", line, "system");
+    },
+  });
+  // Paint the resolved Experience. Persist a fresh browser's explicit initial
+  // choice (so a later qos-name does not make it look like a pre-tier browser
+  // and re-open the chooser on reload), or migrate legacy flat keys once.
+  applyExperience(experience, false);
+  if (experience.legacyChoicePending) settings.open({ chooser: true });
+  if (!experience.legacyChoicePending && initialExperience.status === "empty") {
+    if (initialExperience.source === "legacy") void settingsPrefs.migrateLegacy();
+    else void settingsPrefs.commitExperience(experience);
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Polls: group decisions (approval / ranked-choice), dyncap-signed ballots,
 // deterministic joiner-local tally
 // ---------------------------------------------------------------------------
-
-const RANK_CIRCLED = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨"];
-
-// Out-of-order: ballots / options that arrive before their poll-open are buffered.
-const pollBallotBuffer = new Map<string, Array<{ peer: string; choices: string[] }>>();
-function bufferBallot(pollId: string, peer: string, choices: string[]): void {
-  const arr = pollBallotBuffer.get(pollId) ?? [];
-  arr.push({ peer, choices });
-  pollBallotBuffer.set(pollId, arr);
-}
-function flushBufferedBallots(poll: Poll): void {
-  const arr = pollBallotBuffer.get(poll.id);
-  if (!arr) return;
-  for (const { peer, choices } of arr) poll.ballots[peer] = choices;
-  pollBallotBuffer.delete(poll.id);
-}
-const pollOptionBuffer = new Map<string, PollOption[]>();
-function bufferOption(pollId: string, opt: PollOption): void {
-  const arr = pollOptionBuffer.get(pollId) ?? [];
-  arr.push(opt);
-  pollOptionBuffer.set(pollId, arr);
-}
-function flushBufferedOptions(poll: Poll): void {
-  const arr = pollOptionBuffer.get(poll.id);
-  if (!arr) return;
-  for (const o of arr) mergeOption(poll, o);
-  pollOptionBuffer.delete(poll.id);
-}
 
 function myPeerId(): string { return qpeer?.peerId ?? "self"; }
 
@@ -9434,89 +11408,6 @@ function defaultOpenPoll(): Poll | null {
 }
 function findPoll(id?: string): Poll | null {
   return id ? (pollStore.get(id) ?? null) : defaultOpenPoll();
-}
-
-// Add/merge an option idempotently (dedupe by content id; keep earliest add-time).
-function mergeOption(poll: Poll, opt: PollOption): boolean {
-  const existing = poll.options.find((o) => o.id === opt.id);
-  if (existing) { if (opt.at < existing.at) existing.at = opt.at; return false; }
-  poll.options.push(opt);
-  return true;
-}
-
-// Sanitize one inbound option object (sync / wire) into a PollOption, or null.
-function coercePollOption(o: unknown): PollOption | null {
-  if (!o || typeof o !== "object") return null;
-  const r = o as Record<string, unknown>;
-  const text = String(r.text ?? "").trim();
-  if (!text) return null;
-  return {
-    id: String(r.id ?? optionId(text)),
-    text,
-    by: String(r.by ?? "?"),
-    at: typeof r.at === "number" ? r.at : 0,
-  };
-}
-
-// Merge a whole poll received in a join handshake (sync-polls) into the store.
-// New poll -> adopt verbatim (options, ballots, status, result, lock). Known
-// poll -> union options (by id), adopt ballots only for peers we have none for
-// (live poll-ballot envelopes reconcile re-votes), OR the lock flag, and adopt
-// a closed result if the sender has closed it and we have not. Returns whether
-// the poll was newly added, merely updated, or unchanged.
-function mergePollFromSync(raw: unknown): "added" | "updated" | "none" {
-  if (!raw || typeof raw !== "object") return "none";
-  const r = raw as Record<string, unknown>;
-  const id = String(r.id ?? "");
-  if (!id) return "none";
-  if (isRetracted("poll", id)) return "none";                    // tombstoned — don't heal back
-  const inOpts = Array.isArray(r.options)
-    ? (r.options as unknown[]).map(coercePollOption).filter((o): o is PollOption => o !== null)
-    : [];
-  const inBallots: Record<string, string[]> =
-    r.ballots && typeof r.ballots === "object"
-      ? Object.fromEntries(
-          Object.entries(r.ballots as Record<string, unknown>).map(([peer, ch]) => [
-            peer,
-            Array.isArray(ch) ? (ch as unknown[]).map(String).filter((x) => x.length > 0) : [],
-          ]),
-        )
-      : {};
-  const inClosed = r.status === "closed";
-
-  const existing = pollStore.get(id);
-  if (!existing) {
-    const poll: Poll = {
-      id,
-      question: String(r.question ?? ""),
-      options: inOpts,
-      method: r.method === "ranked" ? "ranked" : "approval",
-      creator: String(r.creator ?? ""),
-      creatorLabel: String(r.creatorLabel ?? "?"),
-      createdAt: typeof r.createdAt === "number" ? r.createdAt : 0,
-      status: inClosed ? "closed" : "open",
-      nominationsLocked: r.nominationsLocked === true,
-      ballots: inBallots,
-    };
-    flushBufferedOptions(poll);
-    flushBufferedBallots(poll);
-    if (inClosed) poll.result = tally(poll);
-    pollStore.set(id, poll);
-    return "added";
-  }
-
-  let changed = false;
-  for (const opt of inOpts) if (mergeOption(existing, opt)) changed = true;
-  for (const [peer, ch] of Object.entries(inBallots)) {
-    if (!(peer in existing.ballots)) { existing.ballots[peer] = ch; changed = true; }
-  }
-  if (r.nominationsLocked === true && !existing.nominationsLocked) { existing.nominationsLocked = true; changed = true; }
-  if (inClosed && existing.status !== "closed") {
-    existing.status = "closed";
-    existing.result = tally(existing);
-    changed = true;
-  }
-  return changed ? "updated" : "none";
 }
 
 // Merge a Group received in a join handshake (sync-gov): adopt an unknown group
@@ -9585,43 +11476,75 @@ function sanitizeChain(raw: Record<string, unknown>): ChainRefs {
   return out;
 }
 
+function syncedMembers(raw: unknown): Group["members"] {
+  const members: Group["members"] = Object.create(null);
+  if (!raw || typeof raw !== "object") return members;
+  for (const [peerId, m] of Object.entries(raw as Record<string, Partial<Member>>)) {
+    if (!m || typeof m !== "object" || !peerId || ["__proto__", "constructor", "prototype"].includes(peerId)) continue;
+    const validKey = typeof m.roomKey === "string" && /^[0-9a-f]{64}$/.test(m.roomKey);
+    members[peerId] = {
+      peerId, label: String(m.label ?? peerId.slice(0, 8)), role: m.role === "admin" ? "admin" : "member",
+      at: typeof m.at === "number" ? m.at : 0, roomKey: validKey ? m.roomKey : undefined,
+      anchor: typeof m.anchor === "string" && /^[0-9a-f]{64}$/.test(m.anchor) ? m.anchor : undefined,
+      revAddr: typeof m.revAddr === "string" && /^1111[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(m.revAddr) ? m.revAddr : undefined,
+    };
+  }
+  return members;
+}
+
+function syncedDelegation(group: Group, from: string, raw?: Partial<Delegation>): Delegation | null {
+  if (!raw || typeof raw.delegate !== "string") return null;
+  const delegation = { delegate: raw.delegate, at: typeof raw.at === "number" ? raw.at : 0,
+    fromAdmission: membershipReceipt(raw.fromAdmission), toAdmission: membershipReceipt(raw.toAdmission) };
+  return delegationApplies(group, from, delegation) ? delegation : null;
+}
+
+function membershipReceipt(value: unknown): string | undefined {
+  return typeof value === "string" && MEMBERSHIP_RECEIPT.test(value) ? value : undefined;
+}
+
 function mergeGroupFromSync(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
   const r = raw as Record<string, unknown>;
   const id = String(r.id ?? "");
   if (!id || isRetracted("group", id)) return false;
-  const inMembers = (r.members && typeof r.members === "object") ? r.members as Record<string, { peerId?: string; role?: string; label?: string; at?: number; anchor?: string; revAddr?: string }> : {};
+  const inMembers = syncedMembers(r.members);
+  const membership = r.membership as { root?: unknown; baseline?: unknown; records?: unknown; deferred?: unknown } | undefined;
   const inVaults = (r.vaults && typeof r.vaults === "object") ? r.vaults as Record<string, { handle?: string; anchor?: string; blob?: string; at?: number }> : {};
-  const inDeleg = (r.delegations && typeof r.delegations === "object") ? r.delegations as Record<string, { delegate?: string; at?: number }> : {};
-  const inTopic = (r.topicDelegations && typeof r.topicDelegations === "object") ? r.topicDelegations as Record<string, Record<string, { delegate?: string; at?: number }>> : {};
+  const inDeleg = (r.delegations && typeof r.delegations === "object") ? r.delegations as Record<string, Partial<Delegation>> : {};
+  const inTopic = (r.topicDelegations && typeof r.topicDelegations === "object") ? r.topicDelegations as Record<string, Record<string, Partial<Delegation>>> : {};
   const inIssues = Array.isArray(r.issues) ? r.issues as Array<Record<string, unknown>> : [];
 
-  const existing = groupStore.get(id);
+  let existing = groupStore.get(id);
+  const isNew = !existing;
   if (!existing) {
-    const members: Group["members"] = {};
-    for (const [pid, m] of Object.entries(inMembers)) members[pid] = { peerId: pid, role: m.role === "admin" ? "admin" : "member", label: String(m.label ?? pid.slice(0, 8)), at: typeof m.at === "number" ? m.at : 0, ...(typeof m.anchor === "string" && m.anchor.length === 64 ? { anchor: m.anchor } : {}) };
-    const vaults: NonNullable<Group["vaults"]> = {};
-    for (const [h, v] of Object.entries(inVaults)) if (typeof v.blob === "string" && looksLikeVault(v.blob) && typeof v.anchor === "string" && v.anchor.length === 64) vaults[canonHandle(String(v.handle ?? h))] = { handle: canonHandle(String(v.handle ?? h)), anchor: v.anchor, blob: v.blob, at: typeof v.at === "number" ? v.at : 0 };
-    const delegations: Group["delegations"] = {};
-    for (const [pid, dl] of Object.entries(inDeleg)) if (dl.delegate) delegations[pid] = { delegate: String(dl.delegate), at: typeof dl.at === "number" ? dl.at : 0 };
-    const topicDelegations: NonNullable<Group["topicDelegations"]> = {};
-    for (const [iid, mp] of Object.entries(inTopic)) { const t: Record<string, { delegate: string; at: number }> = {}; for (const [pid, dl] of Object.entries(mp)) if (dl.delegate) t[pid] = { delegate: String(dl.delegate), at: typeof dl.at === "number" ? dl.at : 0 }; if (Object.keys(t).length) topicDelegations[iid] = t; }
-    const issues: Issue[] = inIssues.map((i): Issue => ({ id: String(i.id ?? issueId(String(i.title ?? ""))), title: String(i.title ?? ""), by: String(i.by ?? "?"), at: typeof i.at === "number" ? i.at as number : 0, status: i.status === "closed" ? "closed" : "open", pollId: i.pollId ? String(i.pollId) : undefined })).filter((i) => i.title);
-    groupStore.set(id, {
-      id, name: String(r.name ?? ""), creator: String(r.creator ?? ""), creatorLabel: String(r.creatorLabel ?? "?"),
-      createdAt: typeof r.createdAt === "number" ? r.createdAt : 0, members, delegations,
-      ...(Object.keys(topicDelegations).length ? { topicDelegations } : {}),
-      ...(typeof r.treasury === "string" ? { treasury: r.treasury } : {}),
-      ...(typeof r.kudos === "string" ? { kudos: r.kudos } : {}),
-      ...(typeof r.uri === "string" && looksLikeRegistryUri(r.uri) ? { uri: r.uri } : {}),
-      ...(typeof r.locker === "string" && looksLikeRegistryUri(r.locker) ? { locker: r.locker } : {}),
-      ...(r.chain && typeof r.chain === "object" ? { chain: sanitizeChain(r.chain as Record<string, unknown>) } : {}),
-      ...(Object.keys(vaults).length ? { vaults } : {}), issues,
-    });
-    return true;
+    if (signedGroupId(id)) {
+      existing = groupFromRoot(activeRoom.roomId, id, membership?.root) ?? undefined;
+      if (!existing) return false;
+    } else {
+      existing = {
+        id, name: String(r.name ?? ""), creator: String(r.creator ?? ""), creatorLabel: String(r.creatorLabel ?? "?"),
+        createdAt: typeof r.createdAt === "number" ? r.createdAt : 0,
+        members: membership?.baseline ? syncedMembers(membership.baseline) : inMembers, delegations: {}, issues: [],
+      };
+    }
+    groupStore.set(id, existing);
   }
 
-  let changed = false;
+  for (const [peer, key] of activeRoom.groupPeerKeys) bindMembershipPeer(existing, peer, key);
+  const membershipEvidence = [
+    ...(Array.isArray(membership?.records) ? membership.records : []),
+    ...(Array.isArray(membership?.deferred) ? membership.deferred.slice(0,64) : []),
+  ];
+  let changed = mergeMembershipSnapshot(existing, activeRoom.roomId, membershipEvidence) || isNew;
+  for (const [peer, key] of activeRoom.groupPeerKeys) {
+    const member = Object.values(existing.members).find(m => m.roomKey === key);
+    if (member && member.peerId !== peer && !existing.members[peer]) {
+      rekeyMember(existing, member.peerId, peer);
+      changed = true;
+    }
+  }
+  pruneDelegations(existing);
   if (typeof r.treasury === "string" && !existing.treasury) { existing.treasury = r.treasury; changed = true; }
   if (typeof r.kudos === "string" && !existing.kudos) { existing.kudos = r.kudos; changed = true; }
   if (typeof r.uri === "string" && looksLikeRegistryUri(r.uri) && !existing.uri) { existing.uri = r.uri; changed = true; }
@@ -9633,14 +11556,14 @@ function mergeGroupFromSync(raw: unknown): boolean {
     }
   }
   for (const [pid, m] of Object.entries(inMembers)) {
-    const cur = existing.members[pid];
-    const at = typeof m.at === "number" ? m.at : 0;
-    const anchor = typeof m.anchor === "string" && m.anchor.length === 64 ? m.anchor : undefined;
-    const revAddr = typeof m.revAddr === "string" && /^1111[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(m.revAddr) ? m.revAddr : undefined;
-    if (!cur || at > cur.at) { existing.members[pid] = { peerId: pid, role: m.role === "admin" ? "admin" : "member", label: String(m.label ?? pid.slice(0, 8)), at, ...((anchor ?? cur?.anchor) ? { anchor: anchor ?? cur?.anchor } : {}), ...((revAddr ?? cur?.revAddr) ? { revAddr: revAddr ?? cur?.revAddr } : {}) }; changed = true; }
-    else {
-      if (anchor && !cur.anchor) { cur.anchor = anchor; changed = true; }   // stamp a newly-learned anchor without a full replace
-      if (revAddr && !cur.revAddr) { cur.revAddr = revAddr; changed = true; }
+    const current = existing.members[pid];
+    if (!existing.membership && (!current || m.at > current.at)) {
+      existing.members[pid] = { ...m, anchor: m.anchor ?? current?.anchor, revAddr: m.revAddr ?? current?.revAddr,
+        roomKey: current?.roomKey ?? m.roomKey };
+      changed = true;
+    } else if (current && current.roomKey === m.roomKey) {
+      if (m.anchor && !current.anchor) { current.anchor = m.anchor; changed = true; }
+      if (m.revAddr && !current.revAddr) { current.revAddr = m.revAddr; changed = true; }
     }
   }
   // Union vaults (LWW by `at`; same-anchor overwrite only — squat-proof).
@@ -9654,16 +11577,22 @@ function mergeGroupFromSync(raw: unknown): boolean {
     existing.vaults[handle] = { handle, anchor: v.anchor, blob: v.blob, at };
     changed = true;
   }
-  for (const [pid, dl] of Object.entries(inDeleg)) {
-    const cur = existing.delegations[pid];
-    const at = typeof dl.at === "number" ? dl.at : 0;
-    if (dl.delegate && (!cur || at > cur.at)) { existing.delegations[pid] = { delegate: String(dl.delegate), at }; changed = true; }
+  for (const [pid, row] of Object.entries(inDeleg)) {
+    const delegation = syncedDelegation(existing, pid, row);
+    if (delegation && (!existing.delegations[pid] || delegation.at > existing.delegations[pid].at)) {
+      existing.delegations[pid] = delegation;
+      changed = true;
+    }
   }
   for (const [iid, mp] of Object.entries(inTopic)) {
-    for (const [pid, dl] of Object.entries(mp)) {
+    if (!mp || typeof mp !== "object") continue;
+    for (const [pid, row] of Object.entries(mp)) {
       const cur = existing.topicDelegations?.[iid]?.[pid];
-      const at = typeof dl.at === "number" ? dl.at : 0;
-      if (dl.delegate && (!cur || at > cur.at)) { existing.topicDelegations ??= {}; (existing.topicDelegations[iid] ??= {})[pid] = { delegate: String(dl.delegate), at }; changed = true; }
+      const delegation = syncedDelegation(existing, pid, row);
+      if (!delegation || (cur && delegation.at <= cur.at)) continue;
+      existing.topicDelegations ??= {};
+      (existing.topicDelegations[iid] ??= {})[pid] = delegation;
+      changed = true;
     }
   }
   for (const i of inIssues) {
@@ -9712,7 +11641,541 @@ interface EstimateRound {
   open: boolean;
   tally: "median" | "mean";
 }
-let estimateRound: EstimateRound | null = null;
+
+const estimateKey = (roomId: string): string => `qos-estimate-${roomId}`;
+
+/** The per-room estimate round survived a reload? (Values are a Map on the wire.) */
+function loadEstimateRound(roomId: string): EstimateRound | null {
+  try {
+    const loaded = loadCollection(localStorage, estimateRecordSpec(roomId), () => ({} as Record<string, unknown>));
+    if (loaded.status === "empty" || loaded.status !== "ok") return null;
+    const o = loaded.value;
+    if (typeof o.id !== "string" || typeof o.question !== "string" || typeof o.creator !== "string") return null;
+    const values = new Map<string, number>();
+    if (Array.isArray(o.values)) {
+      for (const pair of o.values) {
+        if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "number") {
+          values.set(pair[0], pair[1]);
+        }
+      }
+    }
+    return {
+      id: o.id,
+      question: o.question,
+      creator: o.creator,
+      values,
+      open: o.open !== false,
+      tally: o.tally === "mean" ? "mean" : "median",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveEstimateRound(room: RoomContext): void {
+  try {
+    const r = room.estimateRound;
+    if (!r) { removeCollection(localStorage, estimateKey(room.roomId)); return; }
+    saveCollection(localStorage, estimateRecordSpec(room.roomId), {
+      id: r.id, question: r.question, creator: r.creator, open: r.open, tally: r.tally,
+      values: [...r.values.entries()],
+    } as Record<string, unknown>);
+  } catch { /* storage refused: the round lasts for this session */ }
+}
+
+// Out-of-order estimates: values and a close that arrive before their open.
+const estimateValueBuffer = new Map<string, Map<string, number>>();
+const estimateCloseBuffer = new Map<string, string>();
+
+function estimateStats(round: EstimateRound): { n: number; median: number; mean: number; lo: number; hi: number; q1: number; q3: number } | null {
+  const xs = [...round.values.values()].sort((a, b) => a - b);
+  const n = xs.length;
+  if (!n) return null;
+  return {
+    n,
+    median: quantileOf(xs, 0.5),
+    mean: xs.reduce((a, b) => a + b, 0) / n,
+    lo: xs[0],
+    hi: xs[n - 1],
+    q1: quantileOf(xs, 0.25),
+    q3: quantileOf(xs, 0.75),
+  };
+}
+
+/** The click-through group estimate: question, median/IQR, a number box, close. */
+function buildEstimateCard(round: EstimateRound): HTMLElement {
+  const card = document.createElement("div");
+  card.className = "estimate-card";
+  const q = document.createElement("div");
+  q.className = "estimate-q";
+  q.textContent = `📊 ${round.question}`;
+  card.appendChild(q);
+
+  const stats = estimateStats(round);
+  const stat = document.createElement("div");
+  stat.className = "estimate-stat";
+  const f = (x: number) => x.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  if (!stats) {
+    stat.textContent = "no estimates yet — add yours below";
+  } else {
+    const headline = round.tally === "mean" ? stats.mean : stats.median;
+    stat.innerHTML = `${stats.n} estimate${stats.n === 1 ? "" : "s"} · <b>${round.tally}: ${f(headline)}</b>`
+      + ` · median ${f(stats.median)} · range [${f(stats.lo)}, ${f(stats.hi)}]`
+      + ` · IQR [${f(stats.q1)}, ${f(stats.q3)}]`;
+  }
+  card.appendChild(stat);
+
+  if (round.open) {
+    const row = document.createElement("div");
+    row.className = "estimate-row";
+    const input = document.createElement("input");
+    input.type = "number";
+    input.className = "estimate-input";
+    input.placeholder = "your estimate…";
+    input.setAttribute("aria-label", "Your estimate");
+    const submit = document.createElement("button");
+    submit.className = "poll-ctlbtn";
+    submit.textContent = "submit";
+    const doSubmit = () => {
+      if (input.value.trim() === "") return;
+      const v = Number(input.value);
+      if (!Number.isFinite(v)) return;
+      handleEstimate(String(v), (t) => addMessage("", t, "system"));
+      input.value = "";
+    };
+    submit.addEventListener("click", doSubmit);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); doSubmit(); }
+    });
+    row.appendChild(input);
+    row.appendChild(submit);
+    card.appendChild(row);
+  }
+
+  const ctrls = document.createElement("div");
+  ctrls.style.marginTop = "0.4rem";
+  if (round.open && round.creator === myPeerId()) {
+    const close = document.createElement("button");
+    close.className = "poll-ctlbtn poll-close";
+    close.textContent = "close estimate";
+    close.addEventListener("click", () => handleEstimate("close", (t) => addMessage("", t, "system")));
+    ctrls.appendChild(close);
+  }
+  if (ctrls.childElementCount) card.appendChild(ctrls);
+  return card;
+}
+
+function renderEstimateCardInto(host: HTMLElement, id: string): void {
+  const round = activeRoom.estimateRound;
+  if (!round || round.id !== id) {
+    const ph = document.createElement("span");
+    ph.className = "poll-you";
+    ph.textContent = "📊 estimate unavailable";
+    host.appendChild(ph);
+    return;
+  }
+  const card = buildEstimateCard(round);
+  estimateCards.set(id, card);
+  host.appendChild(card);
+}
+
+function refreshEstimateCard(round: EstimateRound | null): void {
+  if (!round || !isUiActive()) return;
+  const node = estimateCards.get(round.id);
+  if (!node || !node.isConnected) return;
+  // Preserve a half-typed number across an inbound refresh, as the poll card
+  // does for its option box.
+  const active = document.activeElement;
+  const editing = active instanceof HTMLInputElement && node.contains(active) && active.classList.contains("estimate-input");
+  const draft = editing ? active.value : null;
+  const fresh = buildEstimateCard(round);
+  node.replaceWith(fresh);
+  estimateCards.set(round.id, fresh);
+  if (draft !== null) {
+    const inp = fresh.querySelector(".estimate-input") as HTMLInputElement | null;
+    if (inp) { inp.value = draft; inp.focus(); }
+  }
+}
+
+function addEstimateCard(round: EstimateRound): void {
+  if (activeRoom.chatLog.some((l) => l.estimateId === round.id)) { refreshEstimateCard(round); return; }
+  const line: ChatLine = { from: round.creator, text: round.question, kind: "peer", estimateId: round.id };
+  activeRoom.chatLog.push(line);
+  trimChatLog(activeRoom);
+  saveChat(activeRoom);
+  if (isUiActive()) {
+    renderChatLine(line);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  } else {
+    markUnread(activeRoom);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Decide together — click-through cards for sealed ideas and objections
+// ---------------------------------------------------------------------------
+//
+// The Simple tier's trial flow (quantum-os#420 A2): pose a question, everyone
+// seals an idea before seeing anyone else's, reveal and discuss, then test a
+// proposal for reasoned objections. The engines are ideation-command.ts and
+// room-consent.ts; these cards only read their views and run the same /ideate
+// and /consent lines a person could type, so the signed records are identical.
+
+const decideCards = new Map<string, HTMLElement>();   // "ideation:<id>" | "consent:<id>" -> card
+/**
+ * Half-typed ideas and objections, by room and round. A card is rebuilt every
+ * few seconds and on every record, so its box cannot be the only copy of what
+ * someone is writing — focused or not.
+ */
+const decideDrafts = new Map<string, string>();
+const draftKey = (key: string) => `${activeRoom.roomId}|${key}`;
+
+function decideCountdown(deadline: number): string {
+  const s = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
+function decideButton(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = `poll-ctlbtn${cls ? " " + cls : ""}`;
+  b.textContent = label;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+/**
+ * A text box with one button; Enter submits. Returns the row. Its text survives
+ * a rebuild, and a refused submission: `onSubmit` says whether the action was
+ * taken, and only then is the draft dropped.
+ */
+function decideInputRow(cardKey: string, placeholder: string, label: string, onSubmit: (text: string) => boolean): HTMLElement {
+  const dk = draftKey(cardKey);
+  const row = document.createElement("div");
+  row.className = "estimate-row";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "estimate-input decide-input";
+  input.placeholder = placeholder;
+  input.setAttribute("aria-label", placeholder);
+  input.maxLength = 500;
+  input.value = decideDrafts.get(dk) ?? "";
+  input.addEventListener("input", () => {
+    if (input.value) decideDrafts.set(dk, input.value); else decideDrafts.delete(dk);
+  });
+  const go = () => { if (submitDraft(decideDrafts, dk, input.value, onSubmit)) refreshDecideCards(); };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+  row.appendChild(input);
+  row.appendChild(decideButton(label, go));
+  return row;
+}
+
+/**
+ * Open an objection round on a revealed idea, signing exactly its text. Not
+ * routed through `/consent open`, whose `|` would split the idea from a window.
+ */
+function proposeIdea(idea: string): void {
+  if (!dyncapState) { addMessage("", "Room identity is still loading.", "system"); return; }
+  const ctx = activeRoom;
+  const { id, message } = ctx.consent.open(idea, 300, dyncapState.seed,
+    record => ctx.qpeer?.broadcast({ kind: "consent-record", record }));
+  if (!id || experience.tier === "expert") addMessage("", message, "system");
+  syncDecideCards();
+  refreshDecideCards();
+}
+
+function runDecide(line: string): void {
+  handleCommand(line);   // prints its own lines
+  refreshDecideCards();
+}
+
+/**
+ * Below Expert, a successful /ideate or /consent action is shown by its card,
+ * so its terse confirmation (round ids, slash hints) is dropped. A refusal,
+ * status or help still prints. Expert sees every line, as before.
+ */
+function decideSay(sys: (t: string) => void): { say: (t: string) => void; published: boolean; flush: () => void } {
+  const held: string[] = [];
+  const out = {
+    published: false,
+    say: (t: string) => { held.push(t); },
+    flush: () => {
+      if (out.published && experience.tier !== "expert") return;
+      for (const t of held) sys(t);
+    },
+  };
+  return out;
+}
+
+const IDEATION_PHASE_TEXT: Record<string, string> = {
+  commit: "Everyone writes an idea privately. Nobody sees anyone else's until the reveal.",
+  waiting: "Writing time is over. Waiting for the reveal to start.",
+  reveal: "Reveal time: share the idea you sealed.",
+  closed: "Ideas are revealed. Discuss, then propose one or vote.",
+  expired: "This round ran out of time before it was closed.",
+  contested: "Peers hold conflicting records for this round.",
+};
+
+function buildIdeationCard(id: string): HTMLElement | null {
+  const v = dyncapState ? activeRoom.ideation.view(id, dyncapState.seed) : null;
+  if (!v) return null;
+  const card = document.createElement("div");
+  card.className = "estimate-card decide-card";
+  const q = document.createElement("div");
+  q.className = "estimate-q";
+  q.textContent = `🤝 ${v.question}`;
+  card.appendChild(q);
+
+  const rounds = activeRoom.ideation;
+  if (v.opener && rounds.registration(id)) {
+    card.appendChild(decideButton("export pre-registration", () => {
+      const file = rounds.registration(id);
+      if (!file) { alert("Pre-registration missing or changed. Export stopped."); return; }
+      const url = URL.createObjectURL(new Blob([file], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "trial-" + id + ".json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }));
+  }
+
+  const stat = document.createElement("div");
+  stat.className = "estimate-stat";
+  const live = v.phase === "commit" || v.phase === "reveal";
+  stat.textContent = `${IDEATION_PHASE_TEXT[v.phase] ?? v.phase} · ${v.commits} sealed`
+    + (v.ideas.length ? ` · ${v.ideas.length} revealed` : "")
+    + (live ? ` · ${decideCountdown(v.deadline)} left` : "");
+  card.appendChild(stat);
+
+  if (v.canCommit) {
+    card.appendChild(decideInputRow(`ideation:${id}`, "your idea, kept private until the reveal…", "seal",
+      (text) => {
+        runDecide(`/ideate commit ${id} ${text}`);
+        return !!(dyncapState && activeRoom.ideation.view(id, dyncapState.seed)?.sealed);
+      }));
+  } else if (v.sealed && !v.revealed && v.phase === "commit") {
+    const you = document.createElement("div");
+    you.className = "estimate-stat";
+    you.textContent = "✓ Your idea is sealed in this browser.";
+    card.appendChild(you);
+  }
+
+  if (v.ideas.length) {
+    const list = document.createElement("ul");
+    list.className = "decide-ideas";
+    for (const idea of v.ideas) {
+      const li = document.createElement("li");
+      const span = document.createElement("span");
+      span.textContent = idea;
+      li.appendChild(span);
+      if (v.phase === "closed") {
+        li.appendChild(decideButton("propose", () => proposeIdea(idea)));
+      }
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  const ctrls = document.createElement("div");
+  ctrls.className = "decide-ctrls";
+  if (v.canReveal) ctrls.appendChild(decideButton("reveal my idea", () => runDecide(`/ideate reveal ${id}`)));
+  if (v.canWithdraw && !v.revealed) ctrls.appendChild(decideButton("withdraw my idea", () => runDecide(`/ideate withdraw ${id}`)));
+  if (v.opener && (v.phase === "commit" || v.phase === "waiting")) {
+    ctrls.appendChild(decideButton("start the reveal", () => runDecide(`/ideate lock ${id}`)));
+  }
+  if (v.opener && v.phase === "reveal") ctrls.appendChild(decideButton("finish the reveal", () => runDecide(`/ideate close ${id}`), "poll-close"));
+  if (v.opener && v.phase === "closed" && v.ideas.length > 1) {
+    ctrls.appendChild(decideButton("vote on these ideas", () => runDecide(`/ideate poll ${id}`)));
+  }
+  if (ctrls.childElementCount) card.appendChild(ctrls);
+  return card;
+}
+
+const CONSENT_STATUS_TEXT: Record<string, string> = {
+  "open": "Anyone may object, with a reason, before the window closes.",
+  "awaiting close": "The objection window has ended. Waiting for the proposer to close it.",
+  "safe enough to try": "✓ Safe enough to try: no objection is standing.",
+  "objection outstanding": "Not adopted: an objection is standing.",
+  "contested": "Peers hold conflicting records for this proposal.",
+};
+
+function reviewSummary(id: string, showProposal: boolean): HTMLElement {
+  const consent = activeRoom.consent;
+  const review = consent.review(id)!;
+  const view = dyncapState && consent.view(id, dyncapState.seed);
+  const { prediction, date } = review.plan.data;
+  const due = utcDay() >= date;
+  const box = document.createElement("div");
+  box.style.overflowWrap = "anywhere";
+  const line = (text: string) => {
+    const row = document.createElement("div");
+    row.textContent = text;
+    box.appendChild(row);
+  };
+  if (showProposal && view) line(view.proposal);
+  if (view && view.status !== "safe enough to try") line("Consent contested — review paused");
+  line("Prediction: " + prediction);
+  line("Review: " + date + " UTC");
+  line("Outcome: " + (review.result?.data.outcome ?? (due ? "due now" : "pending")));
+  if (due && !review.result && view?.opener && view.status === "safe enough to try") {
+    box.appendChild(decideButton("record outcome", () => void editReview(id, true)));
+  }
+  return box;
+}
+
+async function editReview(id: string, reporting: boolean): Promise<void> {
+  const ctx = activeRoom;
+  let text = "", date = utcDay(Date.now() + 86400000);
+  let title = reporting ? "What happened?" : "Record decision with a prediction";
+  while (true) {
+    const fields: SecureField[] = [
+      { label: reporting ? "Observed outcome" : "What do you expect to happen?", type: "text", value: text },
+    ];
+    if (!reporting) fields.push({ label: "Future review date (UTC)", type: "date", value: date });
+    const values = await secureDialog(title, fields, "Sign and share with room");
+    if (!values || ctx !== activeRoom || !isUiActive() || !dyncapState) return;
+    text = values[0];
+    if (!reporting) date = values[1];
+    if (!text.trim() || new TextEncoder().encode(text).length > 512 || (!reporting && (!date || date <= utcDay()))) {
+      title = "Use 1–512 UTF-8 bytes" + (reporting ? "" : " and a future date");
+      continue;
+    }
+    const seed = dyncapState.seed;
+    const saved = reporting ? ctx.consent.report(id, seed, text)
+      : ctx.consent.predict(id, seed, text, date);
+    if (!saved) {
+      title = "Could not save. Check room status and browser storage.";
+      continue;
+    }
+    ctx.qpeer?.broadcast({ kind: "decision-review", id, review: ctx.consent.review(id) });
+    renderLemmas();
+    refreshDecideCards();
+    return;
+  }
+}
+
+let lastReviewDay = utcDay();
+setInterval(() => {
+  const today = utcDay();
+  if (today !== lastReviewDay && isUiActive()) {
+    lastReviewDay = today;
+    renderLemmas();
+  }
+}, 30000);
+
+function buildConsentCard(id: string): HTMLElement | null {
+  const v = dyncapState ? activeRoom.consent.view(id, dyncapState.seed) : null;
+  if (!v) return null;
+  const card = document.createElement("div");
+  card.className = "estimate-card decide-card";
+  const q = document.createElement("div");
+  q.className = "estimate-q";
+  q.textContent = `✋ Proposal: ${v.proposal}`;
+  card.appendChild(q);
+
+  const stat = document.createElement("div");
+  stat.className = "estimate-stat";
+  stat.textContent = `${CONSENT_STATUS_TEXT[v.status] ?? v.status}`
+    + (v.status === "open" ? ` · ${decideCountdown(v.deadline)} left` : "")
+    + (v.abstentions ? ` · ${v.abstentions} stood aside` : "");
+  card.appendChild(stat);
+
+  // Reasons are the point of the record: they stay on the card after the
+  // decision, withdrawn ones included.
+  if (v.objections.length || v.withdrawn.length) {
+    const list = document.createElement("ul");
+    list.className = "decide-ideas";
+    for (const o of v.objections) {
+      const li = document.createElement("li");
+      li.textContent = `Objection: ${o.reason}`;
+      list.appendChild(li);
+    }
+    for (const o of v.withdrawn) {
+      const li = document.createElement("li");
+      li.className = "decide-withdrawn";
+      li.textContent = `Withdrawn objection: ${o.reason}`;
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  if (v.canRespond) {
+    card.appendChild(decideInputRow(`consent:${id}`, "your reason for objecting…", "object",
+      (reason) => {
+        runDecide(`/consent object ${id} ${reason}`);
+        return !!(dyncapState && activeRoom.consent.view(id, dyncapState.seed)?.responded);
+      }));
+  }
+  const ctrls = document.createElement("div");
+  ctrls.className = "decide-ctrls";
+  if (v.canRespond) ctrls.appendChild(decideButton("stand aside", () => runDecide(`/consent abstain ${id}`)));
+  if (v.canWithdraw) ctrls.appendChild(decideButton("withdraw my objection", () => runDecide(`/consent withdraw ${id}`)));
+  if (v.canClose) ctrls.appendChild(decideButton("close and record", () => runDecide(`/consent close ${id}`), "poll-close"));
+  if (v.status === "safe enough to try") {
+    if (activeRoom.consent.review(id)) card.appendChild(reviewSummary(id, false));
+    else {
+      if (v.opener) ctrls.appendChild(decideButton("record with prediction", () => void editReview(id, false)));
+      ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+    }
+  }
+  if (ctrls.childElementCount) card.appendChild(ctrls);
+  return card;
+}
+
+function buildDecideCard(key: string): HTMLElement | null {
+  const [kind, id] = key.split(":", 2);
+  return kind === "ideation" ? buildIdeationCard(id) : kind === "consent" ? buildConsentCard(id) : null;
+}
+
+function renderDecideCardInto(host: HTMLElement, key: string): void {
+  const card = buildDecideCard(key);
+  if (!card) {
+    const ph = document.createElement("span");
+    ph.className = "poll-you";
+    ph.textContent = "🤝 round unavailable in this browser";
+    host.appendChild(ph);
+    return;
+  }
+  decideCards.set(key, card);
+  host.appendChild(card);
+}
+
+/** Re-render visible decide cards; drafts come back from `decideDrafts`, focus is kept. */
+function refreshDecideCards(): void {
+  if (!isUiActive()) return;
+  for (const [key, node] of decideCards) {
+    if (!node.isConnected) { decideCards.delete(key); continue; }
+    const active = document.activeElement;
+    const focused = active instanceof HTMLInputElement && node.contains(active);
+    const caret = focused ? active.selectionStart : null;
+    const fresh = buildDecideCard(key);
+    if (!fresh) continue;
+    node.replaceWith(fresh);
+    decideCards.set(key, fresh);
+    if (focused) {
+      const inp = fresh.querySelector(".decide-input") as HTMLInputElement | null;
+      if (inp) { inp.focus(); if (caret !== null) inp.setSelectionRange(caret, caret); }
+    }
+  }
+}
+
+/** Put a card for a round in the active room's transcript, once. */
+function addDecideCard(key: string): void {
+  if (activeRoom.chatLog.some((l) => l.decideKey === key)) { refreshDecideCards(); return; }
+  pushChatLine({ from: "", text: key, kind: "peer", decideKey: key, at: Date.now() });
+}
+
+/** Cards for every live round the active room knows that has none yet. */
+function syncDecideCards(): void {
+  if (!dyncapState) return;
+  const existing = activeRoom.chatLog.flatMap(l => l.decideKey ? [l.decideKey] : []);
+  for (const key of missingCards(activeRoom, dyncapState.seed, existing)) addDecideCard(key);
+}
+
+// Phases move on with the clock, so a live card re-reads its view every few seconds.
+setInterval(() => { if (decideCards.size) refreshDecideCards(); }, 3000);
 
 function quantileOf(sorted: number[], q: number): number {
   if (sorted.length === 0) return NaN;
@@ -9753,6 +12216,9 @@ function handleEstimate(arg: string, sys: (t: string) => void): void {
     if (!estimateRound) { sys("no estimate round to close"); return; }
     if (estimateRound.creator !== myPeerId()) { sys("only the round's opener can close it"); return; }
     estimateRound.open = false;
+    activeRoom.estimateRound = estimateRound;
+    saveEstimateRound(activeRoom);
+    refreshEstimateCard(estimateRound);
     estimateSummary(estimateRound, sys);
     signedBroadcast({ kind: "estimate-close", id: estimateRound.id });
     return;
@@ -9763,6 +12229,9 @@ function handleEstimate(arg: string, sys: (t: string) => void): void {
     if (!question) { sys("usage: /estimate new <question>   then /estimate <number>"); return; }
     const id = `est-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
     estimateRound = { id, question, creator: myPeerId(), values: new Map(), open: true, tally };
+    activeRoom.estimateRound = estimateRound;
+    saveEstimateRound(activeRoom);
+    addEstimateCard(estimateRound);
     sys(`estimate round open: "${question}"  [${tally}]  — submit with /estimate <number>`);
     signedBroadcast({ kind: "estimate-open", id, question, tally });
     return;
@@ -9775,38 +12244,97 @@ function handleEstimate(arg: string, sys: (t: string) => void): void {
   }
   if (!estimateRound || !estimateRound.open) { sys("no open estimate round — start one with /estimate new <question>"); return; }
   estimateRound.values.set(myPeerId(), v);
+  activeRoom.estimateRound = estimateRound;
+  saveEstimateRound(activeRoom);
+  refreshEstimateCard(estimateRound);
   sys(`estimate recorded: ${v}  ("${estimateRound.question}")`);
   estimateSummary(estimateRound, sys);
   signedBroadcast({ kind: "estimate-value", id: estimateRound.id, value: v });
 }
 
+function dyncapSeq(d: Record<string, unknown>): number | undefined {
+  const dc = d.dyncap as { seq?: unknown } | undefined;
+  return dc && typeof dc.seq === "number" && Number.isFinite(dc.seq) ? dc.seq : undefined;
+}
+
+function dyncapEventId(d: Record<string, unknown>): string | undefined {
+  const dc = d.dyncap as { anchor?: unknown; seq?: unknown } | undefined;
+  if (!dc || typeof dc.anchor !== "string" || typeof dc.seq !== "number" || !Number.isFinite(dc.seq)) return undefined;
+  return `dyncap:${dc.anchor}:${dc.seq}`;
+}
+
+/** Submit one poll event to this room's owner; persistence failures are visible. */
+function dispatchPoll(event: PollEvent, opts: { id?: string } = {}, ctx: RoomContext = activeRoom): Commit<PollDomainState> {
+  const commit = ctx.pollStore.dispatch(event, opts);
+  if (!commit.changed && (commit.reason?.startsWith("persist-failed") || commit.reason?.startsWith("decider-error"))) {
+    addMessage("", `⚠ poll change not saved: ${commit.reason}`, "system");
+  }
+  return commit;
+}
+
+/** Apply the poll owner's declared effects after a commit, scoped to its room. */
+function applyPollEffects(
+  ctx: RoomContext,
+  effects: readonly EffectRequest[],
+  _commit: Commit<PollDomainState>,
+  _event: PollEvent,
+): void {
+  const previous = activeRoom;
+  const switched = previous !== ctx;
+  if (switched) setActiveRoom(ctx);
+  try {
+    for (const fx of effects) {
+      if (fx.kind === "broadcast") {
+        signedBroadcast(fx.payload as Record<string, unknown>);
+      } else if (fx.kind === "card-added") {
+        const pollId = (fx.payload as { pollId?: string } | undefined)?.pollId ?? "";
+        const poll = ctx.pollStore.get(pollId);
+        if (poll) addPollCard(poll);
+      } else if (fx.kind === "repaint") {
+        const pollId = (fx.payload as { pollId?: string } | undefined)?.pollId;
+        renderPolls();
+        if (pollId) {
+          const poll = ctx.pollStore.get(pollId);
+          if (poll) refreshPollCard(poll);
+        }
+      } else if (fx.kind === "closed-message") {
+        const pollId = (fx.payload as { pollId?: string } | undefined)?.pollId ?? "";
+        const poll = ctx.pollStore.get(pollId);
+        if (poll) postPollClosedMessage(poll);
+      }
+    }
+  } finally {
+    if (switched) setActiveRoom(previous);
+  }
+}
+
 function addOption(poll: Poll, text: string): void {
   const t = text.trim();
   if (!t) return;
-  if (poll.status !== "open" || poll.nominationsLocked) { addMessage("", "nominations are closed for this poll", "system"); return; }
+  const current = pollStore.get(poll.id) ?? poll;
+  if (current.status !== "open" || current.nominationsLocked) { addMessage("", "nominations are closed for this poll", "system"); return; }
   const opt: PollOption = { id: optionId(t), text: t, by: myName || shortId(myPeerId()), at: Date.now() };
-  if (!mergeOption(poll, opt)) return;          // duplicate — already present
-  savePolls();
-  refreshPollCard(poll);
-  renderPolls();
-  signedBroadcast({ kind: "poll-option", pollId: poll.id, id: opt.id, text: opt.text, by: opt.by, at: opt.at });
+  dispatchPoll({ type: "option", source: "local", pollId: current.id, opt });
 }
 
 function castVote(poll: Poll, choices: string[]): void {
-  if (poll.status !== "open") return;
-  poll.ballots[myPeerId()] = choices;
-  savePolls();
-  refreshPollCard(poll);
-  renderPolls();
-  signedBroadcast({ kind: "poll-ballot", pollId: poll.id, choices });
+  const current = pollStore.get(poll.id) ?? poll;
+  if (current.status !== "open") return;
+  const peer = myPeerId();
+  const linked = groupPoll(current);
+  const member = linked?.group.members[peer];
+  if (linked && !member) { addMessage("", "Only current group members can vote here.", "system"); return; }
+  const admission = member?.admission;
+  dispatchPoll({
+    type: "ballot", source: "local", pollId: current.id, peer, choices,
+    ...(admission ? { admission } : {}),
+  });
 }
 
 function lockNominations(poll: Poll): void {
-  if (poll.creator !== myPeerId() || poll.nominationsLocked) return;
-  poll.nominationsLocked = true;
-  savePolls();
-  refreshPollCard(poll);
-  signedBroadcast({ kind: "poll-lock", pollId: poll.id });
+  const current = pollStore.get(poll.id) ?? poll;
+  if (current.creator !== myPeerId() || current.nominationsLocked) return;
+  dispatchPoll({ type: "lock", source: "local", pollId: current.id, actor: myPeerId() });
 }
 
 // Append a permanent, human-readable result line to the transcript so the
@@ -9817,24 +12345,24 @@ function postPollClosedMessage(poll: Poll): void {
   addMessage("", `🗳 poll closed — “${poll.question}” · ${summarizeWinners(poll, result)} (${result.totalBallots} vote${result.totalBallots === 1 ? "" : "s"})`, "system");
 }
 
-function closePoll(poll: Poll): void {
-  if (poll.status !== "open") return;
-  if (poll.creator !== myPeerId()) { addMessage("", "only the poll creator can close it", "system"); return; }
-  poll.status = "closed";
-  poll.result = tally(poll);
-  savePolls();
-  refreshPollCard(poll);
-  renderPolls();
-  postPollClosedMessage(poll);
-  signedBroadcast({ kind: "poll-close", pollId: poll.id });
+function closePoll(poll: Poll): Poll {
+  const current = pollStore.get(poll.id) ?? poll;
+  if (current.status !== "open") return current;
+  if (current.creator !== myPeerId()) { addMessage("", "only the poll creator can close it", "system"); return current; }
+  const weights = currentGroupWeights(current);
+  dispatchPoll({
+    type: "close", source: "local", pollId: current.id, actor: myPeerId(),
+    ...(weights !== undefined ? { groupWeights: weights } : {}),
+  });
+  return pollStore.get(current.id) ?? current;
 }
 
 // Drop a poll from local state and replace its live card with a "removed" note.
 // The chat marker line is left in place; on reload renderPollCardInto sees the
 // missing-but-tombstoned poll and shows the same placeholder.
 function removePollLocal(poll: Poll): void {
-  pollStore.delete(poll.id);
-  savePolls();
+  const commit = dispatchPoll({ type: "remove", source: "local", pollId: poll.id });
+  if (!commit.changed) return;
   const node = pollCards.get(poll.id);
   if (node && node.isConnected && isUiActive()) {
     const ph = document.createElement("span");
@@ -9843,7 +12371,6 @@ function removePollLocal(poll: Poll): void {
     node.replaceWith(ph);
   }
   pollCards.delete(poll.id);
-  renderPolls();
 }
 
 // Forget a poll. The creator broadcasts a retraction everyone honors (so it
@@ -9894,66 +12421,59 @@ function forgetNote(token: string): void {
 }
 
 function createPoll(question: string, optionTexts: string[], method: PollMethod): Poll {
-  const id = `poll-${myPeerId().slice(-4)}-${Date.now().toString(36)}`;
+  const now = Date.now();
+  const id = `poll-${myPeerId().slice(-4)}-${now.toString(36)}`;
   const by = myName || shortId(myPeerId());
-  const options: PollOption[] = optionTexts.map((t, k) => ({ id: optionId(t), text: t, by, at: Date.now() + k }));
+  const options: PollOption[] = optionTexts.map((t, k) => ({ id: optionId(t), text: t, by, at: now + k }));
   const poll: Poll = {
     id, question, options, method,
     creator: myPeerId(), creatorLabel: by,
-    createdAt: Date.now(), status: "open", ballots: {},
+    createdAt: now, status: "open", ballots: {},
   };
-  pollStore.set(id, poll);
-  savePolls();
-  renderPolls();
-  addPollCard(poll);
-  signedBroadcast({
-    kind: "poll-open", id, question, method, options,
+  dispatchPoll({
+    type: "open", source: "local", id, question, method, options,
     creator: poll.creator, creatorLabel: poll.creatorLabel, createdAt: poll.createdAt,
   });
-  return poll;
+  return pollStore.get(id) ?? poll;
 }
 
 function buildPollCard(poll: Poll): HTMLElement {
+  const view = projectPollCard(poll, {
+    viewerPeerId: myPeerId(),
+    decisionRecorded: (name) => lemmaStore.has(name),
+  });
   const card = document.createElement("div");
   card.className = "poll-card";
   card.dataset.poll = poll.id;
+  if (view.kind !== "card") return card;
 
   const q = document.createElement("div");
   q.className = "poll-q";
-  q.textContent = poll.question + " ";
-  const badge = document.createElement("span");
-  badge.className = "poll-badge";
-  badge.textContent = poll.method === "ranked" ? "ranked-choice" : "approval";
-  q.appendChild(badge);
-  if (poll.status === "closed") {
-    const cl = document.createElement("span"); cl.className = "poll-badge"; cl.textContent = "closed"; q.appendChild(cl);
-  } else if (!poll.nominationsLocked) {
-    const op = document.createElement("span"); op.className = "poll-badge"; op.textContent = "open for ideas"; q.appendChild(op);
+  q.textContent = view.question + " ";
+  for (const badgeText of view.badges) {
+    const badge = document.createElement("span");
+    badge.className = "poll-badge";
+    badge.textContent = badgeText;
+    q.appendChild(badge);
   }
   card.appendChild(q);
 
-  const opts = sortedOptions(poll);
-  const counts = liveCounts(poll);
-  const maxCount = Math.max(1, ...Object.values(counts));
   const mine = poll.ballots[myPeerId()] ?? [];
-  const result = poll.status === "closed" ? (poll.result ?? tally(poll)) : null;
-
-  for (const opt of opts) {
+  for (const opt of view.options) {
     const row = document.createElement("div");
     row.className = "poll-opt";
-    if (result && result.winners.includes(opt.id)) row.classList.add("winner");
-    if (mine.includes(opt.id)) row.classList.add("voted");
+    if (opt.winner) row.classList.add("winner");
+    if (opt.voted) row.classList.add("voted");
 
     const bar = document.createElement("div");
     bar.className = "poll-bar";
-    bar.style.width = `${Math.round(((counts[opt.id] ?? 0) / maxCount) * 100)}%`;
+    bar.style.width = `${Math.round(opt.fraction * 100)}%`;
     row.appendChild(bar);
 
-    if (poll.method === "ranked") {
+    if (view.method === "ranked") {
       const rk = document.createElement("span");
       rk.className = "poll-rank";
-      const pos = mine.indexOf(opt.id);
-      rk.textContent = pos >= 0 ? (RANK_CIRCLED[pos] ?? `#${pos + 1}`) : "";
+      rk.textContent = opt.rankLabel;
       row.appendChild(rk);
     }
 
@@ -9965,17 +12485,14 @@ function buildPollCard(poll: Poll): HTMLElement {
 
     const count = document.createElement("span");
     count.className = "poll-count";
-    count.textContent = String(counts[opt.id] ?? 0);
+    count.textContent = String(opt.count);
     row.appendChild(count);
 
-    if (poll.status === "open") {
+    if (opt.voteLabel !== null) {
       const btn = document.createElement("button");
-      const isMine = mine.includes(opt.id);
-      btn.textContent = poll.method === "approval"
-        ? (isMine ? "✓ approved" : "approve")
-        : (isMine ? "ranked" : "rank");
+      btn.textContent = opt.voteLabel;
       btn.addEventListener("click", () => {
-        const next = isMine ? mine.filter((x) => x !== opt.id) : [...mine, opt.id];
+        const next = opt.voted ? mine.filter((x) => x !== opt.id) : [...mine, opt.id];
         castVote(poll, next);
       });
       row.appendChild(btn);
@@ -9983,8 +12500,7 @@ function buildPollCard(poll: Poll): HTMLElement {
     card.appendChild(row);
   }
 
-  // "add an option" row — open nominations
-  if (poll.status === "open" && !poll.nominationsLocked) {
+  if (view.canAddOption) {
     const addRow = document.createElement("div");
     addRow.className = "poll-add";
     const input = document.createElement("input");
@@ -10001,60 +12517,56 @@ function buildPollCard(poll: Poll): HTMLElement {
 
   const foot = document.createElement("div");
   foot.className = "poll-you";
-  if (poll.status === "closed" && result) {
-    foot.textContent = summarizeWinners(poll, result);
-  } else if (mine.length > 0) {
-    foot.textContent = "you voted: " +
-      mine.map((id) => poll.options.find((o) => o.id === id)?.text ?? id).join(poll.method === "ranked" ? " > " : ", ");
-  } else if (opts.length > 0) {
-    foot.textContent = poll.method === "ranked"
-      ? "click options in your order of preference"
-      : "click every option you'd be happy with";
-  } else {
-    foot.textContent = "no options yet — add the first one above";
-  }
+  foot.textContent = view.footer;
   card.appendChild(foot);
 
-  if (poll.status === "closed" && result && result.method === "ranked" && result.rounds.length > 1) {
+  if (view.roundsText !== null) {
     const rd = document.createElement("div");
     rd.className = "poll-rounds";
-    rd.textContent = result.rounds.map((r, k) => {
-      const line = opts.map((o) => (r.counts[o.id] < 0 ? `${o.text}:✗` : `${o.text}:${r.counts[o.id] ?? 0}`)).join("  ");
-      return `round ${k + 1}: ${line}${r.eliminated ? `  — out: ${poll.options.find((o) => o.id === r.eliminated)?.text ?? ""}` : ""}`;
-    }).join("\n");
+    rd.textContent = view.roundsText;
     card.appendChild(rd);
   }
 
   const ctrls = document.createElement("div");
   ctrls.style.marginTop = "0.4rem";
-  if (poll.status === "open") {
-    if (poll.method === "ranked" && mine.length > 0) {
-      const clear = document.createElement("button");
-      clear.className = "poll-ctlbtn"; clear.textContent = "clear ranking";
-      clear.addEventListener("click", () => castVote(poll, []));
-      ctrls.appendChild(clear);
-    }
-    if (poll.creator === myPeerId() && !poll.nominationsLocked && opts.length > 0) {
-      const lk = document.createElement("button");
-      lk.className = "poll-ctlbtn"; lk.textContent = "lock nominations";
-      lk.addEventListener("click", () => lockNominations(poll));
-      ctrls.appendChild(lk);
-    }
-    if (poll.creator === myPeerId()) {
-      const cl = document.createElement("button");
-      cl.className = "poll-ctlbtn poll-close"; cl.textContent = "close poll";
-      cl.addEventListener("click", () => closePoll(poll));
-      ctrls.appendChild(cl);
+  if (view.canClearRanking) {
+    const clear = document.createElement("button");
+    clear.className = "poll-ctlbtn"; clear.textContent = "clear ranking";
+    clear.addEventListener("click", () => castVote(poll, []));
+    ctrls.appendChild(clear);
+  }
+  if (view.canLockNominations) {
+    const lk = document.createElement("button");
+    lk.className = "poll-ctlbtn"; lk.textContent = "lock nominations";
+    lk.addEventListener("click", () => lockNominations(poll));
+    ctrls.appendChild(lk);
+  }
+  if (view.canClose) {
+    const cl = document.createElement("button");
+    cl.className = "poll-ctlbtn poll-close"; cl.textContent = "close poll";
+    cl.addEventListener("click", () => closePoll(poll));
+    ctrls.appendChild(cl);
+  }
+  if (view.decision) {
+    const decision = view.decision;
+    if (decision.recorded) {
+      const done = document.createElement("span");
+      done.className = "poll-you";
+      done.textContent = "✓ recorded as a decision";
+      ctrls.appendChild(done);
+    } else {
+      const rec = document.createElement("button");
+      rec.className = "poll-ctlbtn";
+      rec.textContent = "✓ Record this decision";
+      rec.title = "Record the outcome as a room decision — everyone sees it in Decisions";
+      rec.addEventListener("click", () => { recordDecision(decision.text, decision.name); refreshPollCard(poll); });
+      ctrls.appendChild(rec);
     }
   }
-  // Remove is always available: the creator retracts it for everyone, anyone
-  // else hides it from their own view.
   const rm = document.createElement("button");
   rm.className = "poll-ctlbtn poll-remove";
-  rm.textContent = poll.creator === myPeerId() ? "remove" : "hide";
-  rm.title = poll.creator === myPeerId()
-    ? "retract this poll for everyone"
-    : "hide this poll from your view";
+  rm.textContent = view.removeLabel;
+  rm.title = poll.creator === myPeerId() ? "retract this poll for everyone" : "hide this poll from your view";
   rm.addEventListener("click", () => forgetPoll(poll));
   ctrls.appendChild(rm);
   card.appendChild(ctrls);
@@ -10064,9 +12576,12 @@ function buildPollCard(poll: Poll): HTMLElement {
 function renderPollCardInto(host: HTMLElement, pollId: string): void {
   const poll = pollStore.get(pollId);
   if (!poll) {
+    const missing = projectPollCard(undefined, {
+      viewerPeerId: myPeerId(), decisionRecorded: () => false, retracted: isRetracted("poll", pollId),
+    });
     const ph = document.createElement("span");
     ph.className = "poll-you";
-    ph.textContent = isRetracted("poll", pollId) ? "🗳 poll removed" : "🗳 poll unavailable";
+    ph.textContent = missing.kind === "missing" ? missing.text : "🗳 poll unavailable";
     host.appendChild(ph);
     return;
   }
@@ -10084,7 +12599,8 @@ function refreshPollCard(poll: Poll): void {
   const active = document.activeElement;
   const editing = active instanceof HTMLInputElement && node.contains(active) && active.classList.contains("poll-add-input");
   const draft = editing ? active.value : null;
-  const fresh = buildPollCard(poll);
+  const current = pollStore.get(poll.id) ?? poll;
+  const fresh = buildPollCard(current);
   node.replaceWith(fresh);
   pollCards.set(poll.id, fresh);
   if (draft !== null) {
@@ -10092,6 +12608,822 @@ function refreshPollCard(poll: Poll): void {
     if (inp) { inp.value = draft; inp.focus(); }
   }
   refreshIssueCardsForPoll(poll.id);   // keep a governance issue card's result in sync
+}
+
+// ---------------------------------------------------------------------------
+// Federated Wiki pages (`/wiki` — wiki.ts; quantum-os#358 Gate 1)
+//
+// A page is fedWiki's own JSON, kept losslessly. Every voice on a slug lives
+// side by side — the canonical page, each peer's fork, each import — and
+// editing a page you do not own forks it into your own scope first, so
+// nobody's version is ever overwritten. Who may write a key is wiki.acceptEntry:
+// a peer scope only by the anchor it names, anything else by its first writer.
+// Merger rules (how a fork is promoted to canonical) are Gate 2.
+// ---------------------------------------------------------------------------
+
+function wikiBundleSnapshot(): WikiBundle {
+  return {
+    pages: Object.fromEntries(wikiStore.entries()),
+    proposals: [...wikiProposals.values()],
+  };
+}
+
+function saveWiki(): void {
+  try {
+    saveWikiBundle(localStorage, activeRoom.roomId, wikiBundleSnapshot());
+  } catch { addMessage("", "  ⚠ wiki: this browser refused to save the room's pages (storage full?)", "system"); }
+}
+
+function saveWikiProposals(): void {
+  try {
+    saveWikiBundle(localStorage, activeRoom.roomId, wikiBundleSnapshot());
+  } catch { addMessage("", "  ⚠ wiki: this browser refused to save the room's proposals (storage full?)", "system"); }
+}
+
+function loadWiki(): void {
+  const loaded = loadWikiBundle(localStorage, activeRoom.roomId);
+  if (loaded.status === "empty") return;
+  if (loaded.status !== "ok") { console.warn(`[wiki] record not loaded: ${loaded.status} — ${loaded.reason}`); return; }
+  for (const v of loaded.value.proposals) {
+    const p = wiki.proposalFromWire(v, true);
+    if (p) wikiProposals.set(p.id, p);
+  }
+  for (const v of Object.values(loaded.value.pages)) {
+    const e = wiki.entryFromWire(v);
+    if (e) wikiStore.set(e.key, e);
+  }
+}
+
+/** This browser's own wiki scope (`<name>.<anchor8>`), or null before the identity exists. */
+function myWikiScope(): string | null {
+  return dyncapState ? wiki.peerScope(myName || "peer", dyncapState.anchor) : null;
+}
+
+/** The store as sync-wiki batches, each comfortably inside one relay frame. */
+function wikiSyncBatches(): wiki.WikiEntry[][] {
+  const out: wiki.WikiEntry[][] = [];
+  let cur: wiki.WikiEntry[] = [], size = 0;
+  for (const e of wikiStore.values()) {
+    const n = JSON.stringify(e).length;
+    if (cur.length && size + n > 150_000) { out.push(cur); cur = []; size = 0; }
+    cur.push(e); size += n;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+/** Store a version of a page that this browser wrote, and tell the room. */
+function wikiPut(key: string, page: wiki.WikiPage, source?: string, approvals?: number): string | null {
+  if (!dyncapState) return "your identity is not ready yet";
+  const entry: wiki.WikiEntry = {
+    key, page, by: qpeer?.peerId ?? "", byLabel: myName || "", anchor: dyncapState.anchor,
+    at: Math.max(Date.now(), (wikiStore.get(key)?.at ?? 0) + 1),
+  };
+  if (source) entry.source = source;
+  else if (wikiStore.get(key)?.source) entry.source = wikiStore.get(key)!.source;
+  const keepApprovals = approvals ?? wikiStore.get(key)?.approvals;
+  if (keepApprovals !== undefined && keepApprovals !== wiki.DEFAULT_APPROVALS) entry.approvals = keepApprovals;
+  if (!wiki.entryFromWire(entry)) {
+    return wiki.serializePage(page).length > wiki.MAX_PAGE_BYTES
+      ? `the page is over ${Math.round(wiki.MAX_PAGE_BYTES / 1000)} KB, the most one room message carries`
+      : "that is not a page this room can hold";
+  }
+  const verdict = wiki.acceptEntry(wikiStore.get(key), entry, dyncapState.anchor);
+  if (verdict === "refused") return `${wiki.refOf(key)} belongs to someone else`;
+  wikiStore.set(key, entry);
+  saveWiki();
+  signedBroadcast({ kind: "wiki-page", entry });
+  refreshWikiCards(wiki.splitKey(key)!.slug);
+  return null;
+}
+
+function receiveWikiEntries(from: string, raws: unknown[], live: boolean): void {
+  const senderAnchor = dyncapChains.get(from)?.anchor;
+  for (const raw of raws) {
+    const e = wiki.entryFromWire(raw);
+    if (!e) continue;
+    const before = wikiStore.get(e.key);
+    const verdict = wiki.acceptEntry(before, e, senderAnchor);
+    if (verdict !== "added" && verdict !== "updated") continue;
+    wikiStore.set(e.key, e);
+    const k = wiki.splitKey(e.key)!;
+    refreshWikiCards(k.slug);
+    if (live && verdict === "added") {
+      const kind = wiki.scopeKind(k.scope);
+      if (kind === "peer") addMessage("", `  📄 ${e.byLabel || peerLabel(from)} forked ${k.slug} — /wiki show ${wiki.refOf(e.key)}`, "system");
+      else addWikiCard(e.key);
+    }
+  }
+  saveWiki();
+}
+
+/** Where an edit to `key` lands: the page itself when it is mine, else my fork of it (made now if need be). */
+function wikiEditTarget(key: string): { key: string; page: wiki.WikiPage; forked: boolean } | { error: string } {
+  const src = wikiStore.get(key);
+  if (!src) return { error: `no page ${wiki.refOf(key)}` };
+  if (!dyncapState) return { error: "your identity is not ready yet" };
+  if (src.anchor === dyncapState.anchor) return { key, page: src.page, forked: false };
+  const scope = myWikiScope()!;
+  const slug = wiki.splitKey(key)!.slug;
+  const mine = wiki.wikiKey(scope, slug);
+  const existing = wikiStore.get(mine);
+  if (existing) return { key: mine, page: existing.page, forked: false };
+  const k = wiki.splitKey(key)!;
+  const site = wiki.scopeKind(k.scope) === "ext" ? k.scope.slice(4) : undefined;
+  return { key: mine, page: wiki.forkPage(src.page, { site, key }, { author: wikiAuthor() }), forked: true };
+}
+
+function wikiAuthor(): wiki.Author {
+  return { by: myName || shortId(qpeer?.peerId ?? ""), anchor: dyncapState?.anchor };
+}
+
+/** Apply an edit to `key` (forking first if it is not mine). Returns the key written, or an error. */
+function wikiEdit(key: string, edit: (page: wiki.WikiPage) => wiki.WikiPage): { key: string; forked: boolean } | { error: string } {
+  const t = wikiEditTarget(key);
+  if ("error" in t) return t;
+  let next: wiki.WikiPage;
+  try { next = edit(t.page); } catch (err) { return { error: (err as Error).message }; }
+  const fail = wikiPut(t.key, next);
+  return fail ? { error: fail } : { key: t.key, forked: t.forked };
+}
+
+// --- Proposals: how a fork becomes the canonical page (wiki.ts tallyProposal) ---
+
+function wikiProposalBatches(): wiki.WikiProposal[][] {
+  const out: wiki.WikiProposal[][] = [];
+  let cur: wiki.WikiProposal[] = [], size = 0;
+  for (const p of wikiProposals.values()) {
+    const n = JSON.stringify(p).length;
+    if (cur.length && size + n > 150_000) { out.push(cur); cur = []; size = 0; }
+    cur.push(p); size += n;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+/** `directOnly`: count others' approvals only as heard from the voters themselves (what the owner merges on). */
+function proposalTallyOf(p: wiki.WikiProposal, directOnly = false): wiki.Tally | null {
+  const canon = wikiStore.get(wiki.wikiKey("canonical", p.slug));
+  return canon ? wiki.tallyProposal(p, canon.anchor, wiki.requiredApprovals(canon), directOnly) : null;
+}
+
+/** The page's rule in words, for the card, `/wiki rule` and the docs. */
+function wikiRuleText(need: number): string {
+  const owner = need > 1 ? `the owner's approval and ${need} approvals in all` : "the owner's approval";
+  return `${owner}, or ${wiki.othersRequired(need)} approvals from others`;
+}
+
+function openProposalsFor(slug: string): wiki.WikiProposal[] {
+  return [...wikiProposals.values()].filter((p) => p.slug === slug && p.status === "open")
+    .sort((a, b) => a.at - b.at);
+}
+
+function receiveWikiProposalEnvelope(from: string, d: Record<string, unknown>): void {
+  const senderAnchor = dyncapChains.get(from)?.anchor;
+  if (!senderAnchor) return;
+  const touched = new Set<string>();
+  if (d.kind === "wiki-propose" || d.kind === "sync-wiki-proposals") {
+    const raws = d.kind === "wiki-propose" ? [d.proposal] : (Array.isArray(d.proposals) ? d.proposals as unknown[] : []);
+    for (const raw of raws) {
+      const p = wiki.proposalFromWire(raw);
+      if (!p) continue;
+      // A live proposal comes from its author; a synced one is relayed (like poll ballots).
+      if (d.kind === "wiki-propose" && p.anchor !== senderAnchor) continue;
+      const cur = wikiProposals.get(p.id);
+      if (!cur) {
+        const own = p.votes[senderAnchor];
+        if (own) own.direct = true;
+        wikiProposals.set(p.id, p);
+        touched.add(p.slug);
+        if (d.kind === "wiki-propose") addMessage("", `  📄 ${p.byLabel || peerLabel(from)} proposed their version of ${p.slug} — /wiki show ${p.slug} to approve or reject`, "system");
+      } else if (wiki.mergeProposal(cur, p, senderAnchor)) touched.add(p.slug);
+    }
+  } else if (d.kind === "wiki-vote") {
+    const p = wikiProposals.get(String(d.id ?? ""));
+    const vote = d.vote === "approve" || d.vote === "reject" ? d.vote : null;
+    const at = typeof d.at === "number" ? d.at : 0;
+    if (!p || !vote || !at) return;
+    if (wiki.castVote(p, senderAnchor, vote, at, String(d.label ?? peerLabel(from)).slice(0, 80), true)) touched.add(p.slug);
+  } else if (d.kind === "wiki-proposal-status") {
+    const p = wikiProposals.get(String(d.id ?? ""));
+    if (!p || p.status !== "open") return;
+    const canon = wikiStore.get(wiki.wikiKey("canonical", p.slug));
+    if (d.status === "merged" && canon && canon.anchor === senderAnchor) p.status = "merged";
+    else if (d.status === "withdrawn" && p.anchor === senderAnchor) p.status = "withdrawn";
+    else return;
+    p.closedAt = typeof d.at === "number" ? d.at : Date.now();
+    addMessage("", `  📄 ${p.byLabel}'s version of ${p.slug} was ${p.status === "merged" ? "merged into the page" : "withdrawn"}`, "system");
+    touched.add(p.slug);
+  }
+  if (!touched.size) return;
+  saveWikiProposals();
+  for (const slug of touched) { settleWikiProposals(slug); refreshWikiCards(slug); }
+}
+
+/**
+ * If I own the canonical page and a proposal on it has been accepted, merge it
+ * now. Only the owner can write the canonical page, so only the owner's
+ * browser does this — on its own vote, or when the vote that tips it arrives.
+ */
+function settleWikiProposals(slug: string): void {
+  const canonKey = wiki.wikiKey("canonical", slug);
+  const canon = wikiStore.get(canonKey);
+  if (!canon || !dyncapState || canon.anchor !== dyncapState.anchor) return;
+  for (const p of openProposalsFor(slug)) {
+    if (proposalTallyOf(p, true)?.state !== "accepted") continue;
+    const cur = wikiStore.get(canonKey)!;
+    const r = wiki.mergeProposalInto(cur.page, canonKey, p, { author: wikiAuthor() });
+    const fail = wikiPut(canonKey, r.page);
+    if (fail) { addMessage("", `  ✗ wiki: couldn't merge ${p.byLabel}'s version: ${fail}`, "system"); continue; }
+    if (r.conflicts.length) archiveWikiDissent(slug, p, r.conflicts);
+    p.status = "merged";
+    p.closedAt = Date.now();
+    saveWikiProposals();
+    signedBroadcast({ kind: "wiki-proposal-status", id: p.id, status: "merged", at: p.closedAt });
+    addMessage("", `  📄 merged ${p.byLabel}'s version into ${wiki.refOf(canonKey)}${r.conflicts.length ? ` — ${r.conflicts.length} conflicting paragraph${r.conflicts.length === 1 ? "" : "s"} kept as they were; theirs saved in ${wiki.refOf(wiki.wikiKey("dissent", slug))}` : ""}`, "system");
+  }
+}
+
+/** Keep the proposed side of each conflict, with who wrote it, in `dissent/<slug>`. */
+function archiveWikiDissent(slug: string, p: wiki.WikiProposal, conflicts: wiki.MergeConflict[]): void {
+  const key = wiki.wikiKey("dissent", slug);
+  const existing = wikiStore.get(key);
+  let page = existing?.page ?? wiki.createPage(`${wikiStore.get(wiki.wikiKey("canonical", slug))?.page.title ?? slug} — dissent`, [], { author: wikiAuthor() });
+  for (const c of conflicts) {
+    if (!c.theirs) continue;
+    const item = { ...c.theirs, id: wiki.newItemId(), dissent: { from: p.forkKey, by: p.byLabel, proposal: p.id, item: c.id } } as wiki.WikiItem;
+    page = wiki.addItem(page, item, undefined, { author: wikiAuthor() });
+  }
+  const fail = wikiPut(key, page);
+  if (fail) addMessage("", `  ⚠ wiki: couldn't record the dissent: ${fail}`, "system");
+}
+
+function proposeWikiFork(forkKey: string): string | null {
+  const e = wikiStore.get(forkKey);
+  const k = wiki.splitKey(forkKey);
+  if (!e || !k || !dyncapState) return `no page ${wiki.refOf(forkKey)}`;
+  if (wiki.scopeKind(k.scope) !== "peer" || e.anchor !== dyncapState.anchor) return "you can propose only your own fork — edit the page to make one";
+  const canon = wikiStore.get(wiki.wikiKey("canonical", k.slug));
+  if (!canon) return `${k.slug} has no canonical page to propose to`;
+  if (canon.anchor === dyncapState.anchor) return "it's your page — edit it directly";
+  if (openProposalsFor(k.slug).some((p) => p.anchor === dyncapState!.anchor && p.at === e.at)) return "this version is already proposed";
+  for (const old of openProposalsFor(k.slug).filter((p) => p.anchor === dyncapState!.anchor)) withdrawWikiProposal(old, true);
+  const p: wiki.WikiProposal = {
+    id: wiki.proposalId(forkKey, e.at), slug: k.slug, forkKey, page: e.page,
+    by: qpeer?.peerId ?? "", byLabel: myName || "", anchor: dyncapState.anchor, at: e.at, votes: {}, status: "open",
+  };
+  wikiProposals.set(p.id, p);
+  saveWikiProposals();
+  signedBroadcast({ kind: "wiki-propose", proposal: p });
+  refreshWikiCards(k.slug);
+  return null;
+}
+
+function voteWikiProposal(p: wiki.WikiProposal, vote: wiki.Vote): string | null {
+  if (!dyncapState) return "your identity is not ready yet";
+  if (p.status !== "open") return `that proposal is ${p.status}`;
+  if (p.anchor === dyncapState.anchor) return "you can't vote on your own proposal — withdraw it instead";
+  const at = Date.now();
+  wiki.castVote(p, dyncapState.anchor, vote, at, myName || "", true);
+  saveWikiProposals();
+  signedBroadcast({ kind: "wiki-vote", id: p.id, vote, at, label: myName || "" });
+  settleWikiProposals(p.slug);
+  refreshWikiCards(p.slug);
+  return null;
+}
+
+function withdrawWikiProposal(p: wiki.WikiProposal, quiet = false): string | null {
+  if (!dyncapState || p.anchor !== dyncapState.anchor) return "only its author can withdraw a proposal";
+  if (p.status !== "open") return `that proposal is ${p.status}`;
+  p.status = "withdrawn";
+  p.closedAt = Date.now();
+  saveWikiProposals();
+  signedBroadcast({ kind: "wiki-proposal-status", id: p.id, status: "withdrawn", at: p.closedAt });
+  if (!quiet) refreshWikiCards(p.slug);
+  return null;
+}
+
+/** The proposals block on a page card: one row per open proposal on this slug. */
+function buildWikiProposals(slug: string, onChange: () => void): HTMLElement | null {
+  const open = openProposalsFor(slug);
+  const canon = wikiStore.get(wiki.wikiKey("canonical", slug));
+  if (!open.length || !canon) return null;
+  const box = document.createElement("div");
+  box.className = "wiki-proposals";
+  const head = document.createElement("div");
+  head.className = "wiki-prop-head";
+  const need = wiki.requiredApprovals(canon);
+  head.textContent = `Proposed changes · needs ${wikiRuleText(need)}`;
+  box.appendChild(head);
+  for (const p of open) {
+    const t = proposalTallyOf(p)!;
+    const row = document.createElement("div");
+    row.className = "wiki-prop";
+    const label = document.createElement("span");
+    label.className = "wiki-prop-label";
+    label.textContent = `${p.byLabel || "someone"}'s version · ✓${t.approvals} ✗${t.rejections} · ${t.state === "dropped" ? "dropped: " : ""}${t.why}`;
+    row.appendChild(label);
+    const btn = (text: string, title: string, on: () => string | null): void => {
+      const b = document.createElement("button");
+      b.className = "wiki-btn"; b.textContent = text; b.title = title;
+      b.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        const fail = on();
+        if (fail) addMessage("", `  ✗ wiki: ${fail}`, "system");
+        onChange();
+      });
+      row.appendChild(b);
+    };
+    btn("view", "Open this version", () => { addWikiCard(p.forkKey); return null; });
+    const mine = dyncapState?.anchor === p.anchor;
+    if (mine) btn("withdraw", "Withdraw your proposal", () => withdrawWikiProposal(p));
+    else if (t.state !== "dropped") {
+      const my = dyncapState ? p.votes[dyncapState.anchor]?.vote : undefined;
+      btn(my === "approve" ? "✓ approved" : "approve", "Approve this version", () => voteWikiProposal(p, "approve"));
+      btn(my === "reject" ? "✗ rejected" : "reject", "Reject this version", () => voteWikiProposal(p, "reject"));
+    }
+    box.appendChild(row);
+  }
+  return box;
+}
+
+function addWikiCard(key: string): void {
+  const line: ChatLine = { from: "", text: wiki.refOf(key), kind: "peer", wikiKey: key, at: Date.now() };
+  activeRoom.chatLog.push(line);
+  trimChatLog(activeRoom);
+  saveChat(activeRoom);
+  if (isUiActive()) { renderChatLine(line); messagesEl.scrollTop = messagesEl.scrollHeight; }
+  else markUnread(activeRoom);
+}
+
+function refreshWikiCards(slug: string): void {
+  if (!isUiActive()) return;
+  for (const node of Array.from(document.querySelectorAll<HTMLElement>(`.wiki-card[data-wiki-slug="${CSS.escape(slug)}"]`))) {
+    node.replaceWith(buildWikiCard(node.dataset.wikiKey || "", node.dataset.wikiSlug, node.dataset.wikiCard));
+  }
+}
+
+/** fedWiki markup on top of the room's Markdown: `[[Page]]` links, `[url label]` links. */
+function renderWikiText(text: string): string {
+  let h = renderMarkdown(text);
+  h = h.replace(/\[\[([^\]]+)\]\]/g, (_m, t: string) =>
+    `<a href="#" class="wiki-link" data-wiki-goto="${wiki.asSlug(t.replace(/&amp;/g, "&"))}">${t}</a>`);
+  h = h.replace(/\[(https?:\/\/[^\s\]"<]+) ([^\]]+)\]/g, (_m, u: string, label: string) =>
+    `<a href="${u}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+  return h;
+}
+
+function downloadWikiJson(e: wiki.WikiEntry): void {
+  const slug = wiki.splitKey(e.key)!.slug;
+  const blob = new Blob([wiki.serializePage(e.page)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${slug}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+}
+
+/**
+ * A page card: the title, a Voices bar (every version of this slug in the
+ * room — one click switches), the story, and per-paragraph edit/remove that
+ * fork the page into your own scope when it is not yours. `key` is the voice
+ * it opens on; if that voice is gone the card falls back to the slug's first.
+ */
+let wikiCardSeq = 0;
+function buildWikiCard(key: string, slugHint?: string, cardId = String(++wikiCardSeq)): HTMLElement {
+  const card = document.createElement("div");
+  card.className = "wiki-card";
+  // A stable id across re-renders: a write refreshes every card on its slug,
+  // so the node a click handler closed over may already have been replaced.
+  card.dataset.wikiCard = cardId;
+  const slug = wiki.splitKey(key)?.slug ?? slugHint ?? "";
+  card.dataset.wikiSlug = slug;
+  const voices = wiki.voicesOf(wikiStore.values(), slug);
+  const entry = wikiStore.get(key) ?? voices[0];
+  if (!entry) {
+    card.textContent = `📄 ${wiki.refOf(key)} is no longer in this room`;
+    card.dataset.wikiKey = key;
+    return card;
+  }
+  card.dataset.wikiKey = entry.key;
+  const mine = !!dyncapState && entry.anchor === dyncapState.anchor;
+  const button = (label: string, title: string, on: () => void, cls = "wiki-btn"): HTMLButtonElement => {
+    const b = document.createElement("button");
+    b.className = cls; b.textContent = label; b.title = title;
+    b.addEventListener("click", (ev) => { ev.preventDefault(); on(); });
+    return b;
+  };
+  const say = (t: string): void => addMessage("", t, "system");
+  const reopen = (k: string): void => {
+    const live = document.querySelector<HTMLElement>(`.wiki-card[data-wiki-card="${cardId}"]`) ?? card;
+    live.replaceWith(buildWikiCard(k, slug, cardId));
+  };
+  const doEdit = (fn: (p: wiki.WikiPage) => wiki.WikiPage): void => {
+    const r = wikiEdit(entry.key, fn);
+    if ("error" in r) { say(`  ✗ wiki: ${r.error}`); return; }
+    if (r.forked) say(`  📄 forked ${slug} into your own voice (${wiki.refOf(r.key)}) — the original is unchanged`);
+    reopen(r.key);
+  };
+
+  const head = document.createElement("div");
+  head.className = "wiki-title";
+  head.textContent = `📄 ${entry.page.title}`;
+  const ref = document.createElement("span");
+  ref.className = "wiki-ref";
+  ref.textContent = wiki.refOf(entry.key) + (entry.source ? ` · from ${entry.source}` : "");
+  head.appendChild(ref);
+  card.appendChild(head);
+
+  if (voices.length > 1) {
+    const bar = document.createElement("div");
+    bar.className = "wiki-voices";
+    for (const v of voices) {
+      const label = wiki.voiceLabel(v) + (dyncapState && v.anchor === dyncapState.anchor && wiki.scopeKind(wiki.splitKey(v.key)!.scope) === "peer" ? " (you)" : "");
+      bar.appendChild(button(label, wiki.refOf(v.key), () => reopen(v.key), v.key === entry.key ? "wiki-voice active" : "wiki-voice"));
+    }
+    card.appendChild(bar);
+  }
+
+  const body = document.createElement("div");
+  body.className = "wiki-story";
+  for (const item of entry.page.story) {
+    const row = document.createElement("div");
+    row.className = `wiki-item wiki-${item.type.replace(/[^a-z0-9-]/gi, "")}`;
+    const text = document.createElement("div");
+    text.className = "wiki-text";
+    text.innerHTML = renderWikiText(wiki.itemText(item));
+    row.appendChild(text);
+    const tools = document.createElement("span");
+    tools.className = "wiki-tools";
+    if (typeof item.text === "string") {
+      tools.appendChild(button("✎", mine ? "Edit" : "Edit (makes your own fork)", () => {
+        void secureDialog(`Edit — ${entry.page.title}`, [{ label: mine ? "Paragraph" : "Paragraph (saved to your own fork)", type: "textarea", value: item.text }], "Save").then((v) => {
+          if (v && v[0].trim() && v[0] !== item.text) doEdit((p) => wiki.editItem(p, item.id, v[0], { author: wikiAuthor() }));
+        });
+      }));
+    }
+    tools.appendChild(button("✕", mine ? "Remove" : "Remove (in your own fork)", () => doEdit((p) => wiki.removeItem(p, item.id, { author: wikiAuthor() }))));
+    row.appendChild(tools);
+    body.appendChild(row);
+  }
+  if (!entry.page.story.length) {
+    const empty = document.createElement("div");
+    empty.className = "wiki-empty";
+    empty.textContent = "(empty page)";
+    body.appendChild(empty);
+  }
+  card.appendChild(body);
+  const props = buildWikiProposals(slug, () => reopen(entry.key));
+  if (props) card.appendChild(props);
+
+  const foot = document.createElement("div");
+  foot.className = "wiki-foot";
+  foot.appendChild(button("+ paragraph", mine ? "Add a paragraph" : "Add a paragraph (makes your own fork)", () => {
+    void secureDialog(`Add to ${entry.page.title}`, [{ label: "Paragraph", type: "textarea" }], "Add").then((v) => {
+      if (v && v[0].trim()) doEdit((p) => wiki.addItem(p, wiki.paragraph(v[0]), undefined, { author: wikiAuthor() }));
+    });
+  }));
+  const canon = wikiStore.get(wiki.wikiKey("canonical", slug));
+  if (canon && canon.key !== entry.key) {
+    foot.appendChild(button("diff", "What this voice changes from the canonical page", () => {
+      for (const l of wikiDiffLines(canon.key, entry.key)) say(l);
+    }));
+  }
+  if (canon && mine && wiki.scopeKind(wiki.splitKey(entry.key)!.scope) === "peer"
+      && !openProposalsFor(slug).some((p) => p.anchor === entry.anchor && p.at === entry.at)) {
+    foot.appendChild(button("propose", "Propose this version for the page: the owner, or others, can approve it", () => {
+      const fail = proposeWikiFork(entry.key);
+      say(fail ? `  ✗ wiki: ${fail}` : `  📄 proposed your version of ${slug} — it needs ${wikiRuleText(wiki.requiredApprovals(canon))}`);
+      reopen(entry.key);
+    }));
+  }
+  foot.appendChild(button("export", "Download as fedWiki JSON", () => downloadWikiJson(entry)));
+  foot.appendChild(button("copy", "Copy the fedWiki JSON", () => {
+    void navigator.clipboard?.writeText(wiki.serializePage(entry.page)).then(
+      () => say(`  📋 copied ${wiki.refOf(entry.key)} as fedWiki JSON`),
+      () => say("  ✗ this browser refused the clipboard — use export"));
+  }));
+  const meta = document.createElement("span");
+  meta.className = "wiki-meta";
+  meta.textContent = `${entry.page.journal.length} journal · ${entry.byLabel || shortId(entry.by)}`;
+  foot.appendChild(meta);
+  card.appendChild(foot);
+
+  card.addEventListener("click", (ev) => {
+    const a = (ev.target as HTMLElement).closest<HTMLElement>("[data-wiki-goto]");
+    if (!a) return;
+    ev.preventDefault();
+    const r = wiki.resolveRef(wikiStore, a.dataset.wikiGoto || "", myWikiScope() ?? undefined);
+    if ("key" in r) addWikiCard(r.key);
+    else say(`  · no page ${a.dataset.wikiGoto} in this room yet — /wiki new ${a.textContent}`);
+  });
+  return card;
+}
+
+/** What `b` changes relative to `a`, as chat lines — and, when `b` was forked from `a`, what merging it would do. */
+function wikiDiffLines(aKey: string, bKey: string): string[] {
+  const A = wikiStore.get(aKey), B = wikiStore.get(bKey);
+  if (!A || !B) return [`  ✗ wiki: no page ${wiki.refOf(A ? bKey : aKey)}`];
+  const d = wiki.diffStories(A.page.story, B.page.story);
+  const out = [`📄 ${wiki.refOf(bKey)} vs ${wiki.refOf(aKey)}:`];
+  if (d.same) { out.push("  identical stories"); return out; }
+  const text = (p: wiki.WikiPage, id: string): string => {
+    const it = p.story.find((i) => i.id === id);
+    const t = it ? wiki.itemText(it) : id;
+    return t.length > 70 ? t.slice(0, 67) + "…" : t;
+  };
+  for (const id of d.added) out.push(`  + ${text(B.page, id)}`);
+  for (const id of d.removed) out.push(`  − ${text(A.page, id)}`);
+  for (const id of d.edited) out.push(`  ✎ ${text(A.page, id)}  →  ${text(B.page, id)}`);
+  if (d.moved.length) out.push(`  ↕ ${d.moved.length} moved`);
+  // The ancestor is what B held when it was forked from A — its own journal says.
+  const fi = B.page.journal.findIndex((j) => j.type === "fork" && (j.qos as Record<string, unknown> | undefined)?.from === aKey);
+  if (fi !== -1) {
+    const base = wiki.replayJournal(B.page.journal, fi + 1).story;
+    const m = wiki.mergeStories(base, A.page.story, B.page.story);
+    out.push(m.clean
+      ? "  merges cleanly with the current canonical page"
+      : `  ⚠ ${m.conflicts.length} conflict${m.conflicts.length === 1 ? "" : "s"} with changes made to the canonical page since the fork`);
+  }
+  return out;
+}
+
+async function importWikiUrl(input: string): Promise<void> {
+  const say = (t: string): void => addMessage("", t, "system");
+  const target = wiki.parseFedwikiUrl(input);
+  if (!target) { say(`  ✗ wiki: ${input} is not a fedWiki page address (site/slug.json, or a /view/… lineup)`); return; }
+  let text: string;
+  try {
+    const res = await fetch(target.jsonUrl, { headers: { Accept: "application/json" } });
+    if (!res.ok) { say(`  ✗ wiki: ${target.jsonUrl} answered ${res.status}`); return; }
+    text = await res.text();
+  } catch (err) {
+    say(`  ✗ wiki: couldn't fetch ${target.jsonUrl} (${String(err)}) — a site that sends no CORS header can't be read from a browser; download the JSON and use /wiki import with no address to pick the file`);
+    return;
+  }
+  importWikiText(text, wiki.extScope(target.site), target.jsonUrl);
+}
+
+/** Import every page a fedWiki site's `system/sitemap.json` lists. */
+async function importWikiSite(input: string): Promise<void> {
+  const say = (t: string): void => addMessage("", t, "system");
+  const url = wiki.sitemapUrl(input);
+  if (!url) { say(`  ✗ wiki: ${input} is not a site or sitemap address`); return; }
+  let entries: wiki.SitemapEntry[];
+  try {
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!res.ok) { say(`  ✗ wiki: ${url} answered ${res.status}`); return; }
+    const parsed = wiki.parseSitemap(await res.text());
+    if (!parsed.ok) { say(`  ✗ wiki: ${parsed.error}`); return; }
+    entries = parsed.entries;
+  } catch (err) {
+    say(`  ✗ wiki: couldn't fetch ${url} (${String(err)}) — a site that sends no CORS header can't be read from a browser; download the pages and use /wiki import with no address`);
+    return;
+  }
+
+  const root = url.replace(/\/system\/sitemap\.json$/i, "/");
+  const site = root.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const scope = wiki.extScope(site);
+  let ok = 0;
+  const failures: string[] = [];
+  say(`  · importing ${entries.length} pages from ${site} as ${scope}/…`);
+  for (const [i, entry] of entries.entries()) {
+    const pageUrl = new URL(`${entry.slug}.json`, root).href;
+    try {
+      const res = await fetch(pageUrl, { headers: { Accept: "application/json" } });
+      if (!res.ok) { failures.push(`${entry.slug}: HTTP ${res.status}`); continue; }
+      const parsed = wiki.parsePage(await res.text());
+      if (!parsed.ok) { failures.push(`${entry.slug}: ${parsed.error}`); continue; }
+      const fail = wikiPut(wiki.wikiKey(scope, entry.slug), parsed.page, pageUrl);
+      if (fail) { failures.push(`${entry.slug}: ${fail}`); continue; }
+      ok++;
+      if (i % 5 === 0 || i === entries.length - 1) say(`  … ${i + 1}/${entries.length}`);
+    } catch (err) {
+      failures.push(`${entry.slug}: ${String(err)}`);
+    }
+  }
+
+  const hub = entries.find((e) => e.slug === "welcome-visitors") ?? entries[0];
+  const hubKey = wiki.wikiKey(scope, hub.slug);
+  say(`  📄 imported ${ok}/${entries.length} pages from ${site} as ${wiki.refOf(hubKey)}${ok ? ` — start with /wiki show ${hub.slug}` : ""}`);
+  if (failures.length) say(`  · ${failures.length} not imported: ${failures.slice(0, 5).join("; ")}${failures.length > 5 ? " …" : ""}`);
+  if (wikiStore.has(hubKey)) addWikiCard(hubKey);
+}
+
+
+/** Import fedWiki JSON into `scope` (an `ext-` site scope, or by default your own). */
+function importWikiText(text: string, scope?: string, source?: string): void {
+  const say = (t: string): void => addMessage("", t, "system");
+  const p = wiki.parsePage(text);
+  if (!p.ok) { say(`  ✗ wiki: ${p.error}`); return; }
+  const sc = scope ?? myWikiScope();
+  if (!sc) { say("  ✗ wiki: your identity is not ready yet"); return; }
+  const key = wiki.wikiKey(sc, wiki.asSlug(p.page.title) || "untitled");
+  const fail = wikiPut(key, p.page, source);
+  if (fail) { say(`  ✗ wiki: ${fail}`); return; }
+  say(`  📄 imported "${p.page.title}" as ${wiki.refOf(key)} — ${p.page.story.length} items, ${p.page.journal.length} journal entries${wiki.journalConsistent(p.page) ? "" : " (its journal does not replay to its story — kept as it came)"}`);
+  addWikiCard(key);
+}
+
+function pickWikiFile(): void {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".json,application/json";
+  input.addEventListener("change", () => {
+    const f = input.files?.[0];
+    if (f) void f.text().then((t) => importWikiText(t));
+  });
+  input.click();
+}
+
+/** `/wiki …` — returns nothing to broadcast: pages travel in their own signed envelopes. */
+function handleWikiCommand(arg: string): void {
+  const say = (t: string): void => addMessage("", t, "system");
+  const parts = arg.trim().split(/\s+/).filter(Boolean);
+  const sub = (parts[0] ?? "list").toLowerCase();
+  const rest = arg.trim().slice(parts[0]?.length ?? 0).trim();
+  const resolve = (ref: string): string | null => {
+    const r = wiki.resolveRef(wikiStore, ref, myWikiScope() ?? undefined);
+    if ("error" in r) { say(`  ✗ wiki: ${r.error}`); return null; }
+    return r.key;
+  };
+  const nth = (key: string, n: string): string | null => {
+    const page = wikiStore.get(key)!.page;
+    const i = Number(n);
+    if (!Number.isInteger(i) || i < 1 || i > page.story.length) { say(`  ✗ wiki: ${wiki.refOf(key)} has items 1–${page.story.length}`); return null; }
+    return page.story[i - 1].id;
+  };
+  const done = (r: { key: string; forked: boolean } | { error: string }, what: string): void => {
+    if ("error" in r) { say(`  ✗ wiki: ${r.error}`); return; }
+    say(`  📄 ${what} ${wiki.refOf(r.key)}${r.forked ? " (forked into your own voice — the original is unchanged)" : ""}`);
+  };
+  switch (sub) {
+    case "list": case "ls": {
+      if (!wikiStore.size) { say("no wiki pages in this room — /wiki new <title> or /wiki import <url>"); return; }
+      const slugs = [...new Set([...wikiStore.keys()].map((k) => wiki.splitKey(k)!.slug))].sort();
+      say(`wiki pages (${slugs.length}):`);
+      for (const slug of slugs) {
+        const vs = wiki.voicesOf(wikiStore.values(), slug);
+        say(`  ${vs[0].page.title} — ${vs.map((v) => wiki.voiceLabel(v)).join(" · ")}   /wiki show ${slug}`);
+      }
+      return;
+    }
+    case "new": case "create": {
+      const [title, ...paras] = rest.split("|").map((s) => s.trim());
+      if (!title) { say("usage: /wiki new <title> [| first paragraph | second …]"); return; }
+      const slug = wiki.asSlug(title);
+      if (!slug) { say("  ✗ wiki: that title has no letters or digits to make a page name from"); return; }
+      const key = wiki.wikiKey("canonical", slug);
+      if (wikiStore.has(key)) { say(`  ✗ wiki: ${wiki.refOf(key)} already exists — open it with /wiki show ${slug}, and edit to add your voice`); return; }
+      const fail = wikiPut(key, wiki.createPage(title, paras.filter(Boolean), { author: wikiAuthor() }));
+      if (fail) { say(`  ✗ wiki: ${fail}`); return; }
+      addWikiCard(key);
+      return;
+    }
+    case "show": case "open": {
+      if (!rest) { say("usage: /wiki show <page>"); return; }
+      const key = resolve(rest);
+      if (key) addWikiCard(key);
+      return;
+    }
+    case "voices": {
+      const r = wiki.parseWikiRef(rest);
+      const vs = r ? wiki.voicesOf(wikiStore.values(), r.slug) : [];
+      if (!vs.length) { say(`  ✗ wiki: no page ${rest}`); return; }
+      say(`voices on ${r!.slug}:`);
+      for (const v of vs) say(`  ${wiki.voiceLabel(v)} — ${wiki.refOf(v.key)} · ${v.page.story.length} items · ${new Date(v.at).toLocaleString()}`);
+      return;
+    }
+    case "add": {
+      const [ref, ...words] = rest.split(/\s+/);
+      const key = ref ? resolve(ref) : null;
+      if (!key) { if (!ref) say("usage: /wiki add <page> <text>"); return; }
+      if (!words.length) { say("usage: /wiki add <page> <text>"); return; }
+      done(wikiEdit(key, (p) => wiki.addItem(p, wiki.paragraph(words.join(" ")), undefined, { author: wikiAuthor() })), "added to");
+      return;
+    }
+    case "edit": {
+      const [ref, n, ...words] = rest.split(/\s+/);
+      const key = ref ? resolve(ref) : null;
+      if (!key || !n || !words.length) { if (!ref || !n || !words.length) say("usage: /wiki edit <page> <item #> <new text>"); return; }
+      const id = nth(key, n);
+      if (id) done(wikiEdit(key, (p) => wiki.editItem(p, id, words.join(" "), { author: wikiAuthor() })), "edited");
+      return;
+    }
+    case "remove": case "rm": {
+      const [ref, n] = rest.split(/\s+/);
+      const key = ref ? resolve(ref) : null;
+      if (!key || !n) { if (!ref || !n) say("usage: /wiki remove <page> <item #>"); return; }
+      const id = nth(key, n);
+      if (id) done(wikiEdit(key, (p) => wiki.removeItem(p, id, { author: wikiAuthor() })), "removed from");
+      return;
+    }
+    case "move": case "mv": {
+      const [ref, n, to] = rest.split(/\s+/);
+      const key = ref ? resolve(ref) : null;
+      if (!key || !n || !to) { if (!ref || !n || !to) say("usage: /wiki move <page> <item #> <to #>"); return; }
+      const id = nth(key, n);
+      if (id) done(wikiEdit(key, (p) => wiki.moveItem(p, id, Number(to) - 1, { author: wikiAuthor() })), "reordered");
+      return;
+    }
+    case "fork": {
+      const key = rest ? resolve(rest) : null;
+      if (!key) { if (!rest) say("usage: /wiki fork <page>"); return; }
+      const t = wikiEditTarget(key);
+      if ("error" in t) { say(`  ✗ wiki: ${t.error}`); return; }
+      if (!t.forked) { say(`  · ${wiki.refOf(t.key)} is already yours`); addWikiCard(t.key); return; }
+      const fail = wikiPut(t.key, t.page);
+      if (fail) { say(`  ✗ wiki: ${fail}`); return; }
+      addWikiCard(t.key);
+      return;
+    }
+    case "diff": {
+      const [x, y] = rest.split(/\s+/);
+      if (!x) { say("usage: /wiki diff <page> [other]  (one page: compared with its canonical version)"); return; }
+      const bKey = resolve(x);
+      if (!bKey) return;
+      const aKey = y ? resolve(y) : wiki.wikiKey("canonical", wiki.splitKey(bKey)!.slug);
+      if (!aKey) return;
+      if (aKey === bKey) { say("  · that is the same page — name a fork, e.g. /wiki diff mine/<slug>"); return; }
+      for (const l of wikiDiffLines(aKey, bKey)) say(l);
+      return;
+    }
+    case "propose": {
+      const key = resolve(rest ? (rest.includes("/") ? rest : `mine/${rest}`) : "");
+      if (!key) { if (!rest) say("usage: /wiki propose <page>  (proposes your own fork of it)"); return; }
+      const fail = proposeWikiFork(key);
+      say(fail ? `  ✗ wiki: ${fail}` : `  📄 proposed ${wiki.refOf(key)} — it needs ${wikiRuleText(wiki.requiredApprovals(wikiStore.get(wiki.wikiKey("canonical", wiki.splitKey(key)!.slug))))}`);
+      return;
+    }
+    case "proposals": {
+      const slug = rest ? wiki.parseWikiRef(rest)?.slug : undefined;
+      const ps = [...wikiProposals.values()].filter((p) => !slug || p.slug === slug).sort((a, b) => b.at - a.at);
+      if (!ps.length) { say(slug ? `no proposals on ${slug}` : "no wiki proposals in this room"); return; }
+      for (const p of ps.slice(0, 30)) {
+        const t = proposalTallyOf(p);
+        say(`  ${p.slug} — ${p.byLabel || "someone"}'s version · ✓${t?.approvals ?? 0} ✗${t?.rejections ?? 0} · ${t?.state ?? p.status}${t && t.state === "open" ? ` (${t.why})` : ""}`);
+      }
+      return;
+    }
+    case "approve": case "reject": case "withdraw": {
+      const r = wiki.parseWikiRef(rest);
+      if (!r) { say(`usage: /wiki ${sub} <page> [<name>]  — the proposal on that page (by <name> when there are several)`); return; }
+      const ps = openProposalsFor(r.slug).filter((p) => !r.scope || p.forkKey.startsWith(r.scope) || wiki.asSlug(p.byLabel) === wiki.asSlug(r.scope));
+      const mineOnly = sub === "withdraw" ? ps.filter((p) => p.anchor === dyncapState?.anchor) : ps.filter((p) => p.anchor !== dyncapState?.anchor);
+      if (!mineOnly.length) { say(`  ✗ wiki: no open proposal on ${r.slug}${sub === "withdraw" ? " of yours" : ""}`); return; }
+      if (mineOnly.length > 1) { say(`  ✗ wiki: ${mineOnly.length} proposals on ${r.slug} — name one: ${mineOnly.map((p) => `/wiki ${sub} ${p.forkKey}`).join(" · ")}`); return; }
+      const p = mineOnly[0];
+      const fail = sub === "withdraw" ? withdrawWikiProposal(p) : voteWikiProposal(p, sub);
+      say(fail ? `  ✗ wiki: ${fail}` : `  📄 ${sub === "withdraw" ? "withdrew" : sub === "approve" ? "approved" : "rejected"} ${p.byLabel ? `${p.byLabel}'s` : "the proposed"} version of ${p.slug} — ${proposalTallyOf(p)?.why ?? p.status}`);
+      return;
+    }
+    case "rule": case "approvals": {
+      const [ref, n] = rest.split(/\s+/);
+      const slug = ref ? wiki.parseWikiRef(ref)?.slug : undefined;
+      const canonKey = slug ? wiki.wikiKey("canonical", slug) : "";
+      const canon = canonKey ? wikiStore.get(canonKey) : undefined;
+      if (!canon) { say("usage: /wiki rule <page> [approvals]  — how many approvals (yours included) a proposed change needs"); return; }
+      if (!n) { say(`${slug}: a proposed change needs ${wikiRuleText(wiki.requiredApprovals(canon))}; the owner rejecting it, or ${wiki.DROP_MARGIN} more rejections than approvals, drops it`); return; }
+      const k = Number(n);
+      if (!Number.isInteger(k) || k < 1 || k > wiki.MAX_APPROVALS) { say(`  ✗ wiki: approvals is a whole number 1–${wiki.MAX_APPROVALS}`); return; }
+      if (!dyncapState || canon.anchor !== dyncapState.anchor) { say("  ✗ wiki: only the page's owner sets its rule"); return; }
+      const fail = wikiPut(canonKey, canon.page, undefined, k);
+      if (fail) { say(`  ✗ wiki: ${fail}`); return; }
+      say(`  📄 ${slug}: proposed changes now need ${k === 1 ? "only your approval" : `your approval and ${k} approvals in all`}, or ${wiki.othersRequired(k)} approvals from others`);
+      settleWikiProposals(slug!);
+      return;
+    }
+    case "import-site": {
+      if (!rest) { say("usage: /wiki import-site <site-or-sitemap-url>  — import every page the site's system/sitemap.json lists"); return; }
+      void importWikiSite(rest);
+      return;
+    }
+    case "import": {
+      if (!rest) { pickWikiFile(); return; }
+      if (rest.startsWith("{")) importWikiText(rest);
+      else void importWikiUrl(rest);
+      return;
+    }
+    case "export": {
+      const [ref, how] = rest.split(/\s+/);
+      const key = ref ? resolve(ref) : null;
+      if (!key) { if (!ref) say("usage: /wiki export <page> [copy]"); return; }
+      const e = wikiStore.get(key)!;
+      if (how === "copy") {
+        void navigator.clipboard?.writeText(wiki.serializePage(e.page)).then(
+          () => say(`  📋 copied ${wiki.refOf(key)} as fedWiki JSON`),
+          () => say("  ✗ this browser refused the clipboard — /wiki export without copy downloads it"));
+      } else {
+        downloadWikiJson(e);
+        say(`  📄 downloading ${wiki.splitKey(key)!.slug}.json — drop it on any fedWiki page to fork it there`);
+      }
+      return;
+    }
+    default:
+      say(`unknown /wiki subcommand '${sub}' — /help wiki`);
+  }
 }
 
 function addPollCard(poll: Poll): void {
@@ -10111,19 +13443,20 @@ function renderPolls(): void {
   if (!isUiActive()) return;
   pollCountEl.textContent = String(pollStore.size);
   pollListEl.innerHTML = "";
-  for (const poll of [...pollStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
+  for (const row of projectPollSidebar(pollStore.values(), myPeerId())) {
     const li = document.createElement("li");
-    const nb = Object.keys(poll.ballots).length;
-    li.className = "row-item";
-    li.style.cssText = "font-size:0.7rem;color:#aaa;padding:0.3rem 0;border-bottom:1px solid #1a1a1a;";
+    li.className = "row-item list-row";
     const label = document.createElement("span");
-    label.textContent = `${poll.status === "open" ? "●" : "✓"} ${poll.question.slice(0, 24)} (${poll.options.length}◦ ${nb}✓)`;
+    label.textContent = row.label;
     label.style.cursor = "pointer";
     label.style.flex = "1";
-    label.addEventListener("click", () => { msgInput.value = `/poll vote ${poll.id} `; msgInput.focus(); });
-    li.title = `${poll.method} · ${poll.options.map((o) => o.text).join(", ") || "no options yet"}`;
+    label.addEventListener("click", () => { msgInput.value = `/poll vote ${row.id} `; msgInput.focus(); });
+    li.title = row.title;
     li.appendChild(label);
-    appendRemoveBtn(li, poll.creator === myPeerId() ? "retract this poll for everyone" : "hide this poll from your view", () => forgetPoll(poll));
+    appendRemoveBtn(li, row.removeTitle, () => {
+      const poll = pollStore.get(row.id);
+      if (poll) forgetPoll(poll);
+    });
     pollListEl.appendChild(li);
   }
 }
@@ -10156,28 +13489,41 @@ function findGroup(arg: string): Group | null {
 
 // Delegation-resolved effective weights for a group's issue poll (members only).
 // Uses the per-issue delegation map (topic overrides global) for `issue`.
+function groupPoll(poll: Poll): { group: Group; issue: Issue } | undefined {
+  for (const group of groupStore.values()) {
+    const issue = group.issues.find(i => i.pollId === poll.id);
+    if (issue) return { group, issue };
+  }
+}
+
+function currentGroupWeights(poll: Poll): Record<string, number> | undefined {
+  const linked = groupPoll(poll);
+  return linked ? govWeights(linked.group, linked.issue, poll) : undefined;
+}
+
+function syncedGroupWeights(value: unknown): Record<string, number> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return Object.fromEntries(Object.entries(value).filter(([, weight]) =>
+    typeof weight === "number" && Number.isFinite(weight) && weight >= 0));
+}
+
 function govWeights(g: Group, issue: Issue, poll: Poll): Record<string, number> {
   const members = Object.keys(g.members);
   const deleg = delegationMapFor(g, issue.id);
-  const direct = new Set(members.filter((p) => (poll.ballots[p]?.length ?? 0) > 0));
+  const direct = new Set(members.filter(p =>
+    (poll.ballots[p]?.length ?? 0) > 0 && g.members[p].admission === poll.ballotAdmissions?.[p]));
   // Trust-weighted liquid democracy: a member carries 1 + the affirmative trust
   // others place in them (flat 1 each when no ratings exist → plain one-vote).
   return resolveWeights(members, deleg, direct, trustWeightsFor(g)).weightByVoter;
 }
 
 function createGroup(name: string): Group {
-  const id = `grp-${myPeerId().slice(-4)}-${Date.now().toString(36)}`;
-  const me = myPeerId(); const label = govLabel();
-  // Stamp the creator's own anchor. A peerId is per-tab and can change — a new
-  // lease, a cleared storage, a /login in another browser — while the anchor is
-  // the durable identity. Without it `memberKeyFor` has nothing to fall back on,
-  // so a creator whose peerId moved stopped being recognised as a member at all
-  // and lost admin of their own group with no way to get it back.
-  const anchor = dyncapState?.anchor;
-  const g: Group = { id, name, creator: me, creatorLabel: label, createdAt: Date.now(),
-    members: { [me]: { peerId: me, role: "admin", label, at: Date.now(), ...(anchor ? { anchor } : {}) } }, delegations: {}, issues: [] };
-  groupStore.set(id, g); saveGroups(); renderGroups();
-  signedBroadcast({ kind: "group-open", id, name, creatorLabel: label, createdAt: g.createdAt });
+  const me = myPeerId();
+  const g = createSignedGroup(activeRoom.roomId, dyncapState!.seed, me, govLabel().slice(0, 128), name);
+  g.members[me].anchor = dyncapState!.anchor;
+  groupStore.set(g.id, g); saveGroups(); renderGroups();
+  signedBroadcast({ kind: "group-open", id: g.id, name: g.name, creatorLabel: g.creatorLabel,
+    createdAt: g.createdAt, root: g.membership!.root });
   return g;
 }
 
@@ -10204,36 +13550,123 @@ function whoIsAdmin(g: Group, meId: string, meAnchor: string | undefined,
   }
 }
 
-function govSetMember(g: Group, peerId: string, role: Role, label: string): void {
-  // Carry whatever durable identity we already have for them: their own
-  // verified dyncap anchor if this browser has seen one, or an anchor already
-  // on record. See createGroup for why a member record without one is a member
-  // who can silently stop being one.
-  const anchor = dyncapChains.get(peerId)?.anchor ?? g.members[peerId]?.anchor;
-  g.members[peerId] = { peerId, role, label, at: Date.now(), ...(anchor ? { anchor } : {}) };
-  saveGroups(); renderGroups(); refreshGroupCard(g);
-  signedBroadcast({ kind: "group-member", groupId: g.id, peerId, role, label });
+function announceGroupIdentity(ctx: RoomContext, to?: string): void {
+  if (!dyncapState || !ctx.qpeer) return;
+  const who = ctx.qpeer.peerId;
+  const signer = membershipSigner(ctx.roomId, dyncapState.seed);
+  ctx.groupPeerKeys.set(who, signer.author);
+  for (const group of ctx.groupStore.values()) {
+    const slot = Object.values(group.members).find(member => member.roomKey === signer.author);
+    if (slot && slot.peerId !== who && !group.members[who]) {
+      rekeyMember(group, slot.peerId, who);
+      refreshMembership(group);
+    } else if (bindMembershipPeer(group, who, signer.author)) refreshMembership(group);
+  }
+  const message = { kind: "gov-identity", record: signer.sign({ kind: "peer", peer: who }) };
+  if (to) ctx.qpeer.send(to, message);
+  else ctx.qpeer.broadcast(message);
 }
-function govRemoveMember(g: Group, peerId: string): void {
-  delete g.members[peerId]; delete g.delegations[peerId];
+
+function refreshMembership(g: Group): void {
   saveGroups(); renderGroups(); refreshGroupCard(g);
-  signedBroadcast({ kind: "group-member", groupId: g.id, peerId, remove: true });
+  for (const issue of g.issues) refreshIssueCard(g, issue);
+}
+
+function handleGroupMembership(g: Group, args: string[], say: (s: string) => void): void {
+  if (!dyncapState) { say("Wait for your room identity to load."); return; }
+  const ctx = activeRoom;
+  const me = myPeerId();
+  const signer = membershipSigner(ctx.roomId, dyncapState.seed);
+  const oldSeat = memberKeyFor(g, me, dyncapState.anchor);
+  if (oldSeat) bindMembershipPeer(g, oldSeat, signer.author);
+  const state = nextMembershipAction(g, signer.author);
+  const common = { group: g.id, seq: state.seq };
+  const apply = (event: MembershipEvent, result: string) => {
+    const record = signer.sign(event);
+    if (!mergeMembership(g, ctx.roomId, [record])) { say("This membership action is no longer available."); return; }
+    if (!g.membership?.records.some(r => r.signature === record.signature)) {
+      refreshMembership(g);
+      say("Membership evidence retained, but this action has not been admitted."); return;
+    }
+    if (event.op === "accept") {
+      const current = Object.values(g.members).find(m => m.roomKey === signer.author);
+      if (current && !g.members[me]) rekeyMember(g, current.peerId, me);
+      if (g.members[me]) g.members[me].anchor = dyncapState?.anchor;
+    }
+    ctx.qpeer?.broadcast({ kind: "group-membership", groupId: g.id,
+      ...(g.membership?.root ? { root: g.membership.root } : {}), records: [record] });
+    refreshMembership(g);
+    say(result);
+  };
+  const op = (args[0] ?? "list").toLowerCase();
+  if (op === "invite" || op === "add" || op === "remove") {
+    if (!isAdmin(g, me, dyncapState.anchor)) { say("Only a current admin can manage invitations or remove a member."); return; }
+    const target = args[1] && (g.members[args[1]] ? args[1] : findPeerByName(args[1]));
+    const key = target ? ctx.groupPeerKeys.get(target) ?? g.members[target]?.roomKey : undefined;
+    if (!target || !key || target === me) { say("Choose another peer whose room identity has connected."); return; }
+    if (op === "remove") {
+      if (target === g.creator) { say("The group creator can leave under their own signature."); return; }
+      apply({ ...common, op, target: key }, "Removed " + peerLabel(target) + ".");
+    } else {
+      const role: Role = args[2]?.toLowerCase() === "admin" ? "admin" : "member";
+      apply({ ...common, op: "invite", target: key, peer: target, label: peerLabel(target).slice(0, 128),
+        role, after: state.departed(key) }, "Invited " + peerLabel(target) + " as " + role + ". They choose whether to join.");
+    }
+    return;
+  }
+  if (op === "accept" || op === "decline") {
+    const token = args[1];
+    const offers = token ? state.pending.filter(offer => offer.signature.startsWith(token.toLowerCase())) : state.pending;
+    if (offers.length !== 1) { say("Use /gov member list and choose a pending invitation by its displayed ID."); return; }
+    apply({ ...common, op, invite: offers[0].signature },
+      op === "accept" ? "Joined as " + offers[0].data.role + "." : "Declined the invitation.");
+    if (op === "accept") announceGroupIdentity(ctx);
+    return;
+  }
+  if (op === "succeed") {
+    const policy = state.succession;
+    if (!policy || !oldSeat || g.members[oldSeat]?.roomKey !== signer.author) {
+      say("Succession requires an admin-free group with at least two signed active seats."); return;
+    }
+    const target = args[1] && (g.members[args[1]] ? args[1] : findPeerByName(args[1]));
+    const key = target ? g.members[target]?.roomKey : undefined;
+    if (!key) { say("Choose an active signed member (the nominee must also vote)."); return; }
+    apply({...common,op:"succeed",target:key,snapshot:policy.snapshot},
+      "Recorded succession vote. Promotion requires " + policy.threshold + " distinct active members, including the nominee.");
+    return;
+  }
+  if (op === "leave" || op === "exit") {
+    if (!oldSeat || g.members[oldSeat]?.roomKey !== signer.author) { say("You have no active seat in this group."); return; }
+    const lastAdmin = isAdmin(g, me, dyncapState.anchor) && !Object.values(g.members)
+      .some(m => m.roomKey !== signer.author && isAdmin(g, m.peerId));
+    apply({ ...common, op: "exit" }, lastAdmin
+      ? "Left the group and withdrew its live delegations. Admissions are paused; active signed members can vote with /gov member succeed <peer>."
+      : "Left the group and withdrew its live delegations.");
+    return;
+  }
+  for (const m of Object.values(g.members)) say((m.role === "admin" ? "Admin: " : "Member: ") + m.label);
+  for (const offer of state.pending) say("Invitation " + offer.signature.slice(0, 12) + " as " + offer.data.role);
+  say("/gov member invite <peer> [admin] | accept [invitation] | decline [invitation] | leave | succeed <peer>");
 }
 // Set/clear your delegate. With `issueId`, it's a per-issue delegate that
 // overrides your global one for that issue only; without, it's the global one.
 function govSetDelegate(g: Group, delegate: string | null, issueId?: string): void {
   const me = myPeerId();
+  const fromAdmission = g.members[me]?.admission;
+  const toAdmission = delegate ? g.members[delegate]?.admission : undefined;
+  const entry = delegate ? { delegate, at: Date.now(), fromAdmission, toAdmission } : null;
   if (issueId) {
     g.topicDelegations ??= {};
     const m = (g.topicDelegations[issueId] ??= {});
-    if (delegate === null) delete m[me]; else m[me] = { delegate, at: Date.now() };
+    if (!entry) delete m[me]; else m[me] = entry;
     if (Object.keys(m).length === 0) delete g.topicDelegations[issueId];
   } else {
-    if (delegate === null) delete g.delegations[me];
-    else g.delegations[me] = { delegate, at: Date.now() };
+    if (!entry) delete g.delegations[me];
+    else g.delegations[me] = entry;
   }
   saveGroups(); renderGroups(); refreshGroupCard(g);
-  signedBroadcast({ kind: "gov-delegate", groupId: g.id, delegator: me, delegate, ...(issueId ? { issueId } : {}) });
+  signedBroadcast({ kind: "gov-delegate", groupId: g.id, delegator: me, delegate,
+    ...(fromAdmission ? { fromAdmission } : {}), ...(toAdmission ? { toAdmission } : {}), ...(issueId ? { issueId } : {}) });
 }
 // Set/clear your affirmative-trust rating for another member (the RGOV liquid-
 // trust extension). rating 0 clears. Self-signed — you set only your own row.
@@ -10276,7 +13709,7 @@ function reconcileGroups(peerId: string, anchor?: string): boolean {
     const cur = g.members[peerId];
     if (cur) { if (cur.anchor !== anchor) { cur.anchor = anchor; changed = true; } continue; }
     const oldKey = Object.keys(g.members).find((k) => g.members[k].anchor === anchor);
-    if (oldKey) { rekeyMember(g, oldKey, peerId); g.members[peerId].anchor = anchor; changed = true; }
+    if (oldKey && (!g.members[oldKey].roomKey || activeRoom.groupPeerKeys.get(peerId) === g.members[oldKey].roomKey)) { rekeyMember(g, oldKey, peerId); g.members[peerId].anchor = anchor; changed = true; }
   }
   if (changed) { saveGroups(); renderGroups(); }
   return changed;
@@ -10312,7 +13745,7 @@ function govOpenVote(g: Group, issue: Issue, method: PollMethod, optionTexts: st
   signedBroadcast({ kind: "group-vote", groupId: g.id, issueId: issue.id, pollId: poll.id });
 }
 function forgetGroup(g: Group): void {
-  const mine = g.creator === myPeerId();
+  const mine = g.creator === myPeerId() && isAdmin(g, myPeerId());
   markRetracted("group", g.id);
   groupStore.delete(g.id);
   saveGroups(); renderGroups();
@@ -10328,7 +13761,7 @@ function issueResultText(g: Group, issue: Issue): string {
   const poll = pollStore.get(issue.pollId);
   if (!poll) return "vote pending sync";
   const weights = govWeights(g, issue, poll);
-  const res = tally(poll, weights);
+  const res = poll.status === "closed" && poll.groupWeights && poll.result ? poll.result : tally(poll, weights);
   const verb = poll.status === "closed" ? "winner" : "leading";
   return `${verb}: ${summarizeWinners(poll, res).replace(/^.*?: /, "")} · ${res.totalBallots} weight`;
 }
@@ -10396,10 +13829,23 @@ function buildGroupCard(g: Group): HTMLElement {
       c.addEventListener("click", () => govSetCensure(g, m.peerId, !censured));
       row.appendChild(c);
     }
-    if (admin && m.peerId !== g.creator) appendRemoveBtn(row, "remove member", () => govRemoveMember(g, m.peerId));
+    if (admin && m.peerId !== g.creator && m.peerId !== me && m.roomKey) {
+      appendRemoveBtn(row, "remove member", () => {
+        setFocusedGroup(g.id);
+        handleGroupMembership(g, ["remove", m.peerId], text => addMessage("", text, "system"));
+      });
+    }
     card.appendChild(row);
   }
   if (member) {
+    const leave = document.createElement("button");
+    leave.className = "poll-ctlbtn";
+    leave.textContent = "Leave group";
+    leave.addEventListener("click", () => {
+      setFocusedGroup(g.id);
+      handleGroupMembership(g, ["leave"], text => addMessage("", text, "system"));
+    });
+    card.appendChild(leave);
     const note = document.createElement("div"); note.className = "poll-you";
     note.textContent = myDelegate ? `your vote flows to ${memberLabel(g, myDelegate)} unless you vote` : "you vote directly (no delegate set)";
     card.appendChild(note);
@@ -10444,7 +13890,7 @@ function buildGroupCard(g: Group): HTMLElement {
   if (g.uri) {
     const u = document.createElement("div");
     u.className = "poll-you";
-    u.textContent = `📇 on chain: ${g.uri}`;
+    u.textContent = `📇 on chain (local annotation): ${g.uri}`;
     u.title = "click to read the record back from the node";
     u.style.cursor = "pointer";
     u.addEventListener("click", () => { prefill(`/rholang read ${g.uri}`); });
@@ -10474,8 +13920,8 @@ function buildGroupCard(g: Group): HTMLElement {
     ctrls.appendChild(t);
   }
   if (admin) {
-    const am = document.createElement("button"); am.className = "poll-ctlbtn"; am.textContent = "+ member";
-    am.addEventListener("click", () => prefill("/gov member add "));
+    const am = document.createElement("button"); am.className = "poll-ctlbtn"; am.textContent = "Invite member";
+    am.addEventListener("click", () => prefill("/gov member invite "));
     ctrls.appendChild(am);
   }
   if (member) {
@@ -10632,16 +14078,38 @@ function renderMacros(): void {
     appendRemoveBtn(li, def.author === myPeerId() ? "retract this command" : "hide from your view", () => forgetMacro(def.name));
     macroListEl.appendChild(li);
   }
+  macroListEl.closest("[data-feature]")?.setAttribute("data-has-content", macroStore.size ? "true" : "false");
+  syncFeatureVisibility();
+}
+
+/**
+ * The focused group's delegated-vote summary. A delegation is a real capability
+ * arrangement, not a UI setting — the pack only makes it visible.
+ */
+function renderDelegationSummary(): void {
+  const el = document.getElementById("delegation-summary");
+  if (!el) return;
+  const g = focusedGroup ? groupStore.get(focusedGroup) : null;
+  if (!g) { el.textContent = ""; return; }
+  const me = myPeerId();
+  const delegatesTo = g.delegations[me]?.delegate;
+  const delegators = Object.entries(g.delegations)
+    .filter(([, d]) => d.delegate === me)
+    .map(([id]) => memberLabel(g, id));
+  const parts: string[] = [];
+  if (delegators.length) parts.push(`Delegated to you: ${delegators.join(", ")}`);
+  if (delegatesTo) parts.push(`You delegate to ${memberLabel(g, delegatesTo)}`);
+  el.textContent = parts.join(" · ");
 }
 
 function renderGroups(): void {
   if (!isUiActive() || !govListEl || !govCountEl) return;
+  refreshSuccessPanel();
   govCountEl.textContent = String(groupStore.size);
   govListEl.innerHTML = "";
   for (const g of [...groupStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
     const li = document.createElement("li");
-    li.className = "row-item";
-    li.style.cssText = "font-size:0.7rem;color:#aaa;padding:0.3rem 0;border-bottom:1px solid #1a1a1a;";
+    li.className = "row-item list-row";
     const label = document.createElement("span");
     label.style.cursor = "pointer"; label.style.flex = "1";
     const open = g.issues.filter((i) => i.status === "open" && i.pollId).length;
@@ -10652,6 +14120,9 @@ function renderGroups(): void {
     appendRemoveBtn(li, g.creator === myPeerId() ? "disband this group" : "hide from your view", () => forgetGroup(g));
     govListEl.appendChild(li);
   }
+  govListEl.closest("[data-feature]")?.setAttribute("data-has-content", groupStore.size ? "true" : "false");
+  renderDelegationSummary();
+  syncFeatureVisibility();
 }
 
 // ---------------------------------------------------------------------------
@@ -10679,10 +14150,17 @@ declare const __APP_VERSION__: string;
 declare const __APP_BUILD__: string;
 
 async function init(): Promise<void> {
+  // Move any legacy plaintext deploy key into the locked signing authority
+  // before commands can read the config.
+  await migrateLegacyConfig();
   // Which build you are looking at, in the corner where nothing else wants the
   // space. A bug report that names a version is worth several that do not.
   if (appVersionEl) appVersionEl.textContent = `version ${__APP_VERSION__} · build ${__APP_BUILD__}`;
   const roomId = getRoomId();
+  // An invite link names the room it opens; take that before the hash is
+  // rewritten (and the cap hidden) below.
+  const inviteNote = adoptInviteName(roomId, nameFromInvite(window.location.href));
+  ensureRoomNamed(roomId);
 
   // The URL-hash room is the first joined room and becomes the active one.
   const firstRoom = createRoom(roomId);
@@ -10742,7 +14220,7 @@ async function init(): Promise<void> {
     myName = myNameEl.value.trim();
     localStorage.setItem("qos-name", myName);
     renderPeers();
-    if (qpeer) signedBroadcast({ kind: "name", name: myName });
+    if (qpeer) signedBroadcast({ kind: "name", name: myName, qosRecovery: 1 });
   });
 
   await loadZfa();
@@ -10751,7 +14229,6 @@ async function init(): Promise<void> {
   loadLibrary();
   renderLibrary();
   loadNotes();
-  loadPolls();
   loadGroups();
   loadMacros();
 
@@ -10774,9 +14251,29 @@ async function init(): Promise<void> {
   renderLemmas();
   renderLibrary();
   renderNotes();
+  renderPolls();
 
-  // The tab-add button prompts for a cap:room:… URL or token.
-  tabAddBtn.addEventListener("click", () => promptJoinRoom());
+  // The tab-add button opens the add-room menu: mint a fresh room or join one.
+  tabAddBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setTabMenuOpen(tabMenuEl.hidden);
+  });
+  tabNewBtn.addEventListener("click", () => { setTabMenuOpen(false); void newRoomTab(); });
+  // Editing the address bar's #/slug, or pasting an invite link into this tab,
+  // changes only the hash — no reload — so the switch has to be done here.
+  window.addEventListener("hashchange", onRoomHashChange);
+  if (inviteNote) addMessage("", inviteNote, "system");
+  if (pendingRoomNotice) { addMessage("", pendingRoomNotice, "system"); pendingRoomNotice = null; }
+  tabJoinBtn.addEventListener("click", () => { setTabMenuOpen(false); void joinRoomDialog(); });
+  document.addEventListener("click", (e) => {
+    if (tabMenuEl.hidden) return;
+    const target = e.target as Element | null;
+    if (target?.closest?.(".tab-add-wrap")) return;
+    setTabMenuOpen(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !tabMenuEl.hidden) setTabMenuOpen(false);
+  });
 
   const cap = generateCapability("peer");
   myIdEl.textContent = cap;
@@ -10865,6 +14362,9 @@ async function init(): Promise<void> {
   } else {
     showWelcome();
   }
+  // After the restore, so the line is painted once: a Decide-together invite
+  // explains the flow in place of the general welcome.
+  if (presetNote) { addMessage("", presetNote, "system"); presetNote = null; }
 }
 
 /**

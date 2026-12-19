@@ -7,12 +7,18 @@ delegated voting — using quantum-os's own primitives, rather than running rgov
 delegate their vote, delegation flows transitively, and a non-voter's weight is
 cast by their delegate.
 
-This is the same ZFA substrate as everything else: dyncap-signed envelopes plus a
+This is the same ZFA substrate as everything else: dyncap-attributed envelopes plus a
 **deterministic, joiner-local tally** (every peer resolves the same delegation
 graph from the signed delegations + ballots it holds — no central counter). See
 [`Group_Decisions.md`](Group_Decisions.md) for the broader family of decision
 processes and [`Group_Decisions_Demo.md`](https://github.com/rhovision-org/quantum-logical-framework/blob/main/Group_Decisions_Demo.md)
 for a worked multi-peer walkthrough.
+
+The [voluntary collective intelligence charter](docs/collective-intelligence.md)
+sets the terms for participation, revocation, dissent and exit in groups and rooms.
+[Governance layers](docs/governance-layers.md) separates what stays rigid (integrity)
+from what each group chooses (quorums, deadlines, forecasts), lists the team's working
+norms, and records the open decisions awaiting concurrence.
 
 Membership, delegation, trust, censure, and vote tallying are all **off-chain**
 — a group and its liquid-democracy graph exist entirely as signed state its own
@@ -38,7 +44,7 @@ stakeholders through interlinked autonomous teams.
 | RGOV principle | How quantum-os realizes it |
 |---|---|
 | **Liquid democracy** (affirmative trust delegation) | `/gov delegate` — standing, transitive, revocable; direct vote overrides |
-| **Self-governance by peer-to-peer agreements** | dyncap-signed envelopes; each group sets its own roster, delegates, currencies — no central authority |
+| **Self-governance by peer-to-peer agreements** | dyncap-attributed envelopes; each group sets its own roster, delegates, currencies — no central authority |
 | **Exchange of capabilities (property)** | unforgeable capability tokens (`/cap`/`/grant`), `/note` currencies (treasury, kudos) |
 | **Asset pools** — budgets, crowdfunds, staking | `/gov treasury`; *"budgets awarded to teams divided how they decide"* = sub-group autonomy |
 | **Chat channels distributing communications & capabilities** | `/channel`, `/gov say` (membership-scoped) |
@@ -128,7 +134,7 @@ at the admins** (`level = 5`). A rating `v` from rater `r` confers
 `min(v, level(r) − 1)` on the ratee — **strictly below the rater's own level** —
 and a member's level is the highest conferred on them, computed as a deterministic
 least fixed point (a monotone relaxation every peer reproduces from the signed
-`gov-trust` envelopes it holds). Ratings are self-signed (you set only your own
+`gov-trust` envelopes it holds). Ratings are self-attributed (you set only your own
 outgoing ratings, like delegation); self-ratings and non-member ratings are ignored.
 
 Because each hop *strictly decreases*, **two untrusted members cannot bootstrap
@@ -159,7 +165,7 @@ admin.** A lone admin's censure is one vote short of the floor of 2; and because
 disagreeing admin is counted in the eligible *body* (the quorum denominator) but
 not in the censuring *set*, **a quorum of the others discredits over that admin's
 objection** — admin opinion carries no veto and no unilateral power here. Censures
-are self-signed (`gov-censure`), so a member below `m`'s standing can record one
+are self-attributed (`gov-censure`), so a member below `m`'s standing can record one
 but it is not counted toward the quorum.
 
 Example: members A, B, C; B delegates A; C delegates B. If only **A** votes, A
@@ -177,36 +183,61 @@ clicking it in the Governance sidebar, or implicitly when there's only one group
 | Command | Effect |
 |---|---|
 | `/gov new <name>` | Create a group (you become admin); focus + show its card |
-| `/gov claim` | Re-attach an **orphaned** group to this identity. A peerId is per-tab and can change; a member record written before anchors were stamped carries no durable identity, so a creator whose peerId moved could lose admin of their own group with no way back. Gated on the group having **at most one member** — not a permission check but a situation in which the question does not arise: either the sole record is this identity under an old peerId, or the group is empty, and there is nobody a claim could take anything from. A group with two members is somebody else's to grant, and `member add` is how they grant it |
+| `/gov claim` | Re-attach an **orphaned** group to this identity. A peerId is per-tab and can change; a member record written before anchors were stamped carries no durable identity, so a creator whose peerId moved could lose admin of their own group with no way back. Gated on the group having **at most one member** — not a permission check but a situation in which the question does not arise: either the sole record is this identity under an old peerId, or the group is empty, and there is nobody a claim could take anything from. A group with two members is somebody else's to grant, and `member invite` is how they offer a seat |
 | `/gov show <name>` · `/gov list` | Focus + render a group / list all groups |
-| `/gov member add <peer> [admin]` · `member remove <peer>` | Manage roster (admin only); membership is capability-backed |
+| `/gov member invite <peer> [admin]` · `member remove <peer>` | A current admin offers a seat or removes a member. `member add` is an alias for invite. |
+| `/gov member list` · `member accept [id]` · `member decline [id]` | View your pending offers and sign your own reply. Supply the displayed invitation ID when several are pending. |
+| `/gov member leave` | Leave this group under your own signature, even when the inviting admin is away. |
 | `/gov issue <title>` · `/gov issue list` | Record / list issues to decide. Each issue gets its own **issue card** (title, group, weighted result, open-vote/vote) that persists in the transcript and replays on reload, like a poll card |
 | `/gov delegate <member> [on <issue>]` · `/gov undelegate [on <issue>]` | Set / clear your **standing delegate**, or a **per-issue** delegate that overrides it for one issue |
-| `/gov trust <member> <0–5>` | Set / clear (`0`) your **affirmative trust rating** of a member; confers a level **below your own**, raising their base voting weight (liquid *trust*). Self-signed |
-| `/gov censure <member>` · `/gov uncensure <member>` | Flag / unflag a member for **undeserved trust**; a **⅔ quorum** of eligible censurers (min 2, even over an admin) discredits them and **slashes their vouchers** (accountability). Self-signed |
+| `/gov trust <member> <0–5>` | Set / clear (`0`) your **affirmative trust rating** of a member; confers a level **below your own**, raising their base voting weight (liquid *trust*). Self-attributed |
+| `/gov censure <member>` · `/gov uncensure <member>` | Flag / unflag a member for **undeserved trust**; a **⅔ quorum** of eligible censurers (min 2, even over an admin) discredits them and **slashes their vouchers** (accountability). Self-attributed |
 | `/gov vote <issue> \| opt1, opt2 [ranked]` | Open a poll bound to the issue (find-or-create the issue) |
 | `/gov treasury declare \| grant <member> <n> \| balance` | Group funds — a per-group `/note` currency (admin declares + funds; balances are bearer-private) |
 | `/gov kudos <member> <n> \| balance` | Award reputation — a per-group kudos `/note` currency (admin issues; members re-gift what they hold) |
 | `/gov say <message>` | Post to the group's inbox — a `group-msg` only fellow members see |
 | `/gov status` | Group overview: members, delegations, issue results |
-| `/forget group <name>` | Disband (creator) / hide (others) — tombstoned, dyncap-signed |
+| `/forget group <name>` | Disband (creator) / hide (others) — tombstoned, dyncap-attributed |
+
+### Membership and succession
+
+For a new group, the creator signs its founding seat. Every other seat starts
+with an invitation addressed to a room signing key and takes effect when that
+peer signs acceptance. Declining closes that invitation without taking a seat.
+The creator can invite a willing member as an admin. Have that member accept
+the promotion before the creator leaves. A last admin can always leave.
+Admissions pause in a group with no current admin; ordinary cooperation does
+not require an admin. For signed seats, `/gov member succeed <peer>` records a
+vote bound to the exact active membership and admission receipts. The candidate
+policy uses distinct active members, ceil(2N/3) with a minimum of two, including
+the nominee's own vote. Prior-seat votes cannot carry over a membership change.
+This uses the existing signed-record format and remains conditional on the
+security architecture review in #388 and confirmation of the candidate quorum
+policy in #103; no one-member or legacy-roster automatic promotion is added.
+`/gov claim` applies only to groups still using the legacy roster.
+
+Leaving withdraws every live standing and issue-specific delegation to or from
+that seat, and removes its weight from open group votes. Signed membership
+receipts and recorded ballots are kept. Closed group votes retain the weights
+at closure. Reconnecting with the same room signing key retains the departure.
+Returning to the group requires a fresh invitation and acceptance, followed
+by fresh delegations and a fresh ballot to participate in an existing open vote.
+Existing groups carry their previously shared roster into the first signed
+membership change.
 
 The **group card** (sidebar → click) shows members with roles and their delegate,
 each member's **trust weight** `[wt N]` and a `⚠` on any discredited member, a
 "your vote flows to … unless you vote" note, each issue's **weighted** leader/
 winner, and per-member controls — **delegate**, a **trust** dropdown (confer a
 level 0…*below your own*), and a **censure** toggle — plus buttons to open a vote,
-vote, add a member / issue, set up treasury, or disband.
+vote, invite or leave, add an issue, set up treasury, or disband.
 
-Wire envelopes (all dyncap-signed, synced on join via `sync-gov`, tombstone-aware):
-`group-open`, `group-member` (admin-gated), `group-issue`, `group-vote`,
-`gov-delegate`, `gov-trust`, `gov-censure` (all self-signed — only you set
-your own delegate / trust ratings / censures), and `gov-vault` (a member's
-password-encrypted identity for `/login <handle>` recovery — self-signed,
-first-write-wins by handle; see [Security](SECURITY.md)). Votes themselves are
-plain `/poll` envelopes. The headless memory daemon persists `group-*` and the
-member `anchor` / `vaults` fields, so membership and recovery survive when every
-browser leaves.
+The founding seat, identity proofs and membership changes carry standalone
+room signatures, including when conveyed in `sync-gov`. Ordinary group
+envelopes use existing dyncap attribution. Ballots for group issues use the
+`poll-ballot` envelope and identify the voter's accepted seat. The room-memory
+daemon persists the signed receipts along with the group and its recovery
+vaults when every browser disconnects.
 
 ---
 
@@ -219,7 +250,10 @@ The quantum-os equivalent over a P2P room (cast: A admin, B, C, D):
 ```
 A> /gov new Stewards
 ·  🏛 created group "Stewards" — you are admin.
-A> /gov member add Bob          ·  /gov member add Carol     ·  /gov member add Dave
+A> /gov member invite Bob       ·  /gov member invite Carol  ·  /gov member invite Dave
+B> /gov member accept
+C> /gov member accept
+D> /gov member accept
 A> /gov issue Adopt the new logo
 B> /gov delegate Alice          ·  (B's vote will flow to Alice unless B votes)
 C> /gov delegate Bob            ·  (C → Bob → Alice, transitively)
@@ -273,12 +307,12 @@ has the measurements.
 **Push is per-member by construction, not by policy.** `delegate`, `rate` and `censure` are `self`
 verbs on the contract: the caller's identity is *derived* inside it from their deployer id, so an
 admin cannot write a member's row and a member needs no admin to write their own. That is the same
-rule the room already follows for `gov-delegate`/`gov-trust`/`gov-censure` — self-signed only —
+rule the room already follows for `gov-delegate`/`gov-trust`/`gov-censure` — self-attributed only —
 arriving at the chain by a different road.
 
 **A member has to publish a chain address first.** The contracts key every row by REV address; a
 room knows peerIds and dyncap anchors. So `/gov chain push` publishes yours to the group as a
-self-signed `gov-chain` envelope, and skips — out loud — any delegation or rating whose *target*
+self-attributed `gov-chain` envelope, and skips — out loud — any delegation or rating whose *target*
 has not published one. Nothing is guessed: a delegation pointed at the wrong address would be a
 silent misdirection of a vote.
 
@@ -313,11 +347,11 @@ every browser leaves; it also honors a creator's group disband (`retract` /
 tombstone) and won't resurrect it.
 
 **Phase 2d (shipped):** **trust-rating weights + accountability** — the RGOV
-liquid-*trust* extension. `/gov trust <member> <0–5>` (self-signed `gov-trust`)
+liquid-*trust* extension. `/gov trust <member> <0–5>` (self-attributed `gov-trust`)
 confers a trust level **below the rater's own** in an admin-rooted hierarchy
 (`trustLevels`); base voting weight is `1 + level`, fed into the same
 deterministic `resolveWeights` tally. **Accountability:** `/gov censure <member>`
-(self-signed `gov-censure`) flags undeserved trust; a **⅔ quorum of eligible
+(self-attributed `gov-censure`) flags undeserved trust; a **⅔ quorum of eligible
 censurers (min 2)** discredits the target and **slashes their vouchers** by the
 level they staked (phase 2 of `trustLevels`) — no single member, admin included,
 acts alone, and a disagreeing admin can't block a real quorum. Opt-in and
