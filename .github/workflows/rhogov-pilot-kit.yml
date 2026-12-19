@@ -6,7 +6,7 @@ on:
       - 'scripts/rhogov-pilot-kit/**'
       - '.github/workflows/rhogov-pilot-kit.yml'
   push:
-    branches: [main, work]
+    branches: [main]
     paths:
       - 'scripts/rhogov-pilot-kit/**'
       - '.github/workflows/rhogov-pilot-kit.yml'
