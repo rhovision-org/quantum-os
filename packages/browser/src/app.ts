@@ -1228,12 +1228,15 @@ function qosCommandFor(ctx: RoomContext): QosCommand | null {
   if (!dyncapState) return null;
   const existing = qosCommands.get(ctx.roomId);
   if (existing) return existing;
+  const journalAnchor=dyncapState.anchor;
   const journalScope=Array.from(sha256(new TextEncoder().encode(ctx.roomId)),b=>b.toString(16).padStart(2,"0")).join("");
-  const journalKey="qos-journal-v1:"+dyncapState.anchor+":"+journalScope;
+  const journalKey="qos-journal-v1:"+journalAnchor+":"+journalScope;
   // The room-scoped origin-private byte cache is independent of the journal.
   const volatileCache=new RoomByteCache();
   const cmd = new QosCommand({
     loadJournal:()=>{const saved=localStorage.getItem(journalKey);return saved===null?null:JSON.parse(saved);},
+    loadSnapshot:name=>{const snapKey="qos-journal-v1:"+journalAnchor+":"+journalScope+":snapshot:"+name;const raw=localStorage.getItem(snapKey);return raw===null?null:JSON.parse(raw);},
+    saveSnapshot:(name,snapshot)=>{const snapKey="qos-journal-v1:"+journalAnchor+":"+journalScope+":snapshot:"+name;localStorage.setItem(snapKey,JSON.stringify(snapshot));},
     saveJournal:events=>{
       const encoded=JSON.stringify(events);
       if(encoded.length>2*1024*1024)throw new Error("local journal checkpoint limit");
@@ -6941,6 +6944,10 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       sys(`→ asked the ${role} (${peerLabel(agent.peerId)}) — ${text}`);
       break;
     }
+
+    case "top":case "dmesg":case "trace":case "stat":case "snapshot":case "restore":case "branch":
+      runQosCommand(cmd+" "+arg,"/"+cmd);
+      break;
 
     case "pkg":case "svc":
       runQosCommand(cmd+" "+arg,"/"+cmd);
