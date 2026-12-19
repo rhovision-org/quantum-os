@@ -963,7 +963,9 @@ from the single canonical journal. After reload re-select the shell.
   The pre-existing /kill process-name lifecycle alias remains distinct.
 
 Single/double quotes, escapes, variable expansion, pipe, semicolon, and
-input/output/append redirection are supported. No globbing, substitution,
+input/output/append redirection are supported. Inside double quotes a
+backslash before any character drops the backslash (simpler than POSIX, which
+keeps it before ordinary characters). No globbing, substitution,
 dynamic evaluation, host execution, implicit Rholang, binary data, or
 arbitrary executables. All pipeline stages execute in source order; the first
 non-zero status wins (pipefail). Configuration commands cannot be piped.
