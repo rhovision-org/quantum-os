@@ -151,6 +151,48 @@ export function presetFromInvite(input: string): RoomPreset | null {
   return parseRoomHash(s.slice(i)).params.get(INVITE_PRESET_PARAM) === "decide" ? "decide" : null;
 }
 
+export const INVITE_FORECAST_PARAM = "forecast";
+export type ForecastMode = "off" | "ask" | "required";
+export function parseForecastMode(value: unknown): ForecastMode | null {
+  return value === "off" || value === "ask" || value === "required" ? value : null;
+}
+export interface RoomPresetChoice { preset: RoomPreset; forecast?: ForecastMode; }
+
+/** The old string-valued preset remains readable; malformed values do not enable a prompt. */
+export function readRoomPreset(value: unknown): RoomPresetChoice | null {
+  if (value === "decide") return { preset: "decide" };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (v.preset !== "decide") return null;
+  const forecast = parseForecastMode(v.forecast);
+  return forecast ? { preset: "decide", forecast } : { preset: "decide" };
+}
+
+/** An invite can suggest a local opener preference, not set another peer's policy.
+ * Bind the suggestion to exactly one matching room and one unambiguous preset.
+ */
+export function forecastFromInvite(input: string, roomId: string): ForecastMode | null {
+  const at = input.indexOf("#");
+  if (at < 0) return null;
+  const { params } = parseRoomHash(input.slice(at));
+  const rooms = params.getAll("room"), presets = params.getAll(INVITE_PRESET_PARAM);
+  const modes = params.getAll(INVITE_FORECAST_PARAM);
+  if (rooms.length !== 1 || rooms[0] !== roomId || presets.length !== 1 ||
+      presets[0] !== "decide" || modes.length !== 1) return null;
+  return parseForecastMode(modes[0]);
+}
+
+/** Resolve an opening without touching storage or the wire. Only a supplied
+ * nonblank prediction enters the existing commitment/validation path.
+ */
+export function chooseOpeningForecast(mode: ForecastMode, ask: () => string | null):
+  { open: true; prediction?: string } | { open: false } {
+  if (mode === "off") return { open: true };
+  const answer = ask()?.trim();
+  if (answer) return { open: true, prediction: answer };
+  return mode === "ask" ? { open: true } : { open: false };
+}
+
 /** Add (or remove) the suggested-experience parameter on an invite hash. */
 export function setInviteTier(params: URLSearchParams, tier: "simple" | "advanced" | "expert" | null): void {
   if (tier) params.set(INVITE_TIER_PARAM, tier);
