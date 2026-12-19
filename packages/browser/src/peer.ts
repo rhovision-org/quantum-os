@@ -1,5 +1,7 @@
+import { SyncBudget } from "./sync-bounds.mjs";
 import { generateCapability, validateCapability } from "./zfa.js";
 import { roomIdFor, deriveRoomKey, seal, open } from "./room-crypto.js";
+import { DurableOutbox, OutboxFullError } from "./transport/outbox.js";
 
 // The shape of the room's transport (the Jitsi-shaped rebuild, 2026-09):
 //
@@ -274,6 +276,7 @@ export class QOSPeer {
    * not grow memory forever.
    */
   private outbox: string[] = [];
+  private durableOutbox: DurableOutbox | null | undefined = undefined;
   private static readonly OUTBOX_MAX = 256;
   private warnedOldServer = false;
   /** The type of the last frame sent — what an unnamed "unknown message type" is about. */
@@ -442,7 +445,8 @@ export class QOSPeer {
     if (this._stableTimer) clearTimeout(this._stableTimer);
     if (this.livenessTimer) clearInterval(this.livenessTimer);
     if (this.probeTimer) clearTimeout(this.probeTimer);
-    this.outbox = [];
+    // Accepted outbox intent survives disconnect: the durable record is only
+    // cleared entry-by-entry after a frame is handed to an open socket.
     // An explicit leave is immediate on the server; only a socket that
     // *vanishes* is grace-held. Closing the tab must not hold a seat.
     this.signal({ type: "leave", roomId: this.wireRoomId, peerId: this.peerId });
@@ -528,12 +532,40 @@ export class QOSPeer {
     this.flushOutbox();
   }
 
+  private outboxStore(): DurableOutbox | null {
+    if (this.durableOutbox !== undefined) return this.durableOutbox;
+    try {
+      if (typeof localStorage === "undefined") { this.durableOutbox = null; return null; }
+      this.durableOutbox = new DurableOutbox({
+        storage: localStorage,
+        recordKey: `qos-transport-outbox-${this.peerId}`,
+      });
+    } catch {
+      this.durableOutbox = null;
+    }
+    return this.durableOutbox;
+  }
+
   private flushOutbox(): void {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const pending = this.outbox; this.outbox = [];
     if (pending.length) this.lastSentType = "data";
     for (const text of pending) ws.send(text);
+    const durable = this.outboxStore();
+    if (durable && this.wireRoomId) {
+      let entries: ReturnType<DurableOutbox["pending"]> = [];
+      try { entries = durable.pending(this.wireRoomId); } catch { entries = []; }
+      if (entries.length) this.lastSentType = "data";
+      for (const entry of entries) {
+        try {
+          ws.send(entry.frame);
+          durable.remove(entry.id);
+        } catch {
+          break;
+        }
+      }
+    }
   }
 
   /**
@@ -721,6 +753,19 @@ export class QOSPeer {
       }
       if (this.ws?.readyState === WebSocket.OPEN && !this.suspect) { this.lastSentType = "data"; this.ws.send(text); return; }
       if (this._disconnected) return;
+      const durable = this.outboxStore();
+      if (durable) {
+        try {
+          durable.accept({ roomHash: this.wireRoomId, target: to, frame: text });
+        } catch (error) {
+          const message = error instanceof OutboxFullError
+            ? "outbox full — frame not accepted; reconnect before sending more"
+            : `outbox persistence failed — frame not accepted: ${error instanceof Error ? error.message : String(error)}`;
+          console.warn(`[qos-peer] ${message}`);
+          this.config.onSignalingError?.(message);
+        }
+        return;
+      }
       this.outbox.push(text);
       if (this.outbox.length > QOSPeer.OUTBOX_MAX) this.outbox.shift();
     }).catch((e) => console.warn("[qos-peer] seal failed", e));
@@ -736,6 +781,7 @@ export class QOSPeer {
     this.openChain = this.openChain.then(async () => {
       const obj = await open(key, msg.from, msg.payload);
       if (obj === null) { console.warn(`[qos-peer] dropped a frame from ${msg.from.slice(-8)} that did not open`); return; }
+      if(!this.syncIngressBudget.admit(msg.from,obj))return;
       if (this._disconnected) return;
       this.config.onMessage?.(msg.from, obj);
     }).catch((e) => console.warn("[qos-peer] open failed", e));
@@ -1368,6 +1414,10 @@ export class QOSPeer {
       // A tagged flood — either a broadcast, or a directed send() to a peer
       // we have no direct link to. Anything untagged is a direct message
       // exactly as before (old build or new, on either end) — unchanged.
+      // Only untagged frames are charged here; the relay path charges its
+      // physical sender after deduplication.
+      if (!(data && typeof data === "object" && typeof (data as Record<string, unknown>)._relayId === "string")
+          && !this.syncIngressBudget.admit(peerId,data)) return;
       if (data && typeof data === "object" && typeof (data as Record<string, unknown>)._relayId === "string") {
         this.handleRelay(peerId, data as Record<string, unknown>);
         return;
@@ -1386,9 +1436,11 @@ export class QOSPeer {
    * peers who aren't the target. `_from` is who actually sent it — not
    * `fromPeerId`, which is only the last hop.
    */
+  private readonly syncIngressBudget=new SyncBudget();
   private handleRelay(fromPeerId: string, data: Record<string, unknown>): void {
     const relayId = data._relayId as string;
     if (this.seenRelay.has(relayId)) return;
+    if(!this.syncIngressBudget.admit(fromPeerId,data))return;
     this.seenRelay.add(relayId);
     if (this.seenRelay.size > QOSPeer.SEEN_RELAY_MAX) this.seenRelay.clear();
 

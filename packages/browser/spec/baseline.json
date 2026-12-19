@@ -1,0 +1,20 @@
+{
+  "purity": [],
+  "storage-keys": [
+    "storage-keys|packages/browser/src/app.ts|unresolved-key|k|const data = JSON.parse(localStorage.getItem(k) || \"{}\") as Record<string, MacroDef>;",
+    "storage-keys|packages/browser/src/app.ts|unresolved-key|k|if (hard && k === \"qos-dyncap-state\") localStorage.removeItem(k);",
+    "storage-keys|packages/browser/src/app.ts|unresolved-key|k|if (k.startsWith(\"qos-peer-lease:\") || k.startsWith(\"qos-dyncap-chains-\")) localStorage.removeItem(k);",
+    "storage-keys|packages/browser/src/app.ts|unresolved-key|k|localStorage.removeItem(k);",
+    "storage-keys|packages/browser/src/peer.ts|unresolved-key|LEASE + id|try { localStorage.setItem(LEASE + id, JSON.stringify({ at: Date.now(), anchor: myAnchor() })); } catch { /* ignore */ }",
+    "storage-keys|packages/browser/src/peer.ts|unresolved-key|key|const lease = readLease(localStorage.getItem(key));",
+    "storage-keys|packages/browser/src/rholang-editor.ts|unresolved-key|key|try { localStorage.setItem(key, text); } catch { /* nothing to do about it */ }",
+    "storage-keys|packages/browser/src/rholang-editor.ts|unresolved-key|key|try { return localStorage.getItem(key) ?? \"\"; } catch { return \"\"; }"
+  ],
+  "mirrors": [],
+  "alias-ban": [
+    "alias-ban|packages/browser/src/app.ts|^\\s*function\\s+setActiveRoom\\b|function setActiveRoom(ctx: RoomContext): void {",
+    "alias-ban|packages/browser/src/app.ts|^\\s*let\\s+activeRoom\\b|let activeRoom!: RoomContext;",
+    "alias-ban|packages/browser/src/app.ts|^\\s*let\\s+uiActiveRoom\\b|let uiActiveRoom!: RoomContext;"
+  ],
+  "state-manifest": []
+}

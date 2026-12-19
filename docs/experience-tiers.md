@@ -17,6 +17,15 @@ Simple already shows.
 ## Switching
 
 - **Settings → Experience** changes the tier immediately. No reload.
+- The Settings modal closes with its **✕**, **Escape**, or a backdrop click (the
+  overlay is really hidden, not just marked `hidden` under a `display:flex`
+  rule). It has a **Save settings** button that commits the current Experience
+  and Appearance and closes; if storage refuses the commit, the modal stays open
+  with the error and lets you retry.
+- Experience and Appearance are stored as versioned per-browser records
+  (`qos-experience`, `qos-appearance`) with a cross-tab lease/last-writer-wins
+  rule and a legacy flat-key fallback/migration. The live product behaviour is
+  specified in [participation.md](participation.md).
 - A **new browser** starts Simple.
 - A browser that has been used before the tiers existed gets a **one-time
   "Choose your experience" dialog**, with its current page pre-selected

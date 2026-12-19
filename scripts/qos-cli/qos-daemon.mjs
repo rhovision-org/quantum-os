@@ -19,6 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { QOSPeer } from "./qospeer.mjs";
 import { openRoomMemory, MEMORY_SIGNED_KINDS } from "./room-memory.mjs";
+import { createFileOutbox } from "./outbox.mjs";
 import { generateCapability, validateCapability, parseTwists, achievesZfa } from "./zfa.mjs";
 import {
   newDynCapState, signEnvelope, verifyEnvelope,
@@ -143,8 +144,10 @@ async function main() {
   });
   console.log(`${TAG} room ${roomId.slice(0, 18)}…  ${mem.summary()} loaded  state=${stateDir}`);
 
+  const roomHex = roomId.replace(/^cap:room:/, "");
   const peer = new QOSPeer({
     signalingUrl: args.signal, roomId, peerId: identity.peerId,
+    outbox: createFileOutbox(path.join(stateDir, "rooms", roomHex, "outbox.json")),
     onSignalingOpen: () => console.log("[daemon] signaling connected; joined room"),
     onSignalingClose: () => console.warn("[daemon] signaling dropped"),
     onReconnectScheduled: (ms) => console.warn(`[daemon] reconnecting in ${(ms / 1000).toFixed(1)}s`),
