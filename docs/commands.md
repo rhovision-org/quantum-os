@@ -998,6 +998,9 @@ Do not put secrets or private file contents through this shell.**
   Existing descendants retain their own grants and ancestry.
 - `/qos proxy create <process> <handle> <holder-uid> <mask>` returns a stable
   proxy token bound to the named UID. The holder gains no raw target handle.
+  A holder UID is the peer's dyncap anchor under the TOFU continuity model,
+  not a cryptographic identity or signature. `proxy set` can only narrow the
+  mask, never widen it.
 - `/qos proxy set <process> <token> <handle> <mask> on|off` changes the target,
   narrows rights or disables the token. Off ignores the handle argument;
   only the original caretaker process may change the table.
