@@ -223,7 +223,7 @@ try {
   await waitForTranscript(b, "no personal goals yet", "second browser identity cannot see the first browser's private goal");
   const addedLine = (await a.locator("#messages .msg").allTextContents())
     .find((line) => line.includes(goal) && line.includes("🎯 added"));
-  const goalId = addedLine?.match(/added\s+(g-\d+)\s+—/)?.[1];
+  const goalId = addedLine?.match(/added\s+\*{0,2}(g-\d+)\*{0,2}\s+—/)?.[1];
   if (!goalId) throw new Error("could not identify the newly added personal goal");
   stage = "goal-done";
   await sendCommand(a, `/goal done ${goalId}`);
