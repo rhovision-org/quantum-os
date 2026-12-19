@@ -59,7 +59,7 @@ function stub(reply, status = 200) {
   const adv = makeAdvisor({ ai: true, backend: "deepseek", env: { DEEPSEEK_API_KEY: "k" }, fetchImpl: s.fetchImpl, log: () => {} });
   const text = await adv.advise("ask", { question: "q", transcript: [] });
   ok("an HTTP failure returns no answer", text === null);
-  ok("…and says why", /deepseek HTTP 402.*Insufficient Balance/.test(adv.lastError ?? ""), adv.lastError);
+  ok("…and says why without echoing response bodies", adv.lastError === "deepseek HTTP 402", adv.lastError);
 }
 {
   const s = stub({ content: [{ text: "Try /estimate." }] });
