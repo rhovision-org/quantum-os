@@ -70,6 +70,9 @@ jobs:
       - name: Typecheck browser
         run: pnpm --filter @quantum-os/browser typecheck
 
+      - name: Capability wire parity
+        run: node packages/browser/test/capability-wire.test.mjs
+
       # State-management specification traceability (docs/state-management.md):
       # doc↔registry, locator uniqueness, evidence-strength rules, gap links,
       # purity/storage/mirror/alias checks against the reviewed baseline.
