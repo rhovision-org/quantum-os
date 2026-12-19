@@ -2,7 +2,7 @@ name: Pareto efficiency (#393)
 
 on:
   pull_request:
-    branches: [work]
+    branches: [main]
     types: [opened, edited, reopened, synchronize, ready_for_review]
 
 permissions: {}
