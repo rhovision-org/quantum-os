@@ -1,6 +1,7 @@
 // fork-host.selftest.mjs — fork grants without a network: minting, owner
 // checks, request validation, use limits, expiry, revoke and stop.
 //   node scripts/qos-cli/fork-host.selftest.mjs
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -43,7 +44,16 @@ const running = new Set();
 let nextPid = 100;
 const mk = (opts = {}) => createForkHost({
   stateDir: dir, ownerToken: OWNER, signal: SIG,
-  makePeer: (roomId, onMsg) => { const p = { roomId, onMsg, sent: [], connected: false, connect() { this.connected = true; }, disconnect() { this.connected = false; }, send(to, d) { this.sent.push(d); return true; } }; peers.push(p); return p; },
+  makePeer: (roomId, onMsg) => {
+    const p = {
+      roomId, onMsg, events: new EventEmitter(), connected: false,
+      connect() { this.connected = true; },
+      disconnect() { this.connected = false; this.events.emit("disconnect"); },
+      send(to, d) { this.events.emit("reply", d); return true; },
+    };
+    peers.push(p);
+    return p;
+  },
   spawnFork: async () => { const pid = nextPid++; running.add(pid); return { pid, dir: "/tmp/x" }; },
   alive: (pid) => running.has(pid), kill: (pid) => running.delete(pid),
   ...opts,
@@ -58,10 +68,25 @@ ok(r.ok && isForkToken(r.token), "the owner gets a grant");
 const inbox = peers.find((p) => p.roomId === r.token);
 ok(inbox?.connected, "the grant's inbox is open, in the room named by the grant");
 
-const ask = async (d) => { inbox.sent.length = 0; inbox.onMsg("req", d); await new Promise((res) => setTimeout(res, 10)); return inbox.sent.at(-1); };
+// Subscribe before dispatch because refusals can reply synchronously.
+// The timeout only bounds a missing event. Elapsed time never implies success.
+const ask = async (d, expectClose = false) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  const options = { signal: controller.signal };
+  try {
+    const reply = once(inbox.events, "reply", options);
+    const closed = expectClose ? once(inbox.events, "disconnect", options) : null;
+    inbox.onMsg("req", d);
+    const [[answer]] = await Promise.all([reply, closed]);
+    return answer;
+  } finally {
+    clearTimeout(timer);
+  }
+};
 let a = await ask({ kind: "fork-request", room: "nonsense" });
 ok(a?.ok === false && /room link/.test(a.text), "a bad room is answered, not forked");
-a = await ask({ kind: "fork-request", room: ROOM, signal: SIG, name: "Copy" });
+a = await ask({ kind: "fork-request", room: ROOM, signal: SIG, name: "Copy" }, true);
 ok(a?.ok === true && running.size === 1, "a good request starts one copy");
 ok(!inbox.connected, "a grant with no uses left closes its inbox");
 a = await ask({ kind: "fork-request", room: generateCapability("room") });

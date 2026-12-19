@@ -447,7 +447,7 @@ export class QosKernel {
       const target=this.proxyTarget(pid,args.handle as string,rights);if(!target.ok)return target;
       const token="proxy:"+allocation;
       if(this.proxies.has(token))return err("EINVAL","proxy already allocated");
-      this.proxies.set(token,{token,owner:p.owner,ownerPid:pid,targetHandle:target.value.id,holder,rights,ceiling:rights,enabled:true,version:""});
+      this.proxies.set(token,{token,owner:p.owner,ownerPid:pid,targetHandle:target.value.id,holder,rights,enabled:true,version:""});
       // The holder receives only this indirection, never a raw target handle.
       return ok({token,holder,rights});
     }
