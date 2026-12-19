@@ -205,6 +205,14 @@ so the recipient detects the conflict locally rather than trusting a quarantine
 flag. This does not implement a network fork-evidence gossip protocol or add
 cryptographic authenticity to dyncap.
 
+On a new browser room pairing, the connected author can send its admitted
+events in one message, after the room's existing dyncap handshake. The reader
+matches each event to that peer's pinned anchor and admits it through the
+canonical journal. Duplicate events retain one journal entry. The transfer
+limit is 64 events and 64 KiB of UTF-8 JSON. An over-limit author reports that
+automatic recovery is unavailable for its history. Recovery through a peer
+other than the original author and larger journals require a separate protocol.
+
 
 ## Failure and partial participation
 
@@ -214,7 +222,7 @@ never invents the rest.
 | Condition | Behaviour |
 |---|---|
 | **Peer offline** | Its events are absent. `quorum.missing` names it, `view.blocked` is `quorum`, and no lemma/final digest is produced. A process may legitimately stay held. |
-| **Relay refuses / drops an event** | The source's per-process `prev` chain has a hole; `view.brokenChains` reports it and the phase cannot advance past the missing event. Any peer can serve the missing envelopes later; `mergeEventLogs` converges on the same digests. |
+| **Relay refuses / drops an event** | The source's per-process `prev` chain has a hole; `view.brokenChains` reports it and the phase cannot advance past the missing event. A fresh pairing with a connected author can fill the gap when its history fits one transfer. |
 | **Conflicting sequences** | Two different events at the same `(source, seq)` are a fork. The source is quarantined (`forkedSources`) and excluded from the reducer. No peer chooses a "real" branch. |
 | **Missing capability grant** | The event is accepted by the log only if its envelope is valid; the reducer rejects it into `view.rejected` with the reason. |
 | **Root source forked** | The process is `conflicted`; no lifecycle or record is claimed. |

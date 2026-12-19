@@ -57,6 +57,24 @@ q=make();await call("whoami");await call("restore cut");
 check("saved snapshot restores after controller reload",lines.at(-1).startsWith("restored branch cut")&&lines.at(-1).includes(before));
 const f=new QosEventLog(roomId);for(const e of [...snap.events].reverse())assert.ok((await f.ingest(e)).ok);
 check("reverse trace replay reproduces same digest",await replayQosKernel(f.events(),f.forkedSources).kernel.stateDigest()===snap.digest);
+const history = await q.ownJournalForPeer();
+assert.ok(history?.length);
+const readerIdentity = await newDynCapState(new Uint8Array(32).fill(171));
+let recoveredCheckpoint, checkpointWrites = 0;
+const reader = new QosCommand({
+ roomId, identity: readerIdentity, transport:{broadcast:()=>assert.fail("recovery must not broadcast")}, say:()=>{},
+ saveJournal: events => { recoveredCheckpoint = events; checkpointWrites++; },
+});
+assert.equal(await reader.recoverPeerJournal("peer",readerIdentity.anchor,history),null);
+assert.equal(await reader.recoverPeerJournal("peer",identity.anchor,Array(65).fill(history[0])),null);
+assert.equal(await reader.recoverPeerJournal("peer",identity.anchor,["é".repeat(32768)]),null);
+check("journal sync rejects another author's history and oversized batches before writing",checkpointWrites===0);
+assert.equal(await reader.recoverPeerJournal("peer",identity.anchor,[...history].reverse()),history.length);
+assert.equal(await reader.recoverPeerJournal("peer",identity.anchor,history),0);
+assert.deepEqual(await reader.ownJournalForPeer(),[]);
+const recoveredReplay = replayQosKernel(reader.room.log.events(),reader.room.log.forkedSources);
+check("historical events replay once and are never forwarded as the reader's history",
+ checkpointWrites===1 && recoveredCheckpoint.length===history.length && await recoveredReplay.kernel.stateDigest()===liveDigest);
 // Focused atomic quota checks: generate real canonical journal receipts for
 // a short bytes quota path, then exercise the exact kernel preview at the
 // handle/call thresholds without producing hundreds of cryptographic events.
