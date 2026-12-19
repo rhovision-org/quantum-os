@@ -161,6 +161,15 @@ export class QosCommand {
 
   private async dispatch(raw: string): Promise<string | void> {
     const text = raw.trim();
+    await this.restored;
+    try {
+      return await this.dispatchCommand(text);
+    } finally {
+      await this.reconcileDevices();
+    }
+  }
+
+  private async dispatchCommand(text: string): Promise<string | void> {
     const sub = (text.split(/\s+/, 1)[0] || "status").toLowerCase();
     const rest = text.slice(sub.length).trim();
 
