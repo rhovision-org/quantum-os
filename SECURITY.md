@@ -151,7 +151,7 @@ Every peer identity, room ID, and granted capability is a `cap:label:hex` token:
 ```
 cap:room:024602460246024602460246…
      ↑       ↑
-  label    32 encoded twist digits (not 128 bits of output entropy)
+  label    68 encoded twist digits (34 random pairs; ~134-bit idealized output min-entropy)
            ZFA = half-spin closure
                  = Pauli scalar return (matrix fold ∈ {±I, ±iI})
                  ∧ Hermitian-pair count balance (count_pos == count_neg)
@@ -195,7 +195,7 @@ length 8 behind `--ignored`. A sign flip in `twist_matrix`, a wrong branch in
 `is_pauli_closed`, or a drifted `Twist` encoding moves at least one total and
 fails the build. It is the check that found the balance-predicate gap above.
 
-Tokens are generated using `crypto.getRandomValues()` (browser) or `getrandom` (Rust/WASM). The generator draws 16 bytes, maps each byte to one positive and one negative twist, and rejection-samples for Pauli closure. RNG input length does not establish output entropy; the mapping is many-to-one. Do not claim 128-bit guessing resistance for this representation. A versioned entropy-preserving construction and compatibility plan are separate engineering work.
+Tokens are issued using `crypto.getRandomValues()` (browser) or `getrandom` (Rust/WASM). The issuer draws 34 bytes, maps each byte to one positive and one negative twist (keeping 4 bits per byte), and rejection-samples for Pauli closure. The mapping is many-to-one: the projective Pauli quotient is the Klein four group, so each pair is uniform over four classes and conditioning on scalar closure retains one quarter of the 16 encodings. For a fixed label the idealized output min-entropy is 4×34−2 = 134 bits, or about 67 bits against generic Grover search; that is the honest quantum figure, not 128 or 256. The previous 16-byte issuer kept only ~62 bits and has been removed; existing tokens and links are re-minted rather than silently migrated. This is a bounded distribution argument, not a statistical entropy certification or application-wide post-quantum guarantee.
 
 The [Lean model](https://github.com/rhovision-org/quantum-logical-framework/blob/2b93f23fd8f8cbcbac330710f305a62a38e4905d/lean/RhoQuCalc.lean) proves `rho_process_always_zfa` for `achieves_ZFA (toTopoString p)`. `toTopoString` encodes action/lift as opposite-phase pairs and composes by concatenation. `decoherence_impossibility` specializes that result to parallel composition. Neither quantifies over browser adversaries, token issuance, secret leakage, or authorization. `is_valid_transition` is currently `True` (placeholder); it is not a determinant-preservation proof. No extraction/refinement theorem connecting this model to the deployed Rust/WASM/TypeScript application is supplied by these results.
 
@@ -228,7 +228,7 @@ Until the architecture decision is recorded, do not treat #375/#381 or their dep
 
 ### Quantum security
 
-The room-key derivation uses HKDF-SHA256 and AES-GCM; dyncap uses hash-based attribution and the vault uses password-derived encryption. These primitive choices do not establish post-quantum security of the application. In particular, derived key length does not add entropy to the bearer secret, and vault security depends on password strength. Dyncap is not a public-key signature scheme. WebRTC/DTLS and WSS/TLS have their own transport negotiation and trust assumptions; the opt-in chain deploy path uses secp256k1. No comprehensive quantum adversary model or end-to-end proof is supplied here.
+The room-key derivation uses HKDF-SHA256 and AES-GCM; dyncap uses hash-based attribution and the vault uses password-derived encryption. These primitive choices do not establish post-quantum security of the application. In particular, derived key length does not add entropy to the bearer secret, and vault security depends on password strength. Capability tokens carry ~134 bits of idealized output min-entropy (34-byte issuer), about 67 bits against generic Grover search — classical-strength bearer material, not a post-quantum guarantee. Dyncap is not a public-key signature scheme. WebRTC/DTLS and WSS/TLS have their own transport negotiation and trust assumptions; the opt-in chain deploy path uses secp256k1. No comprehensive quantum adversary model or end-to-end proof is supplied here.
 
 ### Signaling server trust model
 

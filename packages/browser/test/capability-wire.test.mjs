@@ -11,7 +11,7 @@ const fixtures=[['cap:test:67',true],['cap:test:01',true],['cap:test:0033',true]
 for(const [token,want] of fixtures){assert.equal(fallback.validateCapability(token),want,`TS ${JSON.stringify(token)}`);assert.equal(wasm.wasm_capability_valid(token),want,`WASM ${JSON.stringify(token)}`);}
 for(const [label,maker,validator,name] of [
   ['note-USD:series',(l)=>fallback.generateCapability(l),(t)=>fallback.validateCapability(t),'TS'],
-  ['note-USD:series',(l)=>wasm.wasm_capability_from_entropy(new Uint8Array(16).fill(7),l),(t)=>wasm.wasm_capability_valid(t),'WASM'],
+  ['note-USD:series',(l)=>wasm.wasm_capability_generate(l),(t)=>wasm.wasm_capability_valid(t),'WASM'],
 ]){
   const token=maker(label);
   assert.equal(token.split(':').length,3,`${name} generated token must have exactly three wire fields`);

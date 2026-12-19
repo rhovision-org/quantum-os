@@ -72,6 +72,12 @@ pub fn wasm_capability_from_entropy(bytes: &[u8], label: &str) -> String {
     Capability::from_entropy(bytes, label).to_string()
 }
 
+/// Issue a capability with the adopted 34-byte issuance profile.
+#[wasm_bindgen]
+pub fn wasm_capability_generate(label: &str) -> String {
+    Capability::generate(label).to_string()
+}
+
 /// Verify that a hex-encoded capability string is ZFA-balanced.
 #[wasm_bindgen]
 pub fn wasm_capability_valid(hex: &str) -> bool {

@@ -284,15 +284,18 @@ export function spectralGap(twists: Uint8Array): number {
   return Math.abs(pos - (twists.length - pos));
 }
 
-/// Generate a ZFA-balanced capability token using browser entropy.
-/// Uses rejection sampling so the result is also Pauli-closed (~25% of random
+/// Issue a ZFA-balanced capability token using browser entropy.
+/// Draws 34 random bytes (the adopted issuance profile): the alternating
+/// pos/neg pair encoding keeps 4 bits per byte and Pauli-closure rejection
+/// removes 2 bits, giving ~134 bits of idealized output min-entropy. Uses
+/// rejection sampling so the result is also Pauli-closed (~25% of random
 /// count-balanced sequences pass; expected ~4 iterations).
 export function generateCapability(label: string): string {
   // `:` separates the label from the hex payload on the wire, so a label that
   // contains one would mint a token the validators reject. Normalize it at
   // issuance so issuance and validation cannot disagree.
   const safeLabel = label.replace(/:/g, "-");
-  const bytes = new Uint8Array(16);
+  const bytes = new Uint8Array(34);
   crypto.getRandomValues(bytes);
   if (_wasm) return _wasm.wasm_capability_from_entropy(bytes, safeLabel);
 
@@ -303,7 +306,7 @@ export function generateCapability(label: string): string {
   }
   // Rejection sampling with fresh entropy mixed in per iteration. (A counter-
   // derived salt can leave fixed byte positions and fail to converge for
-  // 16-byte inputs; independent samples guarantee the ~25% pass rate.)
+  // long-enough inputs; independent samples guarantee the ~25% pass rate.)
   const mixed = new Uint8Array(bytes.length);
   const extra = new Uint8Array(bytes.length);
   for (let attempt = 0; attempt < 1_000_000; attempt++) {

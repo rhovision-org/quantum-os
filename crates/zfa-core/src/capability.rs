@@ -17,6 +17,15 @@ pub struct Capability {
 }
 
 impl Capability {
+    /// Issue a capability with the adopted 34-byte issuance profile:
+    /// 34 independent random bytes, alternating pos/neg twist grammar and
+    /// scalar-return rejection (~134 bits of idealized output min-entropy).
+    pub fn generate(label: impl Into<String>) -> Self {
+        let mut bytes = [0u8; 34];
+        getrandom::getrandom(&mut bytes).expect("getrandom failed");
+        Self::from_entropy(&bytes, label)
+    }
+
     /// Generate a new capability from raw bytes (e.g., from getrandom).
     ///
     /// Maps each byte to a twist pair `[pos, neg]` (count-balanced by construction)

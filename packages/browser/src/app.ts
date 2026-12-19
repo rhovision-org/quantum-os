@@ -4412,6 +4412,7 @@ function handleCommand(raw: string): string[] {
 
     case "cap": {
       const label = arg || "cap";
+      if (label.includes(":")) { sys("capability labels cannot contain ':'"); break; }
       const token = generateCapability(label);
       const tw = tokenTwists(token)!;
       const { pos, neg } = twistStats(tw);
@@ -4422,6 +4423,7 @@ function handleCommand(raw: string): string[] {
 
     case "grant": {
       const label = arg || "cap";
+      if (label.includes(":")) { sys("capability labels cannot contain ':'"); break; }
       const token = generateCapability(label);
       const tw = tokenTwists(token)!;
       const { pos, neg } = twistStats(tw);
