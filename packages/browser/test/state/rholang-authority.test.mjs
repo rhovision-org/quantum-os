@@ -14,13 +14,13 @@ Object.defineProperty(globalThis, "localStorage", { value: storage, configurable
 const mod = await loadSource(`
   export {
     loadConfig, saveConfig, setSigningAuthorityForTests, signingAuthority,
-    migrateLegacyConfig, setDeployKey, clearDeployKey,
+    migrateLegacyConfig, setDeployKey, clearDeployKey, signDeployData,
   } from "./src/rholang.ts";
   export { SigningAuthority } from "./src/chain/authority.ts";
 `);
 const {
   loadConfig, saveConfig, setSigningAuthorityForTests,
-  migrateLegacyConfig, setDeployKey, clearDeployKey, SigningAuthority,
+  migrateLegacyConfig, setDeployKey, clearDeployKey, SigningAuthority, signDeployData,
 } = mod;
 
 function fakeLocks() {
@@ -116,6 +116,20 @@ await runner.test("stale non-secret config save cannot resurrect a replaced depl
   assertEqual(loadConfig().url, "https://other.example");
   assertEqual(loadConfig().key, SECRET_B);
   assertEqual(JSON.parse(store.getItem("qos-signing-authority")).data.keys.deploy.secretHex, SECRET_B);
+});
+
+await runner.test("D-1 genesis-bound signing matches the Rholo deploy vector", async () => {
+  const key = "0".repeat(63) + "1";
+  const data = {
+    term: '@"test"!(7)', timestamp: 123456789, phloPrice: 1, phloLimit: 1000000,
+    validAfterBlockNumber: 4, shardId: "/testnet",
+  };
+  const genesisHash = "ab".repeat(32);
+  const signed = signDeployData(data, key, genesisHash);
+  assertEqual(signed.deployer, "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8");
+  assertEqual(signed.signature, "3044022007d761b1620d303405702693e4c1cce01f363f6ab2f78822d180a47c761588a90220365eb0f601be4aeca5c4df23f438afec634ce7407ff08b6be2450269b72d7fb1");
+  assert(signDeployData(data, key).signature !== signed.signature, "legacy preimage remains distinct");
+  assert(signDeployData(data, key, "cd".repeat(32)).signature !== signed.signature, "genesis binds the signature");
 });
 
 await runner.test("copied config never leaks the secret into a snapshot string", async () => {

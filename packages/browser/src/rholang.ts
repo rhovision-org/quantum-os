@@ -355,11 +355,46 @@ export function encodeDeployData(d: DeployData): Uint8Array {
   ]);
 }
 
-/** Sign deploy data the way rnode verifies it: DER secp256k1 over blake2b256. */
-export function signDeployData(d: DeployData, secretHex: string): { deployer: string; signature: string } {
-  const digest = blake2b(encodeDeployData(d), { dkLen: 32 });
+const DEPLOY_SIGNATURE_TAG = new TextEncoder().encode("rchain-deploy-signature-v1");
+
+/** Sign deploy data the way rnode verifies it: DER secp256k1 over blake2b256.
+ * When `genesisHash` is supplied, use the D-1 genesis-bound preimage; without
+ * it, keep the legacy preimage for nodes that predate genesis-bound signing. */
+export function signDeployData(
+  d: DeployData, secretHex: string, genesisHash?: string,
+): { deployer: string; signature: string } {
+  let preimage = encodeDeployData(d);
+  if (genesisHash !== undefined) {
+    if (!/^[a-f0-9]{64}$/i.test(genesisHash)) throw new Error("deploy signing requires a 32-byte genesis hash");
+    const tag = DEPLOY_SIGNATURE_TAG;
+    const proto = preimage;
+    const bytes = new Uint8Array(2 + tag.length + 1 + 32 + proto.length);
+    new DataView(bytes.buffer).setUint16(0, tag.length);
+    bytes.set(tag, 2);
+    bytes[2 + tag.length] = 1; // DeployDomain::Chain
+    bytes.set(unhex(genesisHash), 3 + tag.length);
+    bytes.set(proto, 35 + tag.length);
+    preimage = bytes;
+  }
+  const digest = blake2b(preimage, { dkLen: 32 });
   const sig = secp256k1.sign(digest, unhex(secretHex), { prehash: false, format: "der" });
   return { deployer: publicKeyOf(secretHex), signature: hex(sig) };
+}
+
+/** Query the shard's explicit genesis hash when the node advertises one (D-1).
+ * Older nodes omit the field; they keep the legacy signing path. */
+async function deploySigningGenesis(cfg: NodeConfig, shardId: string): Promise<string | null> {
+  try {
+    const topology = await getJson(cfg, "/api/v1/shards") as {
+      shards?: { shardId?: string; genesisHash?: string }[];
+    };
+    const shard = topology?.shards?.find((row) => row.shardId === shardId);
+    return typeof shard?.genesisHash === "string" && /^[a-f0-9]{64}$/i.test(shard.genesisHash)
+      ? shard.genesisHash
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -762,6 +797,7 @@ export interface DeployOutcome {
 /** What a block says happened to a deploy, once one carries it. */
 export interface DeployFate {
   blockNumber: number;
+  blockHash?: string;
   errored: boolean;
   cost?: number;
   systemDeployError?: string;
@@ -811,8 +847,9 @@ export async function readName(cfg: NodeConfig, name: string): Promise<string[]>
  * that fix reports nothing there.
  */
 export async function deployFate(cfg: NodeConfig, sig: string, depth = 12): Promise<DeployFate | null> {
-  const blocks = (await getJson(cfg, `/api/blocks/${depth}`)) as { blockHash?: string }[];
-  for (const b of blocks ?? []) {
+  const response = await getJson(cfg, `/api/blocks/${depth}`) as { blockHash?: string }[] | { blocks?: { blockHash?: string }[] };
+  const blocks = Array.isArray(response) ? response : response?.blocks ?? [];
+  for (const b of blocks) {
     if (!b.blockHash) continue;
     const full = (await getJson(cfg, `/api/block/${b.blockHash}`)) as {
       blockInfo?: { blockNumber?: number };
@@ -822,6 +859,7 @@ export async function deployFate(cfg: NodeConfig, sig: string, depth = 12): Prom
     if (hit) {
       return {
         blockNumber: full?.blockInfo?.blockNumber ?? -1,
+        blockHash: b.blockHash,
         errored: hit.errored === true,
         cost: hit.cost,
         systemDeployError: hit.systemDeployError || undefined,
@@ -963,6 +1001,7 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
   const auth = signingAuthority();
   if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
   const shardId = shardIdFor(status, cfg);
+  const genesisHash = await deploySigningGenesis(cfg, shardId);
   let signed;
   try {
     signed = await auth.reserveAndSign(
@@ -984,7 +1023,7 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
           // node's shards: [/root]") — the same fallback deployToNode already uses.
           shardId,
         };
-        const { deployer, signature } = signDeployData(data, secret);
+        const { deployer, signature } = signDeployData(data, secret, genesisHash ?? undefined);
         return { data, deployer, signature };
       },
     );
@@ -1049,6 +1088,7 @@ export async function deployToNode(
     readResultRecord(cfg).catch(() => ({ nonce: null as number | null })),
   ]);
   const shardId = shardIdFor(status, cfg);
+  const genesisHash = await deploySigningGenesis(cfg, shardId);
   let signed;
   try {
     signed = await auth.reserveAndSign(
@@ -1062,7 +1102,7 @@ export async function deployToNode(
           validAfterBlockNumber: Math.max(0, (status.latestBlockNumber ?? 0) - 1),
           shardId,
         };
-        const { deployer, signature } = signDeployData(data, secret);
+        const { deployer, signature } = signDeployData(data, secret, genesisHash ?? undefined);
         return { data, deployer, signature };
       },
     );
