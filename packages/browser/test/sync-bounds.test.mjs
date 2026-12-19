@@ -3,9 +3,18 @@ import assert from "node:assert/strict";
 import {mkdtempSync,rmSync,readFileSync,existsSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {build} from "esbuild";
 import {SYNC_LIMITS as L,SyncBudget,syncCost,syncBatches,syncStoreBudget} from "../src/sync-bounds.mjs";
-import {openRoomMemory} from "../../../scripts/qos-cli/room-memory.mjs";
 import {generateCapability} from "../../../scripts/qos-cli/zfa.mjs";
+// qos-cli is outside the pnpm workspace, so bundle room-memory (which reaches
+// room-records -> @noble) against the browser package's dependencies.
+const roomMemoryBundle=await build({
+  entryPoints:[fileURLToPath(new URL("../../../scripts/qos-cli/room-memory.mjs",import.meta.url))],
+  nodePaths:[fileURLToPath(new URL("../node_modules",import.meta.url))],
+  bundle:true,format:"esm",platform:"node",write:false,
+});
+const {openRoomMemory}=await import("data:text/javascript;base64,"+Buffer.from(roomMemoryBundle.outputFiles[0].text).toString("base64"));
 
 const lemma=(i=0)=>({name:"fixture "+i,twists:"^v",who:"fixture"});
 const sync=(entries)=>({kind:"sync-lemmas",entries});
