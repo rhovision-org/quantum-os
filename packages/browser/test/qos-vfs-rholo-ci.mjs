@@ -27,8 +27,14 @@ const bundle=await build({stdin:{contents:`
 const bundlePath=join(dir,"vfs-"+mode+".mjs");
 await writeFile(bundlePath,bundle.outputFiles[0].text,{mode:0o600,flag:"wx"});
 const {QosCommand,QosMemoryBytes,objectIdentity,RholoRegistryMemory,replayQosKernel,newDynCapState,serializeState,deserializeState}=await import(pathToFileURL(bundlePath).href);
+// Browser transport retains the nonce in localStorage; this process-private
+// shim performs no persistence and does not print the disposable key.
 const configStore=new Map();
 Object.defineProperty(globalThis,"localStorage",{value:{getItem:k=>configStore.get(k)??null,setItem:(k,v)=>configStore.set(k,v)}});
+// Node has no Web Locks; the signing authority requires an exclusive lease.
+const lockQueues=new Map();
+const nodeLocks={async request(name,_opts,fn){const prev=lockQueues.get(name)??Promise.resolve();let release;const gate=new Promise(r=>{release=r;});lockQueues.set(name,prev.then(()=>gate));await prev;try{return await fn();}finally{release();}}};
+try{Object.defineProperty(globalThis.navigator,"locks",{value:nodeLocks,configurable:true});}catch{Object.defineProperty(globalThis,"navigator",{value:{locks:nodeLocks},configurable:true});}
 const roomId="cap:room:03010563656127610341634101250325",network="witness/loopback/root";
 const cache=new DaemonMemoryByteCache(dir,createHash("sha256").update(roomId).digest("hex"));
 const checkpoint=join(dir,"vfs-checkpoint.json");
