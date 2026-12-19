@@ -25,6 +25,7 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { blake2b } from "@noble/hashes/blake2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
+import { SigningAuthority, normalizeNodeUrl, validateSecretHex } from "./chain/authority.js";
 
 // ---------------------------------------------------------------------------
 // Configuration — where rnode is and how a deploy is charged
@@ -84,18 +85,74 @@ function shardIdFor(status: { shardId?: string }, cfg: NodeConfig): string {
   return shardId;
 }
 
-export function loadConfig(): NodeConfig {
-  try {
-    const raw = localStorage.getItem(CONFIG_KEY);
-    if (!raw) return { ...DEFAULT_CONFIG };
-    return { ...DEFAULT_CONFIG, ...(JSON.parse(raw) as Partial<NodeConfig>) };
-  } catch {
-    return { ...DEFAULT_CONFIG };
+// One signing authority per browser. The deploy secret lives in the authority's
+// dedicated record (`qos-signing-authority`), never in the preference config;
+// `NodeConfig.key` is an in-memory view for the signing boundary only.
+let authoritySingleton: SigningAuthority | null = null;
+
+function browserStorage(): Storage | null {
+  try { return typeof localStorage !== "undefined" ? localStorage : null; } catch { return null; }
+}
+
+export function signingAuthority(): SigningAuthority | null {
+  const storage = browserStorage();
+  if (!storage) return null;
+  if (!authoritySingleton) {
+    authoritySingleton = new SigningAuthority({ storage, now: () => Date.now() });
   }
+  return authoritySingleton;
+}
+
+/** Test seam: replace/clear the module's authority (e.g. with an injected storage). */
+export function setSigningAuthorityForTests(authority: SigningAuthority | null): void {
+  authoritySingleton = authority;
+}
+
+export function loadConfig(): NodeConfig {
+  const storage = browserStorage();
+  const auth = signingAuthority();
+  let parsed: Partial<NodeConfig> & { key?: string } = {};
+  try {
+    const raw = storage?.getItem(CONFIG_KEY);
+    if (raw) parsed = JSON.parse(raw) as Partial<NodeConfig> & { key?: string };
+  } catch {
+    parsed = {};
+  }
+  // One-time scrub: a legacy plaintext deploy key in the preference config is
+  // moved into the signing authority's secret record before the preference
+  // record is rewritten without it.
+  let legacyKey: string | undefined = typeof parsed.key === "string" ? parsed.key : undefined;
+  if (legacyKey && auth) {
+    try {
+      auth.setSecret(legacyKey);
+      if (auth.secret === validateSecretHex(legacyKey)) {
+        const { key: _legacy, ...rest } = parsed;
+        parsed = rest;
+        try { storage?.setItem(CONFIG_KEY, JSON.stringify(rest)); } catch { /* next save retries */ }
+        legacyKey = undefined;
+      }
+    } catch { /* keep legacy value if authority storage refused */ }
+  }
+  const cfg: NodeConfig = { ...DEFAULT_CONFIG, ...(parsed as Partial<NodeConfig>) };
+  const secret = auth?.secret ?? legacyKey;
+  if (secret) cfg.key = secret;
+  else delete cfg.key;
+  return cfg;
 }
 
 export function saveConfig(cfg: NodeConfig): void {
-  localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg));
+  const storage = browserStorage();
+  if (!storage) throw new Error("localStorage unavailable");
+  const auth = signingAuthority();
+  if (typeof cfg.key === "string") {
+    const normalized = validateSecretHex(cfg.key);
+    if (!auth) throw new Error("signing authority storage unavailable");
+    if (auth.secret !== normalized) auth.setSecret(normalized);
+  } else if (auth?.hasSecret()) {
+    auth.clearSecret();
+  }
+  const { key: _drop, ...persisted } = cfg;
+  storage.setItem(CONFIG_KEY, JSON.stringify(persisted));
 }
 
 /** The config as display lines. The key is shown by its public half only. */
@@ -360,7 +417,7 @@ export function powerboxSpec(mode: "eval" | "deploy"): string[] {
  * Read what the last deploy answered.
  *
  * It is at this key's registry slot — the uri `registryUriOf` derives — and
- * `lookup` answers with the whole record kept there, `(uri, (nonce, value))`.
+ * `lookup` answers with the stored record kept there, `(nonce, value)`.
  */
 export async function readResult(cfg: NodeConfig): Promise<string[]> {
   if (!cfg.key) return [];
@@ -368,7 +425,7 @@ export async function readResult(cfg: NodeConfig): Promise<string[]> {
   const r = await evalTerm(cfg, `new lookup(\`rho:registry:lookup\`), stored in {
   lookup!(\`${uri}\`, *stored) |
   for (@record <- stored) {
-    match record { (_, (_, value)) => { return!(value) }  _ => { Nil } }
+    match record { (_, value) => { return!(value) }  _ => { Nil } }
   }
 }`).catch(() => null);
   return r?.values ?? [];
@@ -376,7 +433,7 @@ export async function readResult(cfg: NodeConfig): Promise<string[]> {
 
 /**
  * The record with its nonce, so a reader can tell a fresh answer from a stale
- * one. The slot holds `(uri, (nonce, value))`; this returns `{ nonce, value }`
+ * one. The slot holds `(nonce, value)`; this returns `{ nonce, value }`
  * (value as rnode renders it). `nonce` is null when there is no record yet.
  */
 export async function readResultRecord(cfg: NodeConfig): Promise<{ nonce: number | null; value: string | null }> {
@@ -385,7 +442,7 @@ export async function readResultRecord(cfg: NodeConfig): Promise<{ nonce: number
   const r = await evalTerm(cfg, `new lookup(\`rho:registry:lookup\`), stored in {
   lookup!(\`${uri}\`, *stored) |
   for (@record <- stored) {
-    match record { (_, (n, value)) => { return!((n, value)) }  _ => { Nil } }
+    match record { (n, value) => { return!((n, value)) }  _ => { Nil } }
   }
 }`).catch(() => null);
   const raw = r?.values?.[0];
@@ -836,11 +893,12 @@ export async function syncResultNonce(cfg: NodeConfig): Promise<number | null> {
   const r = await evalTerm(cfg, `new lookup(\`rho:registry:lookup\`), stored in {
   lookup!(\`${uri}\`, *stored) |
   for (@record <- stored) {
-    match record { (_, (n, _)) => { return!(n) }  _ => { Nil } }
+    match record { (n, _) => { return!(n) }  _ => { Nil } }
   }
 }`).catch(() => null);
   const n = Number(r?.values?.[0]);
   if (!Number.isFinite(n)) return null;
+  try { signingAuthority()?.reconcileFromSlot({ nodeUrl: cfg.url, slotNonce: n }); } catch { /* evidence still returned */ }
   saveConfig({ ...cfg, resultNonce: n + 1 });
   return n;
 }
@@ -865,48 +923,73 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
   // if this deploy had just written it. Taking the max with the slot's own
   // nonce+1 (what `/rholang nonce` does by hand) closes that window instead of
   // requiring it as a manual recovery step.
-  const nonce = Math.max(cfg.resultNonce ?? 1, (priorRecord.nonce ?? 0) + 1);
-  // Persist the node's own shard alongside the nonce bump, so a corrected
-  // mismatch (below) sticks — the /rholang status warning stops nagging
-  // after the first successful deploy instead of every one.
+  const auth = signingAuthority();
+  if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
+  try {
+    if (auth.secret !== validateSecretHex(cfg.key)) auth.setSecret(cfg.key);
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+  const shardId = shardIdFor(status, cfg);
+  let signed;
+  try {
+    signed = await auth.reserveAndSign(
+      { nodeUrl: cfg.url, shard: shardId, slotNonce: priorRecord.nonce ?? 0 },
+      (secret, nonce) => {
+        const data: DeployData = {
+          term: wrapProgram(term, "deploy", nonce),
+          timestamp: Date.now(),
+          phloPrice: cfg.phloPrice,
+          phloLimit: cfg.phloLimit,
+          // A deploy is valid only after a block rnode already has; the current height is always
+          // safe. 0 is not: with the expiry horizon it is the one value that can never be
+          // included (issue #356).
+          validAfterBlockNumber: Math.max(0, (status.latestBlockNumber ?? 0) - 1),
+          // The node's own answer wins over the persisted config: a shard's name is
+          // whatever the node currently reports it as (e.g. rnode grew a leading
+          // "/" on shardId between builds), and a stale cfg.shard otherwise gets a
+          // deploy refused outright ("shardId 'root' is not a member of this
+          // node's shards: [/root]") — the same fallback deployToNode already uses.
+          shardId,
+        };
+        const { deployer, signature } = signDeployData(data, secret);
+        return { data, deployer, signature };
+      },
+    );
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+  const { opId, nonce, result } = signed;
+  // Persist the node's own shard alongside the nonce hint, so a corrected
+  // mismatch sticks; nonce allocation itself is owned by the authority record.
   saveConfig({ ...cfg, resultNonce: nonce + 1, shard: status.shardId || cfg.shard });
-  const data: DeployData = {
-    term: wrapProgram(term, "deploy", nonce),
-    timestamp: Date.now(),
-    phloPrice: cfg.phloPrice,
-    phloLimit: cfg.phloLimit,
-    // A deploy is valid only after a block rnode already has; the current height is always
-    // safe. 0 is not: with the expiry horizon it is the one value that can never be
-    // included (issue #356).
-    validAfterBlockNumber: Math.max(0, (status.latestBlockNumber ?? 0) - 1),
-    // The node's own answer wins over the persisted config: a shard's name is
-    // whatever the node currently reports it as (e.g. rnode grew a leading
-    // "/" on shardId between builds), and a stale cfg.shard otherwise gets a
-    // deploy refused outright ("shardId 'root' is not a member of this
-    // node's shards: [/root]") — the same fallback deployToNode already uses.
-    shardId: shardIdFor(status, cfg),
-  };
-  const { deployer, signature } = signDeployData(data, cfg.key);
-  const reply = await postJson(cfg, "/api/deploy", {
-    data,
-    deployer,
-    signature,
-    sigAlgorithm: "secp256k1",
-  });
+  let reply: unknown;
+  try {
+    reply = await postJson(cfg, "/api/deploy", {
+      data: result.data,
+      deployer: result.deployer,
+      signature: result.signature,
+      sigAlgorithm: "secp256k1",
+    });
+  } catch (error) {
+    // Ambiguous network outcome: the reservation stays unresolved until chain evidence.
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
   // Success and failure both come back as a JSON string; rnode says "Success!"
   // on the happy path and names the reason otherwise.
   const text = typeof reply === "string" ? reply : JSON.stringify(reply);
   const ok = /success/i.test(text);
-  return { ok, message: text, resultNonce: ok ? nonce : undefined, sig: ok ? signature : undefined };
+  try {
+    if (ok) auth.markSubmitted(opId);
+    else auth.markFailed(opId, text.slice(0, 120));
+  } catch { /* reservation status update is best-effort after the node answered */ }
+  return { ok, message: text, resultNonce: ok ? nonce : undefined, sig: ok ? result.signature : undefined };
 }
 
 // A workflow can span shards (CapabilityTransport.md): the bridge key signs on
 // both nodes, but the same key has an *independent* result-slot nonce on each
-// (separate tuplespaces). `deployTerm` above tracks one nonce in the persisted
-// config; this tracks a nonce per node URL, in memory, seeded from each node's
-// own slot on first use — and never writes the persisted config, so pointing it
-// at shard B does not repoint `/rholang`.
-const nodeResultNonce = new Map<string, number>();
+// (separate tuplespaces). The signing authority keys reservations by node URL,
+// so each node keeps its own durable nonce ledger without repointing `/rholang`.
 
 /**
  * Deploy `term` to `url` with `baseCfg`'s key and phlo, without touching the
@@ -920,30 +1003,56 @@ export async function deployToNode(
 ): Promise<DeployOutcome & { value?: string }> {
   if (!baseCfg.key) return { ok: false, message: "no deploy key — /rholang key generate, or /rholang key <hex>" };
   const cfg: NodeConfig = { ...baseCfg, url };
-
-  let nonce = nodeResultNonce.get(url);
-  if (nonce === undefined) {
-    const rec = await readResultRecord(cfg).catch(() => ({ nonce: null as number | null }));
-    nonce = (rec.nonce ?? 0) + 1;
+  const auth = signingAuthority();
+  if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
+  try {
+    if (auth.secret !== validateSecretHex(baseCfg.key)) auth.setSecret(baseCfg.key);
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
-  nodeResultNonce.set(url, nonce + 1);
-
-  const status = await nodeStatus(cfg).catch(() => ({} as NodeStatus));
-  const data: DeployData = {
-    term: wrapProgram(term, "deploy", nonce),
-    timestamp: Date.now(),
-    phloPrice: cfg.phloPrice,
-    phloLimit: cfg.phloLimit,
-    validAfterBlockNumber: Math.max(0, (status.latestBlockNumber ?? 0) - 1),
-    shardId: shardIdFor(status, cfg),
-  };
-  const { deployer, signature } = signDeployData(data, baseCfg.key);
-  const reply = await postJson(cfg, "/api/deploy", { data, deployer, signature, sigAlgorithm: "secp256k1" });
+  const [status, slot] = await Promise.all([
+    nodeStatus(cfg).catch(() => ({} as NodeStatus)),
+    readResultRecord(cfg).catch(() => ({ nonce: null as number | null })),
+  ]);
+  const shardId = shardIdFor(status, cfg);
+  let signed;
+  try {
+    signed = await auth.reserveAndSign(
+      { nodeUrl: url, shard: shardId, slotNonce: slot.nonce ?? 0 },
+      (secret, nonce) => {
+        const data: DeployData = {
+          term: wrapProgram(term, "deploy", nonce),
+          timestamp: Date.now(),
+          phloPrice: cfg.phloPrice,
+          phloLimit: cfg.phloLimit,
+          validAfterBlockNumber: Math.max(0, (status.latestBlockNumber ?? 0) - 1),
+          shardId,
+        };
+        const { deployer, signature } = signDeployData(data, secret);
+        return { data, deployer, signature };
+      },
+    );
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+  const { opId, nonce, result } = signed;
+  let reply: unknown;
+  try {
+    reply = await postJson(cfg, "/api/deploy", {
+      data: result.data, deployer: result.deployer, signature: result.signature, sigAlgorithm: "secp256k1",
+    });
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
   const text = typeof reply === "string" ? reply : JSON.stringify(reply);
   const ok = /success/i.test(text);
+  try {
+    if (ok) auth.markSubmitted(opId);
+    else auth.markFailed(opId, text.slice(0, 120));
+  } catch { /* best effort */ }
   if (!ok) return { ok, message: text };
   const value = await readResultsFresh(cfg, nonce, waitAttempts);
-  return { ok, message: text, resultNonce: nonce, sig: signature, value: value ?? undefined };
+  return { ok, message: text, resultNonce: nonce, sig: result.signature, value: value ?? undefined };
 }
 
 /** Read what a deploy answered at a specific node (its result slot). */

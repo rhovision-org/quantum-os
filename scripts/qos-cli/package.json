@@ -9,13 +9,18 @@
     "selftest": "node selftest.mjs",
     "dyncap-test": "node dyncap.selftest.mjs",
     "loopback": "node loopback.mjs",
-    "daemon": "node qos-daemon.mjs"
+    "daemon": "node qos-daemon.mjs",
+    "discord-bridge": "node discord-bridge.mjs",
+    "discord-bridge-test": "node discord-bridge.selftest.mjs",
+    "prune-transcript": "node prune-transcript.mjs",
+    "prune-test": "node prune-transcript.selftest.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0",
     "werift": "^0.20.0",
     "@noble/curves": "^2.3.0",
-    "@noble/hashes": "^2.3.0"
+    "@noble/hashes": "^2.3.0",
+    "discord.js": "^14.16.3"
   },
   "engines": { "node": ">=18" }
 }

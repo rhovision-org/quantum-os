@@ -4,16 +4,25 @@ The systems-engineering parent document (quantum-os#116): the monorepo layout, t
 security model as the code enforces it, the browser peer API, the Rust kernel, the
 signaling wire protocol, and the WASM boundary. Everything here is **executable today**;
 designs that are not are listed under *Roadmap* in the [README](../README.md#roadmap--what-is-design-not-code).
+The exception is [state-management.md](state-management.md), a **target specification**:
+it is normative for future work and its clauses are not claims that the code already
+conforms.
 Detail pages hang off this one:
 
 | Page | Covers |
 |---|---|
+| [state-management.md](state-management.md) | **target specification** — state classes, ownership, purity, persistence, convergence, async jobs, projection, and component boundaries across browser, daemons, signaling, and chain |
+| [participation.md](participation.md) | **core participation modules + stories at every Experience level** — design justification, normative requirements, and real-browser UX traceability |
 | [connection.md](connection.md) | signaling trust model, room capacity, the bounded-degree overlay, leased peer ids, `/ice`, the default TURN relay, reconnect fixes |
 | [rholang.md](rholang.md) | the `$`/`+` macro language, the `%` capability-macro registry, the `/rholang` chain client |
 | [commands.md](commands.md) | every slash command |
+| [experience-tiers.md](experience-tiers.md) | Simple / Advanced / Expert progressive disclosure, feature packs, and what a tier is (and is not) |
+| [appearance.md](appearance.md) | Consumer / Standard / IDE styles, Light / Neutral / Dark schemes, the token system, and how appearance stays orthogonal to Experience |
+| [the-quantum.md](the-quantum.md) | why the pieces work: the a priori database of the possible, native active inference, strange loops (reflection) and history selection, each mapped to the code here, in rhogov and in rholo |
 | [qos-process.md](qos-process.md) | named QOS processes: the finite event contract, dyncap-attributed lifecycle, deterministic orchestration, failure modes, and the chain boundary (gate quantum-os#264) |
 | [os-roadmap.md](os-roadmap.md) · [os-abi.md](os-abi.md) | QOS/1 — the OS layer model, invariants, milestones, and the v0 handle/syscall ABI (design + first slice) |
 | [success-frameworks.md](success-frameworks.md) · [success-charter.md](success-charter.md) · [rhoqu-success-recipes.md](rhoqu-success-recipes.md) | private goals, group charters, the required RhoGov handoff artifact, and RhoQu recipes with their current limits |
+| [cooperative-closure.md](cooperative-closure.md) · [cooperative-closure-experiment.md](cooperative-closure-experiment.md) | #354: provenance graph, closure certificates and their lifecycle, anti-hysteria promotion, the cooperative listener, the shared QLF fixtures, and the pre-registered experiment (engine and harness built; no room surface yet) |
 | [../Consensus.md](../Consensus.md) | the `/probe` protocol and threat model |
 | [../SECURITY.md](../SECURITY.md) | the full threat model, known issues, reporting |
 | [../scripts/qos-cli/README.md](../scripts/qos-cli/README.md) | the headless Node peer, memory daemon, agents, bridge |

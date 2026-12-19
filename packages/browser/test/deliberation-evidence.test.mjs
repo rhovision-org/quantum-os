@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
+const bundle = await build({ stdin: { contents: "export * from './src/deliberation-evidence.ts';", resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts" }, bundle: true, format: "esm", platform: "node", write: false });
+const { DeliberationEvidence } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const storage = () => { const m = new Map(); return { getItem: k => m.get(k) ?? null, setItem: (k,v) => m.set(k,v) }; };
+const key = n => new Uint8Array(32).fill(n);
+function run(n, k, cmd) { const records = [], lines = []; n.handle(cmd, key(k), r => records.push(r), s => lines.push(s), () => ["scope: test; not proof"]); return {records, lines}; }
+test("source replay, copies, summaries and decisions preserve one reported source", () => {
+  const n = new DeliberationEvidence("A", storage());
+  const a = run(n,1,"observation high sensor-A | measured 12").records[0];
+  assert.ok(a);
+  assert.equal(run(n,1,"observation high sensor-A | measured 12").records.length,0);
+  const b = run(n,2,"observation medium sensor-A | measured 12").records[0];
+  const f = run(n,2,"forward "+a.data.id).records[0];
+  const p = run(n,1,"proposal medium "+[a,b,f].map(r=>r.data.id).join(",")+" | investigate").records[0];
+  const summary = run(n,3,"summary "+p.data.id+" | summary").records[0];
+  const d = run(n,2,"decision "+p.data.id+","+summary.data.id+" | investigate").records[0];
+  const result = run(n,1,"show "+d.data.id).lines.join("\n");
+  assert.match(result,/1 distinct reported source IDs/);
+  assert.match(result,/sensor-A/);
+  assert.match(result,/scope: test; not proof/);
+  assert.equal(run(n,2,"decision "+a.data.id+" | invalid").records.length,0);
+});
+test("signed records reject cross-room and tampering; out-of-order receipts recover after reload", () => {
+  const n = new DeliberationEvidence("A",storage());
+  const a = run(n,1,"observation low source-1 | one").records[0];
+  const b = run(n,2,"observation high source-2 | two").records[0];
+  const p = run(n,3,"inference medium "+a.data.id+","+b.data.id+" | both").records[0];
+  assert.equal(new DeliberationEvidence("B",storage()).receive(a),false);
+  const s = storage();
+  let q = new DeliberationEvidence("A",s);
+  assert.equal(q.receive({...a,data:{...a.data,text:"changed"}}),false);
+  assert.equal(q.receive(p),false);
+  assert.equal(q.receive(a),true);
+  q = new DeliberationEvidence("A",s);
+  assert.equal(q.receive(b),true);
+  assert.match(run(q,1,"show "+p.data.id).lines[0],/2 distinct reported source IDs/);
+  assert.equal(q.receive(a),false);
+});

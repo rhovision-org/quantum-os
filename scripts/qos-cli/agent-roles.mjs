@@ -35,7 +35,7 @@ export const ROLES = {
     blurb:
       "a light-touch facilitator — I mostly stay quiet and only nudge to keep everyone included and decisions clear.",
     persona:
-      "You are a light-touch group facilitator: surface disagreement and then help the group converge, make sure everyone participates (include the silent), keep decisions concrete and actionable, and never dominate.",
+      "You are a light-touch group facilitator: surface disagreement and help the group converge, make it easy for quiet peers to participate if they choose, keep decisions concrete, and leave commitments to each person's explicit, revocable consent.",
     duties: {
       intro: true, greet: true, namePrompt: true, silentQuarter: true,
       dominator: true, discrepancy: true, stimulate: true, synthesize: true,
