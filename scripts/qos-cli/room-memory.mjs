@@ -1,3 +1,4 @@
+import { SyncBudget, boundedSyncKind, syncStoreBudget, syncStoreAtLimit, syncBatches } from "../../packages/browser/src/sync-bounds.mjs";
 // The room's memory: the durable half of a QuantumOS room, factored out of
 // qos-daemon.mjs so it can be carried by any peer.
 //
@@ -20,6 +21,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { generateCapability, validateCapability, parseTwists, achievesZfa } from "./zfa.mjs";
 import { verifyEnvelope, serializeChain, deserializeChain } from "./dyncap.mjs";
+import { openCommitLog, opIdFor, sha256Hex, canonicalJson, LOG_FILENAME, INDEX_FILENAME, GENESIS_HASH } from "./commit-log.mjs";
+
+import { createMembershipProtocol, membershipScope, signedGroupId }
+  from "../../packages/browser/src/group-membership-core.mjs";
+import { digest, verifyRoomRecord } from "./room-records.mjs";
+
+const { bindMembershipPeer, delegationApplies, groupFromRoot, mergeMembership, mergeMembershipSnapshot } =
+  createMembershipProtocol({ digest, verifyRoomRecord });
 
 /** Envelope kinds the carrier must dyncap-sign for the state it re-serves to be trusted. */
 export const MEMORY_SIGNED_KINDS = ["sync-lemmas", "sync-currencies", "sync-series", "sync-gov", "lemma", "note-declare"];
@@ -64,6 +73,8 @@ const termsHash8 = (text) => {
 export function openRoomMemory({ roomId, stateDir, myName, signedSend, log = console.log, warn = console.warn, verbose = false, seedLemmas = [], serveName = true }) {
   const roomHex = roomId.replace(/^cap:room:/, "");
   const roomDir = path.join(stateDir, "rooms", roomHex);
+  const logPath = path.join(roomDir, LOG_FILENAME);
+  const indexPath = path.join(roomDir, INDEX_FILENAME);
   const lemmasPath = path.join(roomDir, "lemmas.json");
   const currenciesPath = path.join(roomDir, "currencies.json");
   const chainsPath = path.join(roomDir, "chains.json");
@@ -72,38 +83,40 @@ export function openRoomMemory({ roomId, stateDir, myName, signedSend, log = con
   const retractedPath = path.join(roomDir, "retracted.json");
   const transcriptPath = path.join(roomDir, "transcript.jsonl");
 
-// ---- per-room stores ----
-const lemmas = new Map(Object.entries(readJSON(lemmasPath, {})));       // name -> {twists,who,cap?,dyncap?}
-const currencies = new Map(Object.entries(readJSON(currenciesPath, {})));// token -> {currency,token,issuer,dyncap?}
-const seriesTerms = new Map(Object.entries(readJSON(seriesPath, {})));    // seriesKey ("USD~hash") -> {seriesKey,baseCurrency,termsHash,terms,issuer,dyncap?}
-const groups = new Map(Object.entries(readJSON(groupsPath, {})));         // groupId -> Group (members, delegations, topicDelegations, issues, treasury?, kudos?)
-const chains = deserializeChain(fs.existsSync(chainsPath) ? fs.readFileSync(chainsPath, "utf8") : "{}");
-const retracted = new Set(readJSON(retractedPath, []));                  // canonical lemma names + "group:<id>" retracted by their owner
+// ---- per-room stores: materialized projections of the commit log ----
+let suppressPersist = true;
+const syncLimitWarned = new Set();
+let booting = true;
+const lemmas = new Map();       // name -> {twists,who,cap?,dyncap?}
+const currencies = new Map();   // token -> {currency,token,issuer,dyncap?}
+const seriesTerms = new Map();  // seriesKey ("USD~hash") -> {seriesKey,baseCurrency,termsHash,terms,issuer,dyncap?}
+const groups = new Map();       // groupId -> Group
+const chains = new Map();       // peerId -> ChainEntry (rebuilt from dyncap envelopes in the log)
+const retracted = new Set();    // canonical lemma names + "group:<id>"
 const peerNames = new Map();
-const persistLemmas = () => writeJSON(lemmasPath, Object.fromEntries(lemmas));
-const persistCurrencies = () => writeJSON(currenciesPath, Object.fromEntries(currencies));
-const persistSeries = () => writeJSON(seriesPath, Object.fromEntries(seriesTerms));
-const persistGroups = () => writeJSON(groupsPath, Object.fromEntries(groups));
-const persistRetracted = () => writeJSON(retractedPath, [...retracted]);
-const groupIsAdmin = (g, peerId) => peerId === g.creator || g.members?.[peerId]?.role === "admin";
-const persistChains = () => writeJSON(chainsPath, JSON.parse(serializeChain(chains)));
-const transcribe = (from, msg) => { try { fs.mkdirSync(roomDir, { recursive: true }); fs.appendFileSync(transcriptPath, JSON.stringify({ t: new Date().toISOString(), from, msg }) + "\n"); } catch {} };
+const peerKeys = new Map();
+const persistLemmas = () => { if (!suppressPersist) writeJSON(lemmasPath, Object.fromEntries(lemmas)); };
+const persistCurrencies = () => { if (!suppressPersist) writeJSON(currenciesPath, Object.fromEntries(currencies)); };
+const persistSeries = () => { if (!suppressPersist) writeJSON(seriesPath, Object.fromEntries(seriesTerms)); };
+const persistGroups = () => { if (!suppressPersist) writeJSON(groupsPath, Object.fromEntries(groups)); };
+const persistRetracted = () => { if (!suppressPersist) writeJSON(retractedPath, [...retracted]); };
+const groupIsAdmin = (g, peerId) => g.members?.[peerId]?.role === "admin" || (!g.membership && peerId === g.creator);
+const persistChains = () => { if (!suppressPersist) writeJSON(chainsPath, JSON.parse(serializeChain(chains))); };
+const persistAll = () => {
+  if (suppressPersist) return;
+  try {
+    persistLemmas(); persistCurrencies(); persistSeries(); persistGroups(); persistChains(); persistRetracted();
+    writeJSON(transcriptPath.replace(/transcript\.jsonl$/, "peer-names.json"), Object.fromEntries(peerNames));
+  } catch { /* projections are rebuildable from the log */ }
+};
 
-  // Seed durable lemmas. Mint ZFA-valid twists so receiving peers accept them on
-  // sync (achievesZfa gate). First-writer-wins by name: skip if already held.
-  let seeded = 0;
-  for (const lraw of seedLemmas ?? []) {
-    const lname = canonLemma(lraw);
-    if (!lname || lemmas.has(lname) || retracted.has(lname)) continue;
-    const label = (lname.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12) || "lemma");
-    const cap = generateCapability(label);
-    const twists = cap.split(":")[2];
-    if (!achievesZfa(parseTwists(twists))) continue;
-    lemmas.set(lname, { twists, who: myName, cap });
-    seeded++;
-    log(`seeded lemma "${lname.slice(0, 48)}${lname.length > 48 ? "…" : ""}"  ${cap.slice(0, 22)}…`);
-  }
-  if (seeded) persistLemmas();
+const INTERNAL_KINDS = new Set(["__legacy_import__", "__seed_lemmas__"]);
+const appendTranscriptLine = (record) => {
+  try {
+    fs.mkdirSync(roomDir, { recursive: true });
+    fs.appendFileSync(transcriptPath, JSON.stringify({ t: new Date(record.ts).toISOString(), from: record.from, msg: record.msg }) + "\n");
+  } catch { /* transcript is a rebuildable projection */ }
+};
 
 const _servedAt = new Map();   // peerId -> last full-state serve
 const _servedSig = new Map();   // peerId -> signature of the state last served to them
@@ -144,39 +157,43 @@ function serveStateTo(peerId) {
   // envelope without the field. So a bare name from here would silently strip
   // the marker off the very agent that sent it.
   if (serveName) signedSend(peerId, { kind: "name", name: myName });
-  signedSend(peerId, { kind: "sync-lemmas", entries: [...lemmas.entries()].map(([name, e]) => ({ name, twists: e.twists, who: e.who, cap: e.cap, dyncap: e.dyncap })) });
-  signedSend(peerId, { kind: "sync-currencies", entries: [...currencies.values()] });
+  for(const batch of syncBatches("sync-lemmas",[...lemmas.entries()].map(([name,e])=>({name,twists:e.twists,who:e.who,cap:e.cap,dyncap:e.dyncap})),()=>warn("Oversized lemma retained locally")))signedSend(peerId,batch);
+  for(const batch of syncBatches("sync-currencies",[...currencies.values()],()=>warn("Oversized currency retained locally")))signedSend(peerId,batch);
   if (seriesTerms.size) signedSend(peerId, { kind: "sync-series", entries: [...seriesTerms.values()] });
-  if (groups.size) signedSend(peerId, { kind: "sync-gov", groups: [...groups.values()] });
+  for (const group of groups.values()) signedSend(peerId, { kind: "sync-gov", groups: [group] });
 }
 
-async function verifyChain(from, d) {
+function verifyChain(from, d) {
   if (!d || typeof d !== "object" || !d.dyncap) return;
-  const res = await verifyEnvelope(chains.get(from), roomId, d, d.dyncap);
+  const res = verifyEnvelope(chains.get(from), roomId, d, d.dyncap);
   if (res.kind === "fork") { warn(`⚠ fork from ${from.slice(0, 12)}… at seq ${res.seq} (identity contested)`); }
   else if (res.kind === "anchor-mismatch") { warn(`⚠ anchor mismatch from ${from.slice(0, 12)}…`); }
   if (res.entry) { chains.set(from, res.entry); persistChains(); }
 }
 
-function ingestLemma(e, fromName) {
+function ingestLemma(e, fromName, canAdd=()=>true) {
   if (!e || typeof e.name !== "string" || typeof e.twists !== "string") return false;
   const name = canonLemma(e.name);
   if (!name || retracted.has(name)) return false;        // tombstoned — don't resurrect
   const tw = parseTwists(e.twists);
   if (!tw || !achievesZfa(tw)) return false;
   const existing = lemmas.get(name);
-  if (existing) { return existing.twists === e.twists; } // FWW + immutability
-  lemmas.set(name, { twists: e.twists, who: e.who ?? fromName, cap: e.cap, dyncap: e.dyncap });
+  if (existing) return false; // no redundant durable writes
+  const entry={twists:e.twists,who:e.who??fromName.slice(0,256),cap:e.cap,dyncap:e.dyncap};
+  if(!canAdd(name,entry))return false;
+  lemmas.set(name,entry);
   return true;
 }
-function ingestCurrency(e, fromName) {
+function ingestCurrency(e, fromName, canAdd=()=>true) {
   if (!e || typeof e.token !== "string" || typeof e.currency !== "string") return false;
   // A currency authority token is cap:token-<currency>:<hex> (mintCurrencyToken
   // in notes.ts; the browser checks parseNoteLabel.kind === "token"). The old
   // "cap:currency:" prefix never matched, so currencies were silently dropped.
   if (!e.token.startsWith(`cap:token-${e.currency}:`) || !validateCapability(e.token)) return false;
   if (currencies.has(e.token)) return false; // FWW by token
-  currencies.set(e.token, { currency: e.currency, token: e.token, issuer: e.issuer ?? fromName, dyncap: e.dyncap });
+  const entry={currency:e.currency,token:e.token,issuer:e.issuer??fromName.slice(0,256),dyncap:e.dyncap};
+  if(!canAdd(e.token,entry))return false;
+  currencies.set(e.token,entry);
   return true;
 }
 // Ingest a note terms-series declaration. `senderAnchor` is the sender's
@@ -207,30 +224,37 @@ function ingestSeries(e, fromName, senderAnchor, requireIssuer) {
 function mergeGroup(raw) {
   if (!raw || typeof raw !== "object") return false;
   const id = String(raw.id ?? ""); if (!id || retracted.has("group:" + id)) return false;
-  const ex = groups.get(id);
+  let ex = groups.get(id);
+  const added = !ex;
   if (!ex) {
-    groups.set(id, {
-      id, name: String(raw.name ?? ""), creator: String(raw.creator ?? ""), creatorLabel: String(raw.creatorLabel ?? "?"),
-      createdAt: raw.createdAt ?? 0,
-      members: (raw.members && typeof raw.members === "object") ? raw.members : {},
-      delegations: (raw.delegations && typeof raw.delegations === "object") ? raw.delegations : {},
-      topicDelegations: (raw.topicDelegations && typeof raw.topicDelegations === "object") ? raw.topicDelegations : {},
-      issues: Array.isArray(raw.issues) ? raw.issues : [],
-      ...(typeof raw.treasury === "string" ? { treasury: raw.treasury } : {}),
-      ...(typeof raw.kudos === "string" ? { kudos: raw.kudos } : {}),
-      ...(raw.vaults && typeof raw.vaults === "object" ? { vaults: raw.vaults } : {}),
-    });
-    return true;
+    if (signedGroupId(id)) {
+      ex = groupFromRoot(roomId, id, raw.membership?.root);
+      if (!ex) return false;
+    } else {
+      ex = { id, name: String(raw.name ?? ""), creator: String(raw.creator ?? ""),
+        creatorLabel: String(raw.creatorLabel ?? "?"), createdAt: raw.createdAt ?? 0,
+        members: raw.membership?.baseline ?? raw.members ?? {}, delegations: {}, issues: [] };
+    }
+    groups.set(id, ex);
   }
-  let changed = false;
-  for (const [pid, m] of Object.entries((raw.members && typeof raw.members === "object") ? raw.members : {})) {
-    const cur = ex.members?.[pid]; if (!cur || (m.at ?? 0) > (cur.at ?? 0)) { (ex.members ??= {})[pid] = m; changed = true; }
+  for (const [peer, key] of peerKeys) bindMembershipPeer(ex, peer, key);
+  const evidence = [
+    ...(Array.isArray(raw.membership?.records) ? raw.membership.records : []),
+    ...(Array.isArray(raw.membership?.deferred) ? raw.membership.deferred.slice(0,64) : []),
+  ];
+  let changed = mergeMembershipSnapshot(ex, roomId, evidence) || added;
+  if (!ex.membership) {
+    for (const [pid, m] of Object.entries(raw.members ?? {})) {
+      if (!m || ["__proto__", "constructor", "prototype"].includes(pid)) continue;
+      const cur = ex.members[pid];
+      if (!cur || (m.at ?? 0) > (cur.at ?? 0)) { ex.members[pid] = m; changed = true; }
+    }
   }
   for (const [pid, dl] of Object.entries((raw.delegations && typeof raw.delegations === "object") ? raw.delegations : {})) {
-    const cur = ex.delegations?.[pid]; if (dl?.delegate && (!cur || (dl.at ?? 0) > (cur.at ?? 0))) { (ex.delegations ??= {})[pid] = dl; changed = true; }
+    const cur = ex.delegations?.[pid]; if (dl && delegationApplies(ex, pid, dl) && (!cur || (dl.at ?? 0) > (cur.at ?? 0))) { (ex.delegations ??= {})[pid] = dl; changed = true; }
   }
   for (const [iid, mp] of Object.entries((raw.topicDelegations && typeof raw.topicDelegations === "object") ? raw.topicDelegations : {})) {
-    for (const [pid, dl] of Object.entries(mp || {})) { const cur = ex.topicDelegations?.[iid]?.[pid]; if (dl?.delegate && (!cur || (dl.at ?? 0) > (cur.at ?? 0))) { ex.topicDelegations ??= {}; (ex.topicDelegations[iid] ??= {})[pid] = dl; changed = true; } }
+    for (const [pid, dl] of Object.entries(mp || {})) { const cur = ex.topicDelegations?.[iid]?.[pid]; if (dl && delegationApplies(ex, pid, dl) && (!cur || (dl.at ?? 0) > (cur.at ?? 0))) { ex.topicDelegations ??= {}; (ex.topicDelegations[iid] ??= {})[pid] = dl; changed = true; } }
   }
   for (const i of Array.isArray(raw.issues) ? raw.issues : []) {
     const iid = String(i.id ?? ""); if (!iid) continue;
@@ -252,37 +276,110 @@ function mergeGroup(raw) {
   return changed;
 }
 
-async function ingest(from, d) {
-  // The overlay's own liveness beacon (qospeer.mjs's periodic flood, kept for
-  // isReachable) — every ~30s per present peer, and not room content, so it
-  // doesn't belong in a durable transcript meant to capture what happened.
-  if (d && typeof d === "object" && d.kind === "presence") return;
-  if (verbose) log(` ⇐ ${from.slice(0, 8)}… ${typeof d === "object" ? JSON.stringify(d).slice(0, 200) : d}`);
-  transcribe(from, d);
+function applyEnvelope(from, d, silent = false) {
   if (!d || typeof d !== "object") return;
-  await verifyChain(from, d);
+  // Internal records replayed from the commit log.
+  if (d.kind === "__legacy_import__") {
+    if (d.lemmas) for (const [k, v] of Object.entries(d.lemmas)) lemmas.set(k, v);
+    if (d.currencies) for (const [k, v] of Object.entries(d.currencies)) currencies.set(k, v);
+    if (d.series) for (const [k, v] of Object.entries(d.series)) seriesTerms.set(k, v);
+    if (d.groups) for (const [k, v] of Object.entries(d.groups)) groups.set(k, v);
+    if (typeof d.chains === "string") for (const [k, v] of deserializeChain(d.chains)) chains.set(k, v);
+    if (Array.isArray(d.retracted)) for (const k of d.retracted) retracted.add(k);
+    return;
+  }
+  if (d.kind === "__seed_lemmas__") {
+    for (const e of d.entries || []) {
+      if (!e || typeof e.name !== "string" || lemmas.has(e.name) || retracted.has(e.name)) continue;
+      lemmas.set(e.name, { twists: e.twists, who: e.who ?? myName, cap: e.cap });
+    }
+    return;
+  }
+  verifyChain(from, d);
   const fromName = peerNames.get(from) ?? from.slice(0, 8);
   switch (d.kind) {
     case "name": if (typeof d.name === "string") peerNames.set(from, d.name); break;
-    case "chat": console.log(`[${peerNames.get(from) ?? from.slice(0, 8)}…] ${d.text}`); break;
-    case "qlf": console.log(`[${peerNames.get(from) ?? from.slice(0, 8)}… /${d.cmd}] ${(d.lines || []).join(" | ")}`); break;
+    case "chat": if (!silent) console.log(`[${peerNames.get(from) ?? from.slice(0, 8)}…] ${d.text}`); break;
+    case "qlf": if (!silent) console.log(`[${peerNames.get(from) ?? from.slice(0, 8)}… /${d.cmd}] ${(d.lines || []).join(" | ")}`); break;
     case "lemma": if (ingestLemma(d, fromName)) { persistLemmas(); log(`+lemma "${d.name}"`); } break;
     case "note-declare": if (ingestCurrency({ currency: d.currency, token: d.token, dyncap: d.dyncap }, fromName)) { persistCurrencies(); log(`+currency "${d.currency}"`); } break;
-    case "sync-lemmas": { let n = 0; for (const e of d.entries || []) if (ingestLemma(e, fromName)) n++; if (n) { persistLemmas(); log(`+${n} lemma(s) via sync`); } break; }
-    case "sync-currencies": { let n = 0; for (const e of d.entries || []) if (ingestCurrency(e, fromName)) n++; if (n) { persistCurrencies(); log(`+${n} currency/ies via sync`); } break; }
+    case "sync-lemmas": {
+      const canAdd = syncStoreBudget(lemmas);
+      let n = 0;
+      for (const e of d.entries) if (ingestLemma(e, fromName, canAdd)) n++;
+      if (n) { persistLemmas(); log(`+${n} lemma(s) via sync`); }
+      else if (!syncLimitWarned.has("lemma") && syncStoreAtLimit(lemmas) && d.entries.length > 0) {
+        syncLimitWarned.add("lemma");
+        warn("local lemma store at sync limit — refusing new snapshot entries");
+      }
+      break;
+    }
+    case "sync-currencies": {
+      const canAdd = syncStoreBudget(currencies);
+      let n = 0;
+      for (const e of d.entries) if (ingestCurrency(e, fromName, canAdd)) n++;
+      if (n) { persistCurrencies(); log(`+${n} currency/ies via sync`); }
+      else if (!syncLimitWarned.has("currency") && syncStoreAtLimit(currencies) && d.entries.length > 0) {
+        syncLimitWarned.add("currency");
+        warn("local currency store at sync limit — refusing new snapshot entries");
+      }
+      break;
+    }
     case "note-series": { const senderAnchor = chains.get(from)?.anchor; if (ingestSeries(d, fromName, senderAnchor, true)) { persistSeries(); log(`+terms-series "${d.seriesKey}"`); } break; }
     case "sync-series": { let n = 0; for (const e of d.entries || []) if (ingestSeries(e, fromName, undefined, false)) n++; if (n) { persistSeries(); log(`+${n} terms-series via sync`); } break; }
     // Governance: persist + re-serve groups so they survive when every browser
     // leaves. Mutations are gated like the browser (admin by peerId; delegations
     // self-signed). The daemon stores state only — no tally/resolver.
+    case "gov-identity": {
+      const record = d.record;
+      if (record?.data?.kind !== "peer" || record.data.peer !== from ||
+          !verifyRoomRecord(membershipScope(roomId), record) ||
+          (peerKeys.has(from) && peerKeys.get(from) !== record.author)) break;
+      peerKeys.set(from, record.author);
+      let changed = false;
+      for (const g of groups.values()) {
+        const previous = Object.values(g.members).find(member => member.roomKey === record.author);
+        if (previous && previous.peerId !== from && !g.members[from]) {
+          const oldId = previous.peerId;
+          delete g.members[oldId];
+          g.members[from] = { ...previous, peerId: from };
+          if (g.creator === oldId) g.creator = from;
+          for (const rows of [g.delegations, ...Object.values(g.topicDelegations ?? {})]) {
+            if (rows[oldId]) { rows[from] = rows[oldId]; delete rows[oldId]; }
+            for (const row of Object.values(rows)) if (row.delegate === oldId) row.delegate = from;
+          }
+          changed = true;
+        } else changed = bindMembershipPeer(g, from, record.author) || changed;
+      }
+      if (changed) persistGroups();
+      break;
+    }
     case "group-open": {
       const id = String(d.id ?? "");
       if (!id || groups.has(id) || retracted.has("group:" + id)) break;
-      groups.set(id, { id, name: String(d.name ?? ""), creator: from, creatorLabel: String(d.creatorLabel ?? fromName), createdAt: typeof d.createdAt === "number" ? d.createdAt : 0, members: { [from]: { peerId: from, role: "admin", label: String(d.creatorLabel ?? fromName), at: 0 } }, delegations: {}, topicDelegations: {}, issues: [] });
-      persistGroups(); log(`+group "${groups.get(id).name}"`); break;
+      const rootGroup = signedGroupId(id) ? groupFromRoot(roomId, id, d.root) : null;
+      if (signedGroupId(id) && rootGroup?.creator !== from) break;
+      const g = rootGroup ?? { id, name: String(d.name ?? ""), creator: from,
+        creatorLabel: String(d.creatorLabel ?? fromName), createdAt: typeof d.createdAt === "number" ? d.createdAt : 0,
+        members: { [from]: { peerId: from, role: "admin", label: String(d.creatorLabel ?? fromName), at: 0 } },
+        delegations: {}, issues: [] };
+      const key = peerKeys.get(from);
+      if (rootGroup && key && g.members[from].roomKey !== key) break;
+      if (key) bindMembershipPeer(g, from, key);
+      groups.set(id, g);
+      persistGroups(); log(`+group "${g.name}"`); break;
+    }
+    case "group-membership": {
+      const id = String(d.groupId ?? "");
+      if (retracted.has("group:" + id) || !Array.isArray(d.records)) break;
+      const g = groups.get(id) ?? groupFromRoot(roomId, id, d.root);
+      if (!g || !mergeMembership(g, roomId, d.records)) break;
+      groups.set(id, g);
+      persistGroups();
+      break;
     }
     case "group-member": {
-      const g = groups.get(String(d.groupId ?? "")); if (!g || !groupIsAdmin(g, from)) break;
+      const g = groups.get(String(d.groupId ?? "")); if (!g || g.membership || !groupIsAdmin(g, from)) break;
       const pid = String(d.peerId ?? ""); if (!pid) break;
       if (d.remove === true) { delete g.members[pid]; if (g.delegations) delete g.delegations[pid]; }
       else g.members[pid] = { peerId: pid, role: d.role === "admin" ? "admin" : "member", label: String(d.label ?? pid.slice(0, 8)), at: 0 };
@@ -299,9 +396,16 @@ async function ingest(from, d) {
       if (!g || from !== delegator || !g.members?.[delegator]) break;
       const delegate = d.delegate == null ? null : String(d.delegate);
       const iid = d.issueId ? String(d.issueId) : null;
-      if (!(delegate === null || (g.members?.[delegate] && delegate !== delegator))) break;
-      if (iid) { g.topicDelegations ??= {}; const m = (g.topicDelegations[iid] ??= {}); if (delegate === null) delete m[delegator]; else m[delegator] = { delegate, at: 0 }; if (Object.keys(m).length === 0) delete g.topicDelegations[iid]; }
-      else if (delegate === null) delete g.delegations[delegator]; else g.delegations[delegator] = { delegate, at: 0 };
+      const row = { delegate, at: typeof d.at === "number" ? d.at : 0,
+        fromAdmission: d.fromAdmission, toAdmission: d.toAdmission };
+      if (g.members[delegator].admission !== d.fromAdmission ||
+          (delegate !== null && !delegationApplies(g, delegator, row))) break;
+      if (iid) {
+        g.topicDelegations ??= {};
+        const rows = (g.topicDelegations[iid] ??= {});
+        if (delegate === null) delete rows[delegator]; else rows[delegator] = row;
+        if (!Object.keys(rows).length) delete g.topicDelegations[iid];
+      } else if (delegate === null) delete g.delegations[delegator]; else g.delegations[delegator] = row;
       persistGroups(); break;
     }
     case "gov-vault": {
@@ -346,7 +450,7 @@ async function ingest(from, d) {
         log(`-lemma "${name}" retracted by author ${fromName}`);
       } else if (d.what === "group") {
         const id = String(d.id ?? ""); const g = groups.get(id);
-        if (!g || from !== g.creator) break;            // only the creator disbands
+        if (!g || from !== g.creator || !groupIsAdmin(g, from)) break;
         groups.delete(id); retracted.add("group:" + id); persistGroups(); persistRetracted();
         log(`-group "${g.name}" disbanded by ${fromName}`);
       }
@@ -354,6 +458,146 @@ async function ingest(from, d) {
     }
   }
 }
+
+  // ---- commit log: source of truth; projections above are rebuilt from it ----
+  const commitLog = openCommitLog({
+    logPath,
+    indexPath,
+    apply: (record) => {
+      try { applyEnvelope(record.from, record.msg, booting); }
+      catch (error) { warn(`⚠ replay failed at seq ${record.seq}: ${error?.message ?? error}`); }
+    },
+    fsImpl: fs,
+  });
+
+  // One-time import of pre-log JSON files: one recorded event carrying a source digest.
+  const legacyFiles = [lemmasPath, currenciesPath, seriesPath, groupsPath, chainsPath, retractedPath, transcriptPath];
+  const legacyPresent = commitLog.records().length === 0 && legacyFiles.some((p) => fs.existsSync(p));
+  if (legacyPresent) {
+    const legacyTranscript = [];
+    if (fs.existsSync(transcriptPath)) {
+      for (const line of fs.readFileSync(transcriptPath, "utf8").split("\n")) {
+        if (!line.trim()) continue;
+        try { legacyTranscript.push(JSON.parse(line)); } catch { /* skip */ }
+      }
+    }
+    const payload = {
+      kind: "__legacy_import__",
+      lemmas: readJSON(lemmasPath, {}),
+      currencies: readJSON(currenciesPath, {}),
+      series: readJSON(seriesPath, {}),
+      groups: readJSON(groupsPath, {}),
+      chains: fs.existsSync(chainsPath) ? fs.readFileSync(chainsPath, "utf8") : "{}",
+      retracted: readJSON(retractedPath, []),
+      transcript: legacyTranscript,
+    };
+    const sourceDigest = sha256Hex(canonicalJson({ ...payload, transcript: undefined }));
+    commitLog.commit({
+      from: "__legacy__",
+      opId: `legacy-import:${sourceDigest}`,
+      msg: payload,
+    });
+    log(`imported legacy room memory from JSON files (digest ${sourceDigest.slice(0, 12)}…)`);
+  }
+
+  // Seed durable lemmas through the same log (deterministic, idempotent by op id).
+  if (commitLog.records().length === 0 || (seedLemmas?.length ?? 0) > 0) {
+    const entries = [];
+    const seenSeed = new Set();
+    for (const lraw of seedLemmas ?? []) {
+      const lname = canonLemma(lraw);
+      if (!lname || seenSeed.has(lname) || lemmas.has(lname) || retracted.has(lname)) continue;
+      const label = (lname.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12) || "lemma");
+      const cap = generateCapability(label);
+      const twists = cap.split(":")[2];
+      if (!achievesZfa(parseTwists(twists))) continue;
+      seenSeed.add(lname);
+      entries.push({ name: lname, twists, who: myName, cap });
+    }
+    if (entries.length > 0) {
+      commitLog.commit({
+        from: "__seed__",
+        opId: `seed:${sha256Hex(canonicalJson(entries.map((e) => e.name)))}`,
+        msg: { kind: "__seed_lemmas__", entries },
+      });
+      for (const e of entries) log(`seeded lemma "${e.name.slice(0, 48)}${e.name.length > 48 ? "…" : ""}"  ${e.cap.slice(0, 22)}…`);
+    }
+  }
+
+  // Projection freshness: an index ahead/behind the log or a torn tail rebuilds
+  // the transcript from the committed log records.
+  const indexStatus = commitLog.indexStatus();
+  const needTranscriptRebuild = !indexStatus?.fresh || commitLog.tornTail || !fs.existsSync(transcriptPath)
+    || legacyPresent || commitLog.records().length === 0;
+  booting = false;
+  suppressPersist = false;
+  if (needTranscriptRebuild) {
+    try {
+      fs.mkdirSync(roomDir, { recursive: true });
+      const lines = [];
+      for (const rec of commitLog.records()) {
+        if (rec.msg && rec.msg.kind === "__legacy_import__") {
+          for (const oldLine of Array.isArray(rec.msg.transcript) ? rec.msg.transcript : []) {
+            lines.push(JSON.stringify(oldLine));
+          }
+          continue;
+        }
+        if (INTERNAL_KINDS.has(rec.msg?.kind) || boundedSyncKind(rec.msg?.kind)) continue;
+        lines.push(JSON.stringify({ t: new Date(rec.ts).toISOString(), from: rec.from, msg: rec.msg }));
+      }
+      const tmp = path.join(roomDir, `.transcript.jsonl.${process.pid}.tmp`);
+      if (lines.length > 0 || fs.existsSync(transcriptPath)) {
+        fs.writeFileSync(tmp, lines.length ? lines.join("\n") + "\n" : "");
+        fs.renameSync(tmp, transcriptPath);
+      }
+      if (indexStatus && !indexStatus.fresh) {
+        warn(`⚠ rebuilt room projections: ${indexStatus.reason} (log head seq ${commitLog.head().seq})`);
+      } else if (commitLog.tornTail) {
+        warn("⚠ ignored torn tail of room commit log");
+      }
+    } catch { /* transcript rebuild best effort; log remains authoritative */ }
+  }
+  persistAll();
+  try { commitLog.writeIndex(); } catch (e) { warn(`⚠ memory index write failed: ${e?.message ?? e}`); }
+
+  const syncBudget = new SyncBudget();
+  let syncQueue = Promise.resolve();
+  let pendingSync = 0;
+
+  function ingest(from, d) {
+    if (!boundedSyncKind(d?.kind)) return ingestAccepted(from, d, false);
+    if (pendingSync >= 128 || !syncBudget.admit(from, d)) return Promise.resolve({ committed: false, refused: true });
+    pendingSync++;
+    // Admission happens synchronously before enqueueing. At most the window
+    // budget can queue; serialize durable snapshot updates and avoid writes
+    // for duplicates. Snapshot data is persisted in the stores, not repeated
+    // wholesale in the append-only conversation transcript.
+    const next = syncQueue.then(() => ingestAccepted(from, d, true)).finally(() => { pendingSync--; });
+    syncQueue = next.catch(() => { warn("Bounded sync persistence failed; snapshot not confirmed durable"); });
+    return syncQueue;
+  }
+
+  async function ingestAccepted(from, d, bounded = false) {
+    // The overlay's own liveness beacon (qospeer.mjs's periodic flood, kept for
+    // isReachable) — every ~30s per present peer, and not room content, so it
+    // doesn't belong in a durable transcript meant to capture what happened.
+    if (d && typeof d === "object" && d.kind === "presence") return;
+    if (verbose) log(` ⇐ ${from.slice(0, 8)}… ${typeof d === "object" ? JSON.stringify(d).slice(0, 200) : d}`);
+    const res = commitLog.commit({ from, msg: d });
+    if (!res.committed) return res;
+    if (!bounded && !INTERNAL_KINDS.has(d?.kind)) appendTranscriptLine(res.record);
+    try { commitLog.writeIndex(); } catch (e) { warn(`⚠ memory index write failed: ${e?.message ?? e}`); }
+    return res;
+  }
+
+  function transcribe(from, msg) {
+    const res = commitLog.commit({ from, msg });
+    if (res.committed && !INTERNAL_KINDS.has(msg?.kind) && !boundedSyncKind(msg?.kind)) {
+      appendTranscriptLine(res.record);
+      try { commitLog.writeIndex(); } catch { /* best effort */ }
+    }
+    return res;
+  }
 
   return {
     counts: () => ({ lemmas: lemmas.size, currencies: currencies.size, series: seriesTerms.size, groups: groups.size }),
@@ -364,6 +608,11 @@ async function ingest(from, d) {
     transcribe,
     setPeerName: (id, name) => peerNames.set(id, name),
     anchorOf: (id) => chains.get(id)?.anchor,
-    flush: () => { try { persistLemmas(); persistCurrencies(); persistSeries(); persistGroups(); persistChains(); persistRetracted(); } catch {} },
+    commitLog: () => ({ head: () => commitLog.head(), records: () => commitLog.records(), indexPath, logPath }),
+    flush: () => {
+      persistAll();
+      try { writeJSON(transcriptPath.replace(/transcript\.jsonl$/, "peer-names.json"), Object.fromEntries(peerNames)); } catch {}
+      try { commitLog.writeIndex(); } catch {}
+    },
   };
 }
