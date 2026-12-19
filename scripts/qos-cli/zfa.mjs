@@ -123,20 +123,14 @@ const formatCap = (label, tw) => {
 };
 
 // Rejection-sample fresh entropy until Pauli closure holds (~4 iterations).
+// Uses the adopted 34-byte issuance profile (~134-bit idealized output
+// min-entropy) across the CLI, matching Rust/WASM and browser issuance.
 export function generateCapability(label) {
-  return generateCapabilityProfile(label, 16);
-}
-
-// Research candidate; no existing caller opts in automatically.
-export function generateCapabilityV2Candidate(label) {
-  return generateCapabilityProfile(label, 34);
-}
-
-function generateCapabilityProfile(label, size) {
-  const bytes = new Uint8Array(size);
+  const safeLabel = label.replace(/:/g, "-");
+  const bytes = new Uint8Array(34);
   globalThis.crypto.getRandomValues(bytes);
   let tw = bytesToTwists(bytes);
-  if (isPauliClosed(tw)) return formatCap(label, tw);
+  if (isPauliClosed(tw)) return formatCap(safeLabel, tw);
 
   const mixed = new Uint8Array(bytes.length);
   const extra = new Uint8Array(bytes.length);
@@ -144,7 +138,7 @@ function generateCapabilityProfile(label, size) {
     globalThis.crypto.getRandomValues(extra);
     for (let i = 0; i < bytes.length; i++) mixed[i] = bytes[i] ^ extra[i];
     tw = bytesToTwists(mixed);
-    if (isPauliClosed(tw)) return formatCap(label, tw);
+    if (isPauliClosed(tw)) return formatCap(safeLabel, tw);
   }
   throw new Error("Pauli closure rejection sampling exceeded budget");
 }

@@ -2,7 +2,7 @@ use crate::history::{achieves_zfa, is_count_balanced, spectral_gap};
 use crate::pauli::is_pauli_closed;
 use crate::twist::Twist;
 
-/// A capability token: an unforgeable ZFA-balanced identity.
+/// A capability token: a bearer identifier with an algebraic balance check.
 ///
 /// In QuantumOS, possessing a capability name IS proof of authorization
 /// (Curry-Howard for capabilities). Tokens are ZFA-balanced by construction —
@@ -17,10 +17,10 @@ pub struct Capability {
 }
 
 impl Capability {
-    /// Candidate issuance profile: 34 independent random bytes per initial
-    /// sample, existing alternating twist grammar, scalar-return rejection.
-    /// Not the default issuer; existing room identities are not migrated.
-    pub fn generate_v2_candidate(label: impl Into<String>) -> Self {
+    /// Issue a capability with the adopted 34-byte issuance profile:
+    /// 34 independent random bytes, alternating pos/neg twist grammar and
+    /// scalar-return rejection (~134 bits of idealized output min-entropy).
+    pub fn generate(label: impl Into<String>) -> Self {
         let mut bytes = [0u8; 34];
         getrandom::getrandom(&mut bytes).expect("getrandom failed");
         Self::from_entropy(&bytes, label)
@@ -38,11 +38,12 @@ impl Capability {
     /// independent samples per iteration (a counter-derived salt can leave fixed
     /// byte positions for long-enough inputs and fail to converge).
     pub fn from_entropy(bytes: &[u8], label: impl Into<String>) -> Self {
+        let label = Self::normalize_label(label);
         // First attempt: use caller's bytes directly.
         let twists = Self::bytes_to_twists(bytes);
         if is_pauli_closed(&twists) {
             debug_assert!(is_count_balanced(&twists));
-            return Self { twists, label: label.into() };
+            return Self { twists, label };
         }
         // Rejection sampling with fresh entropy mixed in per iteration.
         let mut mixed = bytes.to_vec();
@@ -56,10 +57,16 @@ impl Capability {
             if is_pauli_closed(&twists) {
                 debug_assert!(is_count_balanced(&twists));
                 debug_assert!(achieves_zfa(&twists), "capability must achieve ZFA");
-                return Self { twists, label: label.into() };
+                return Self { twists, label: label.clone() };
             }
         }
         panic!("Pauli closure rejection sampling exceeded budget");
+    }
+
+    /// A label cannot contain the `:` that separates it from the twist hex on
+    /// the wire. Normalize at issuance so a valid token never fails validation.
+    fn normalize_label(label: impl Into<String>) -> String {
+        label.into().replace(':', "-")
     }
 
     /// Deterministic byte→twist pair mapping: each byte yields `[pos, neg]`
@@ -82,18 +89,18 @@ impl Capability {
     pub fn root(label: impl Into<String>) -> Self {
         Self {
             twists: vec![Twist::Plus, Twist::Minus],
-            label: label.into(),
+            label: Self::normalize_label(label),
         }
     }
 
     /// Derive a child capability by appending a ZFA-balanced extension.
-    /// The child is unforgeable without the parent.
+    /// This is structural prefix derivation, not a cryptographic authorization proof.
     pub fn derive(&self, extension: &[u8], label: impl Into<String>) -> Self {
         let child_entropy = Self::from_entropy(extension, "");
         let mut twists = self.twists.clone();
         twists.extend_from_slice(&child_entropy.twists);
         debug_assert!(achieves_zfa(&twists));
-        Self { twists, label: label.into() }
+        Self { twists, label: Self::normalize_label(label) }
     }
 
     pub fn label(&self) -> &str {
@@ -174,5 +181,13 @@ mod tests {
         let cap = Capability::root("test");
         let s = cap.to_string();
         assert!(s.starts_with("cap:test:"));
+    }
+
+    #[test]
+    fn labels_cannot_break_token_wire_shape() {
+        let cap = Capability::from_entropy(&[0xAB; 16], "note-USD:series");
+        assert_eq!(cap.label(), "note-USD-series");
+        assert_eq!(cap.to_string().split(':').count(), 3);
+        assert_eq!(Capability::root("a:b").to_string().split(':').count(), 3);
     }
 }

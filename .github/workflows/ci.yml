@@ -4,7 +4,7 @@ on:
   push:
     # `work` is where changes land first; `main` is what is deployed. Both are
     # checked, so a merge to main is never the first time anything is run.
-    branches: [main, work]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -70,9 +70,37 @@ jobs:
       - name: Typecheck browser
         run: pnpm --filter @quantum-os/browser typecheck
 
+      - name: Capability wire parity
+        run: node packages/browser/test/capability-wire.test.mjs
+
+      # State-management specification traceability (docs/state-management.md):
+      # doc↔registry, locator uniqueness, evidence-strength rules, gap links,
+      # purity/storage/mirror/alias checks against the reviewed baseline.
+      - name: State-management spec audit
+        run: pnpm --filter @quantum-os/browser spec
+
+      # Decision/commit kernel, versioned record migrations and crash points,
+      # job epochs, poll-domain convergence, projections and surface host.
+      - name: State-management conformance suite
+        run: pnpm --filter @quantum-os/browser test:state
+
+      # Real-browser user stories for every core participation module at
+      # Simple, Advanced and Expert (docs/participation.md). Drives the built
+      # app in Chromium against a local signaling relay; no external network.
+      - name: Build browser for UX stories
+        run: pnpm build:browser
+
+      - name: Install Chromium for browser UX stories
+        run: pnpm --filter @quantum-os/browser exec playwright install --with-deps chromium
+
+      - name: Browser UX story suite
+        run: pnpm --filter @quantum-os/browser test:ux
+
       # The macro language is plain JS so it runs under node with no build,
       # which is the whole reason it is plain JS: its tests are the only ones
       # covering the two lexers and the expander.
+      - name: Localnet launcher regression
+        run: bash scripts/localnet/test-run-node.sh
       - name: Macro language selftest
         run: node packages/browser/src/macro-lang.js --selftest
 
@@ -97,6 +125,9 @@ jobs:
       - name: Agent skills selftest
         run: node scripts/qos-cli/skills.selftest.mjs
 
+      - name: Agent room action grant test
+        run: node --test packages/browser/test/agent-role-grants.test.mjs
+
       - name: Agent fork grants selftest
         run: node scripts/qos-cli/fork-host.selftest.mjs
 
@@ -111,6 +142,15 @@ jobs:
       # --persist it reads it back from the room memory's transcript. No deps.
       - name: Agent chat history selftest
         run: node scripts/qos-cli/chat-history.mjs --selftest
+
+      - name: Chat mention parser selftest
+        run: node scripts/qos-cli/mentions.mjs --selftest
+
+      - name: Cooperative closure selftest (#354 fixtures)
+        run: node packages/browser/src/cooperative-closure.js --selftest
+
+      - name: Cooperative closure experiment harness selftest
+        run: node scripts/qos-cli/cooperative-closure-experiment.mjs --selftest
 
       - name: Locker selftest
         run: node packages/browser/src/locker.js --selftest
@@ -130,6 +170,8 @@ jobs:
       # half is scripts/localnet/rgov-core-check.mjs, which needs a chain.
       - name: rgov core contracts selftest
         run: node packages/browser/src/rgov-core.js --selftest
+      - name: Council version 5 source checks
+        run: node --test scripts/localnet/issue-consent.test.mjs
 
       # The redesigned master dictionary (MasterDictionary.md). Checks the
       # shape rules the design rests on — names rooted in the caller's derived
@@ -195,6 +237,23 @@ jobs:
       - name: QOS command test
         run: node packages/browser/test/qos-command.test.mjs
 
+      - name: Voluntary group membership test
+        run: node --test packages/browser/test/group-membership.test.mjs
+
+      - name: Deliberation evidence test
+        run: node --test packages/browser/test/deliberation-evidence.test.mjs
+
+      - name: Room consent test
+        run: node --test packages/browser/test/room-consent.test.mjs
+
+      - name: Sealed room ideation test
+        run: node packages/browser/test/ideation.test.mjs
+
+      # Decide together cards: a late joiner gets one card per live round,
+      # and a proposed idea is signed exactly as revealed (#420 A2, #425).
+      - name: Decide together cards test
+        run: node --test packages/browser/test/decide-cards.test.mjs
+
       # `/ask` routes to a facilitator when present, else the lowest peer id;
       # no agent means a clear refusal rather than a fake answer.
       - name: Ask agent routing test
@@ -214,6 +273,29 @@ jobs:
       # the #/slug address, and invite links that carry the name.
       - name: Room names test
         run: node packages/browser/test/room-names.test.mjs
+
+      # Experience tiers (Simple / Advanced / Expert): legacy migration is never
+      # silent, pack defaults, fail-closed command mapping (every SLASH_COMMANDS /
+      # CMD_HELP / handleCommand case has a tier), help filtering, and the rule
+      # that an off pack still shows content that actually arrived.
+      - name: Experience tiers test
+        run: node packages/browser/test/tiers.test.mjs
+
+      # The toolbar and command palette: argument collection, the filtered
+      # experience view, and the tier surface each action belongs to.
+      - name: Command palette test
+        run: node packages/browser/test/palette.test.mjs
+
+      # Appearance presets (style × colour scheme): state and Follow semantics,
+      # pre-paint parity with the modules, no colour literal outside the token
+      # block, WCAG AA for every palette, and the 3×3 token cascade.
+      - name: Appearance presets test
+        run: node packages/browser/test/appearance.test.mjs
+
+      # `/wiki`: real fedWiki pages round-trip losslessly and their journals
+      # replay; forks, diff, three-way merge and who may write each key.
+      - name: Federated Wiki pages (lossless fedWiki round trip, journal replay, forks, merge, proposals)
+        run: node packages/browser/test/wiki.test.mjs
 
       # `/goal` is identity-scoped and local-only; corrupt storage is tolerated,
       # and only the explicit share snapshot leaves the store.

@@ -327,7 +327,7 @@ export async function readResultRecord(cfg) {
   const r = await evalTerm(cfg, `new lookup(\`rho:registry:lookup\`), stored in {
   lookup!(\`${uri}\`, *stored) |
   for (@record <- stored) {
-    match record { (_, (n, value)) => { return!((n, value)) }  _ => { Nil } }
+    match record { (n, value) => { return!((n, value)) }  _ => { Nil } }
   }
 }`).catch(() => null);
   const raw = r?.values?.[0];
@@ -360,10 +360,12 @@ const nonceByUrl = new Map();
  * revVault transfer may send nothing at all — a known rnode-build gap, see
  * CLAUDE.md's rholang "Known gaps").
  */
-export async function deployTerm(cfg, term, { waitAttempts = 6 } = {}) {
+export async function deployTerm(cfg, term, { waitAttempts = 6, canSubmit = () => true } = {}) {
   if (!cfg.key) return { ok: false, message: "no deploy key configured" };
 
-  let nonce = nonceByUrl.get(cfg.url);
+  // A caller that knows the slot's next nonce (e.g. a wiki anchor's seq) can
+  // pass cfg.nonce and skip the read; finality may lag a just-written record.
+  let nonce = cfg.nonce ?? nonceByUrl.get(cfg.url);
   if (nonce === undefined) {
     const rec = await readResultRecord(cfg).catch(() => ({ nonce: null }));
     nonce = (rec.nonce ?? 0) + 1;
@@ -380,6 +382,7 @@ export async function deployTerm(cfg, term, { waitAttempts = 6 } = {}) {
     shardId: status.shardId || cfg.shard,
   };
   const { deployer, signature } = signDeployData(data, cfg.key);
+  if (!canSubmit()) return { ok: false, message: "Deploy authorization expired or was revoked before submission." };
   const reply = await postJson(cfg, "/api/deploy", { data, deployer, signature, sigAlgorithm: "secp256k1" });
   const text = typeof reply === "string" ? reply : JSON.stringify(reply);
   const ok = /success/i.test(text);

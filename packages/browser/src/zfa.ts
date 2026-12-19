@@ -51,7 +51,6 @@ interface ZfaWasm {
   wasm_charge(bytes: Uint8Array): number;
   wasm_capability_from_entropy(bytes: Uint8Array, label: string): string;
   wasm_capability_valid(hex: string): boolean;
-  wasm_capability_v2_candidate(label: string): string;
 }
 
 let _wasm: ZfaWasm | null = null;
@@ -285,32 +284,29 @@ export function spectralGap(twists: Uint8Array): number {
   return Math.abs(pos - (twists.length - pos));
 }
 
-/// Generate a ZFA-balanced capability token using browser entropy.
-/// Uses rejection sampling so the result is also Pauli-closed (~25% of random
+/// Issue a ZFA-balanced capability token using browser entropy.
+/// Draws 34 random bytes (the adopted issuance profile): the alternating
+/// pos/neg pair encoding keeps 4 bits per byte and Pauli-closure rejection
+/// removes 2 bits, giving ~134 bits of idealized output min-entropy. Uses
+/// rejection sampling so the result is also Pauli-closed (~25% of random
 /// count-balanced sequences pass; expected ~4 iterations).
 export function generateCapability(label: string): string {
-  return generateCapabilityProfile(label, 16);
-}
-
-/** Research candidate only. The default issuer and existing room IDs stay unchanged. */
-export function generateCapabilityV2Candidate(label: string): string {
-  if (_wasm) return _wasm.wasm_capability_v2_candidate(label);
-  return generateCapabilityProfile(label, 34);
-}
-
-function generateCapabilityProfile(label: string, size: number): string {
-  const bytes = new Uint8Array(size);
+  // `:` separates the label from the hex payload on the wire, so a label that
+  // contains one would mint a token the validators reject. Normalize it at
+  // issuance so issuance and validation cannot disagree.
+  const safeLabel = label.replace(/:/g, "-");
+  const bytes = new Uint8Array(34);
   crypto.getRandomValues(bytes);
-  if (_wasm) return _wasm.wasm_capability_from_entropy(bytes, label);
+  if (_wasm) return _wasm.wasm_capability_from_entropy(bytes, safeLabel);
 
   // First attempt: use the caller's entropy directly.
   let twists = bytesToTwists(bytes);
   if (isPauliClosed(twists)) {
-    return formatCap(label, twists);
+    return formatCap(safeLabel, twists);
   }
   // Rejection sampling with fresh entropy mixed in per iteration. (A counter-
   // derived salt can leave fixed byte positions and fail to converge for
-  // 16-byte inputs; independent samples guarantee the ~25% pass rate.)
+  // long-enough inputs; independent samples guarantee the ~25% pass rate.)
   const mixed = new Uint8Array(bytes.length);
   const extra = new Uint8Array(bytes.length);
   for (let attempt = 0; attempt < 1_000_000; attempt++) {
@@ -318,7 +314,7 @@ function generateCapabilityProfile(label: string, size: number): string {
     for (let i = 0; i < bytes.length; i++) mixed[i] = bytes[i] ^ extra[i];
     twists = bytesToTwists(mixed);
     if (isPauliClosed(twists)) {
-      return formatCap(label, twists);
+      return formatCap(safeLabel, twists);
     }
   }
   throw new Error("Pauli closure rejection sampling exceeded budget");
@@ -345,11 +341,11 @@ function formatCap(label: string, twists: Uint8Array): string {
 export function validateCapability(token: string): boolean {
   if (_wasm) return _wasm.wasm_capability_valid(token);
   const parts = token.split(":");
-  if (parts.length < 3 || parts[0] !== "cap") return false;
+  if (parts.length !== 3 || parts[0] !== "cap") return false;
   // Each char encodes one twist value (0–7). Reject any char outside that range
   // rather than silently filtering, which would let malformed tokens pass.
   const hexStr = parts[2];
-  if (hexStr.length === 0 || !/^[0-7]+$/.test(hexStr)) return false;
+  if (hexStr.length === 0 || /[^0-7]/.test(hexStr)) return false;
   const twistBytes = Uint8Array.from([...hexStr].map(c => parseInt(c, 10)));
   return achievesZfa(twistBytes);
 }

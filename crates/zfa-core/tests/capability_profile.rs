@@ -30,9 +30,9 @@ fn quotient_pair_model_matches_runtime() {
 }
 
 #[test]
-fn candidate_native_shape_and_closure() {
+fn generated_native_shape_and_closure() {
     for _ in 0..32 {
-        let c = Capability::generate_v2_candidate("fixture");
+        let c = Capability::generate("fixture");
         assert_eq!(c.twists().len(), 68);
         assert!(c.is_valid());
         assert!(c.twists().chunks_exact(2).all(|p| p[0].is_positive() && p[1].is_negative()));
