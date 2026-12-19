@@ -65,14 +65,18 @@ class FakePC {
     this.iceConnectionState = "new";
     this.signalingState = "stable";
     this.localDescription = { sdp: "a=ice-ufrag:AAAA" };
+    this.iceAdded = [];
     made.push(this);
   }
   createDataChannel() { return { readyState: "connecting", send() {}, close() {} }; }
   async createOffer() { return { type: "offer", sdp: "a=ice-ufrag:AAAA" }; }
   async createAnswer() { return { type: "answer", sdp: "a=ice-ufrag:BBBB" }; }
   async setLocalDescription() {}
-  async setRemoteDescription() {}
-  async addIceCandidate() {}
+  async setRemoteDescription(description) { this.remoteDescription = description; }
+  async addIceCandidate(candidate) {
+    if (!this.remoteDescription) throw new Error("remote description is not set");
+    this.iceAdded.push(candidate.candidate);
+  }
   getSenders() { return []; }
   addTrack() { return {}; }
   close() {
@@ -86,6 +90,7 @@ class FakePC {
 }
 provide("RTCPeerConnection", FakePC);
 provide("RTCSessionDescription", class {});
+provide("RTCIceCandidate", class { constructor(candidate) { Object.assign(this, candidate); } });
 
 const { QOSPeer, ringSkipNeighbors } = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
@@ -133,6 +138,80 @@ const offersTo = (id) => sent.filter((m) => m.type === "offer" && m.to === id).l
     }
     p.disconnect();
   }
+}
+
+// Trickle ICE can precede either the offer or the completion of an answer.
+{
+  const makePeer = (id) => new QOSPeer({ peerId: id, signalingUrl: "wss://x", roomId: "cap:room:0246" });
+  const ice = (ufrag, n) => ({
+    candidate: "candidate:" + n + " 1 udp 2122260223 192.0.2.1 12000 typ host",
+    sdpMid: "0",
+    usernameFragment: ufrag,
+  });
+  const sdp = (ufrag) => "a=ice-ufrag:" + ufrag;
+  const p = makePeer("a");
+  p.roster.add("m");
+  const early = ice("FIRST", 1);
+  await p.handleIce("m", early);
+  const restarted = ice("NEXT", 2);
+  await p.handleIce("m", restarted);
+  check("ICE alone does not create a connection", !p.connections.has("m"));
+  await p.handleOffer("m", sdp("FIRST"));
+  const live = p.connections.get("m");
+  check("candidate before the offer is applied only to its matching description",
+    live.iceAdded.length === 1 && live.iceAdded[0] === early.candidate, live.iceAdded);
+  const legacy = ice(undefined, 3);
+  await p.handleIce("m", legacy);
+  check("untagged candidates still reach an installed description",
+    live.iceAdded.length === 2 && live.iceAdded[1] === legacy.candidate, live.iceAdded);
+  await p.handleOffer("m", sdp("NEXT"));
+  const next = p.connections.get("m");
+  check("a later generation drains only on its replacement connection",
+    next !== live && live.iceAdded.length === 2 &&
+    next.iceAdded.length === 1 && next.iceAdded[0] === restarted.candidate, next.iceAdded);
+  p.disconnect();
+
+  const high = makePeer("z");
+  await high.initiateConnection("m");
+  const pc = high.connections.get("m");
+  pc.signalingState = "have-local-offer";
+  await high.handleIce("m", ice("GLARE", 4));
+  await high.handleOffer("m", sdp("GLARE"));
+  await high.handleIce("m", ice("GLARE", 5));
+  const later = ice("ANSWER", 6);
+  let install;
+  pc.setRemoteDescription = (description) => new Promise((resolve) => {
+    install = () => { pc.remoteDescription = description; resolve(); };
+  });
+  const answering = high.handleAnswer("m", sdp("ANSWER"));
+  await high.handleIce("m", later);
+  check("an answer still being installed does not receive candidates yet", pc.iceAdded.length === 0);
+  install();
+  await answering;
+  check("the accepted answer drains its candidate, not either ignored-offer candidate",
+    pc.iceAdded.length === 1 && pc.iceAdded[0] === later.candidate, pc.iceAdded);
+  high.disconnect();
+
+  const bounded = makePeer("a");
+  bounded.roster.add("m");
+  for (let n = 0; n < 34; n++) await bounded.handleIce("m", ice("QUEUE", n));
+  await bounded.handleOffer("m", sdp("QUEUE"));
+  const kept = bounded.connections.get("m").iceAdded;
+  check("the early queue retains only the most recent 32 candidates",
+    kept.length === 32 && kept[0] === ice("QUEUE", 2).candidate, kept.length);
+  bounded.disconnect();
+
+  const departing = makePeer("a");
+  departing.roster.add("m");
+  await departing.handleIce("m", ice("RETURN", 7));
+  departing.handleSignal({ type: "left", peerId: "m" });
+  await departing.handleIce("m", ice("RETURN", 8));
+  departing.roster.add("m");
+  await departing.handleOffer("m", sdp("RETURN"));
+  const restored = departing.connections.get("m").iceAdded;
+  check("departure clears the queue and unknown peers' early ICE is not carried forward",
+    restored.length === 0, restored);
+  departing.disconnect();
 }
 
 // --- the bounded-degree overlay: ring + skip-links ---------------------------
