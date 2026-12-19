@@ -119,6 +119,7 @@ import {
   parseRelayText,
   textFromDryLine,
   relayEnvelope,
+  requestCorrelation,
   workerRequest,
   deriveResultKind,
   summaryText,
@@ -552,19 +553,9 @@ async function main() {
     if (entry) {
       roomPending.delete(id);
     } else {
-      // Compatibility with a worker that echoes the room `msg` instead of the
-      // relay id. Unambiguous only while one request uses that msg; the
-      // documented contract is to echo relay.id.
-      const matches = [];
-      for (const [relayId, candidate] of roomPending) {
-        if (candidate.msg === id) matches.push([relayId, candidate]);
-      }
-      if (matches.length === 1) {
-        entry = matches[0][1];
-        roomPending.delete(matches[0][0]);
-        console.error(`[exec-worker] worker answered with the room msg id ${JSON.stringify(id)}; echo relay.id instead.`);
-      } else if (matches.length > 1) {
-        console.error(`[exec-worker] worker response id ${JSON.stringify(id)} is ambiguous between ${matches.length} requests; echo relay.id.`);
+      const msgMatch = [...roomPending.values()].some((candidate) => candidate.msg === id);
+      if (msgMatch) {
+        console.error(`[exec-worker] worker response id ${JSON.stringify(id)} is a room msg, not the allocated relay.id; echo relay.id.`);
         return;
       }
     }
@@ -624,6 +615,7 @@ async function main() {
         refs: [],
         requires_response: false,
         text: "result too large to render",
+        correlation: envelope.correlation,
       });
       const fallbackLine = fitTextToLine(fallback, { maxBytes });
       if (!fallbackLine.ok) {
@@ -777,6 +769,7 @@ async function main() {
       packet: envelope.packet,
       packet_hash: envelope.packet_hash,
       msg: roomMsg,
+      correlation: requestCorrelation(from, roomMsg),
       refs: Array.isArray(envelope.refs) ? envelope.refs : [],
       meta: hasMeta ? envelope.meta : null,
       timer: null,
@@ -811,6 +804,7 @@ async function main() {
       refs: entry.refs,
       requires_response: false,
       text,
+      correlation: entry.correlation,
     }));
   }
 
@@ -844,7 +838,8 @@ async function main() {
         postErrorReply(entry, "worker returned evidence for a different packet; reply withheld");
         return;
       }
-      postEnvelope({ ...result, requires_response: false });
+      postEnvelope({ ...result, packet_hash: envelopeHash || entry.packet_hash,
+        requires_response: false, correlation: entry.correlation });
       return;
     }
 
@@ -882,6 +877,7 @@ async function main() {
       requires_response: false,
       text: summaryText(result, maxBytes),
       meta,
+      correlation: entry.correlation,
     }));
   }
 

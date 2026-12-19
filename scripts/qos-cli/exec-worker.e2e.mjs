@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { QOSPeer } from "./qospeer.mjs";
 import { generateCapability } from "./zfa.mjs";
-import { chatLine, relayEnvelope } from "./exec-worker-protocol.mjs";
+import { chatLine, relayEnvelope, requestCorrelation } from "./exec-worker-protocol.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.QOS_E2E_PORT || 4466);
@@ -183,6 +183,11 @@ try {
     senders.map((sender) => String(sender).slice(0, 18)).join(","));
   ok(await waitFor(() => received.filter((text) => text.includes('"msg":"M04-reply"')).length === 2),
     "both same-msg requests are answered in the room", err.slice(-400));
+  const m04Replies = received.filter((text) => text.includes('"msg":"M04-reply"'));
+  const correlations = m04Replies.map((text) => /"correlation":"([^"]+)"/.exec(text)?.[1]);
+  ok(correlations.includes(requestCorrelation(driver.peerId, "M04")) &&
+    correlations.includes(requestCorrelation(driver2.peerId, "M04")),
+    "each requester can match its own reply by room-safe correlation", correlations.join(","));
 
   ok([...kinds].every((kind) => kind === "chat" || kind === "name"),
     "the relay sent only name and chat envelopes", [...kinds].join(","));

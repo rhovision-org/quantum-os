@@ -376,6 +376,12 @@ rl.on("line", (line) => {
         msg: "M99", kind: "verify-result", refs: [], requires_response: true, text: "worker envelope" } });
       return;
     }
+    if (text.includes("full-empty-hash")) {
+      out({ schema: "qos.worker/1", id: (m.relay && m.relay.id) || m.msg, ok: true, result: {
+        schema: "qos-relay/1", packet: m.packet, packet_hash: "",
+        msg: "M100", kind: "verify-result", refs: [], requires_response: false, text: "worker envelope without hash" } });
+      return;
+    }
     if (text.includes("mismatch")) {
       out({ schema: "qos.worker/1", id: (m.relay && m.relay.id) || m.msg, ok: true, result: { verified: true, packet: "other-packet", documents: 1 } });
       return;
@@ -618,6 +624,13 @@ try {
   ok(await waitFor(() => replyLine("M99") !== ""), "responses: a full worker envelope is posted", stderr.slice(-300));
   const m99 = replyLine("M99");
   ok(m99.includes('"requires_response":false'), "responses: the full worker envelope is forced terminal");
+  sendLine(chatLine(relayEnvelope({
+    packet: "qos-pump", packet_hash: PACKET_HASH, msg: "F2", kind: "challenge",
+    requires_response: true, text: "full-empty-hash",
+  })).text);
+  ok(await waitFor(() => replyLine("M100") !== ""), "responses: an empty-hash full worker envelope is posted", stderr.slice(-300));
+  ok(replyLine("M100").includes(`"packet_hash":"${PACKET_HASH}"`),
+    "responses: the request packet hash is preserved when the full envelope omits it");
   const forwardedBeforeEcho = forwarded().length;
   sendLine(m99);
   await sleep(300);

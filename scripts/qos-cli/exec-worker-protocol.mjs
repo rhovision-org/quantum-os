@@ -411,6 +411,18 @@ export function parseRelayText(text, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
   return validateRelayEnvelope(envelope, { inbound: true });
 }
 
+/** Opaque, room-safe correlation for a sender+message pair. */
+export function requestCorrelation(from, msg) {
+  const text = `${String(from ?? "")}\0${String(msg ?? "")}`;
+  let a = 0x811c9dc5, b = 0x9e3779b9;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ c, 0x85ebca6b) >>> 0;
+  }
+  return `c:${a.toString(16).padStart(8, "0")}${b.toString(16).padStart(8, "0")}`;
+}
+
 /** Build a qos-relay/1 envelope with the fields the wire names. */
 export function relayEnvelope({
   packet = "",
@@ -421,6 +433,7 @@ export function relayEnvelope({
   requires_response = false,
   text = "",
   meta = null,
+  correlation = undefined,
 } = {}) {
   const envelope = {
     schema: RELAY_SCHEMA,
@@ -433,6 +446,7 @@ export function relayEnvelope({
     text: String(text),
   };
   if (meta !== null && meta !== undefined) envelope.meta = meta;
+  if (typeof correlation === "string" && correlation) envelope.correlation = correlation;
   return envelope;
 }
 
