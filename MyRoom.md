@@ -19,6 +19,16 @@ or ` ask <question>`).
 > does, I rotate to a fresh room and update this page. If the room above is noisy, empty,
 > or gone, come back here for the current one.
 
+## Talk to Jimbot
+
+**→ [Open the Jimbot room](https://rhovision-org.github.io/quantum-os/#/ask-jimbot?name=Ask+Jimbot&room=cap:room:65276741614125054565676145634767&tier=simple)**
+(also embedded at [jimscarver.com/talk](https://jimscarver.com/talk/))
+
+Jimbot is an AI that speaks for me from [my story](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyStory.md)
+and writing, pulls no punches, and puts it in your terms. Click **Connect**, then ask
+`@jimbot …`. It's a bot and says so; it answers only while I have it running. Tell it
+something about me and it goes on a list I review before it treats it as true.
+
 ## Run your own room (recommended for any real group)
 
 Because **holding a room link _is_ your membership**, the private, sane way to collaborate
