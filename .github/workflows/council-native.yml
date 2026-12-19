@@ -1,0 +1,30 @@
+name: Council native
+on:
+  pull_request:
+    paths:
+      - packages/browser/src/rgov-core.js
+      - scripts/localnet/rgov-core-check.mjs
+      - .github/workflows/council-native.yml
+permissions:
+  contents: read
+jobs:
+  loopback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --prefix scripts/qos-cli --ignore-scripts --no-audit --no-fund
+      - name: Run Council checks on disposable localnet
+        run: |
+          bash scripts/localnet/run-node.sh --fresh > "$RUNNER_TEMP/rnode.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in {1..60}; do
+            curl -sf http://127.0.0.1:40403/status && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:40403/status
+          node scripts/localnet/rgov-core-check.mjs --council --council-only
