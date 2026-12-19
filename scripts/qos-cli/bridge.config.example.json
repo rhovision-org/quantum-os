@@ -1,0 +1,16 @@
+[
+  {
+    "channelId": "123456789012345678",
+    "roomId": "cap:room:REPLACE_WITH_GENERAL_ROOM_CAP",
+    "name": "discord-general",
+    "askPrefix": "facil",
+    "allowedCommands": ["facil status", "facil help"],
+    "notice": "Messages here are relayed into a QuantumOS room and may be answered by an AI agent. Do not share secrets. See the trial consent notice before taking part.",
+    "noticePin": true
+  },
+  {
+    "channelId": "987654321098765432",
+    "roomId": "cap:room:REPLACE_WITH_DEV_ROOM_CAP",
+    "name": "discord-dev"
+  }
+]

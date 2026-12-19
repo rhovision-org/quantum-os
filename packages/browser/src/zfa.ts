@@ -288,14 +288,18 @@ export function spectralGap(twists: Uint8Array): number {
 /// Uses rejection sampling so the result is also Pauli-closed (~25% of random
 /// count-balanced sequences pass; expected ~4 iterations).
 export function generateCapability(label: string): string {
+  // `:` separates the label from the hex payload on the wire, so a label that
+  // contains one would mint a token the validators reject. Normalize it at
+  // issuance so issuance and validation cannot disagree.
+  const safeLabel = label.replace(/:/g, "-");
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
-  if (_wasm) return _wasm.wasm_capability_from_entropy(bytes, label);
+  if (_wasm) return _wasm.wasm_capability_from_entropy(bytes, safeLabel);
 
   // First attempt: use the caller's entropy directly.
   let twists = bytesToTwists(bytes);
   if (isPauliClosed(twists)) {
-    return formatCap(label, twists);
+    return formatCap(safeLabel, twists);
   }
   // Rejection sampling with fresh entropy mixed in per iteration. (A counter-
   // derived salt can leave fixed byte positions and fail to converge for
@@ -307,7 +311,7 @@ export function generateCapability(label: string): string {
     for (let i = 0; i < bytes.length; i++) mixed[i] = bytes[i] ^ extra[i];
     twists = bytesToTwists(mixed);
     if (isPauliClosed(twists)) {
-      return formatCap(label, twists);
+      return formatCap(safeLabel, twists);
     }
   }
   throw new Error("Pauli closure rejection sampling exceeded budget");

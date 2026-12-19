@@ -29,11 +29,12 @@ impl Capability {
     /// independent samples per iteration (a counter-derived salt can leave fixed
     /// byte positions for long-enough inputs and fail to converge).
     pub fn from_entropy(bytes: &[u8], label: impl Into<String>) -> Self {
+        let label = Self::normalize_label(label);
         // First attempt: use caller's bytes directly.
         let twists = Self::bytes_to_twists(bytes);
         if is_pauli_closed(&twists) {
             debug_assert!(is_count_balanced(&twists));
-            return Self { twists, label: label.into() };
+            return Self { twists, label };
         }
         // Rejection sampling with fresh entropy mixed in per iteration.
         let mut mixed = bytes.to_vec();
@@ -47,10 +48,16 @@ impl Capability {
             if is_pauli_closed(&twists) {
                 debug_assert!(is_count_balanced(&twists));
                 debug_assert!(achieves_zfa(&twists), "capability must achieve ZFA");
-                return Self { twists, label: label.into() };
+                return Self { twists, label: label.clone() };
             }
         }
         panic!("Pauli closure rejection sampling exceeded budget");
+    }
+
+    /// A label cannot contain the `:` that separates it from the twist hex on
+    /// the wire. Normalize at issuance so a valid token never fails validation.
+    fn normalize_label(label: impl Into<String>) -> String {
+        label.into().replace(':', "-")
     }
 
     /// Deterministic byte→twist pair mapping: each byte yields `[pos, neg]`
@@ -73,7 +80,7 @@ impl Capability {
     pub fn root(label: impl Into<String>) -> Self {
         Self {
             twists: vec![Twist::Plus, Twist::Minus],
-            label: label.into(),
+            label: Self::normalize_label(label),
         }
     }
 
@@ -84,7 +91,7 @@ impl Capability {
         let mut twists = self.twists.clone();
         twists.extend_from_slice(&child_entropy.twists);
         debug_assert!(achieves_zfa(&twists));
-        Self { twists, label: label.into() }
+        Self { twists, label: Self::normalize_label(label) }
     }
 
     pub fn label(&self) -> &str {
@@ -165,5 +172,13 @@ mod tests {
         let cap = Capability::root("test");
         let s = cap.to_string();
         assert!(s.starts_with("cap:test:"));
+    }
+
+    #[test]
+    fn labels_cannot_break_token_wire_shape() {
+        let cap = Capability::from_entropy(&[0xAB; 16], "note-USD:series");
+        assert_eq!(cap.label(), "note-USD-series");
+        assert_eq!(cap.to_string().split(':').count(), 3);
+        assert_eq!(Capability::root("a:b").to_string().split(':').count(), 3);
     }
 }

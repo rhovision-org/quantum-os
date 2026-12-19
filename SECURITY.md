@@ -1,5 +1,11 @@
 # Security
 
+> **Release gate (approved 2026-12-02):** security, recovery and mixed-version criteria are
+> tracked in [#387](https://github.com/rhovision-org/quantum-os/issues/387) and the
+> [cooperative intelligence direction](docs/cooperative-intelligence.md). A green CI run
+> does not establish security, recoverability or distributed correctness. Open threats
+> remain release-blocking until fault-injection, restoration and provenance tests pass.
+
 ## Threat model
 
 [quantum-os](README.md) is a peer-to-peer browser application. The security boundary is the **ZFA capability token** — a bearer secret with a publicly checkable algebraic shape. Shape validity is not evidence of issuer authenticity, possession of another secret, or authorization for a particular operation. The signaling relay is not trusted with plaintext control-plane content; metadata and availability remain exposed. See [Security assurance boundary](docs/security-assurance-boundary.md).
@@ -194,6 +200,31 @@ Tokens are generated using `crypto.getRandomValues()` (browser) or `getrandom` (
 The [Lean model](https://github.com/rhovision-org/quantum-logical-framework/blob/2b93f23fd8f8cbcbac330710f305a62a38e4905d/lean/RhoQuCalc.lean) proves `rho_process_always_zfa` for `achieves_ZFA (toTopoString p)`. `toTopoString` encodes action/lift as opposite-phase pairs and composes by concatenation. `decoherence_impossibility` specializes that result to parallel composition. Neither quantifies over browser adversaries, token issuance, secret leakage, or authorization. `is_valid_transition` is currently `True` (placeholder); it is not a determinant-preservation proof. No extraction/refinement theorem connecting this model to the deployed Rust/WASM/TypeScript application is supplied by these results.
 
 Rust source: [`crates/zfa-core/src/capability.rs`](crates/zfa-core/src/capability.rs)
+
+### Pending architecture decision: transferable room records (#375 / #381)
+
+**Proposed, not approved for merge.** The sealed-ideation branch uses room-specific Ed25519 records; membership and downstream governance PRs build on them. This is an exception to the existing hash-only core, not a quantum-security upgrade. The existing dyncap verifier preserves a receiver's observed anchor and detects conflicting witnesses when both are seen. Without the seed, it cannot recompute the witness over a payload. A hash commitment proves consistency with a known digest, not who authorized that digest. Replaying a journal establishes deterministic state only conditional on valid admission; it cannot supply missing authorship evidence. The synthetic comparison in `packages/browser/test/ideation.test.mjs` demonstrates this distinction against the actual verifiers.
+
+A room record's current Ed25519 signature allows independent verification after relay/reload and rejects altered data or a different room scope. It does not by itself establish a person's identity, global ordering, completeness, finality, or revocation; those remain reducer, policy and availability obligations. Under a cryptographically relevant quantum computer, Shor's algorithm could recover a signing secret from its public key and permit forged commitments, locks, reveals, closures and membership/authority records attributed to that key. Archived signatures are not a post-quantum proof of authorship. Room encryption and SHA-256 commitments do not repair that failure.
+
+#### Existing-primitives composition witness
+
+The `scoped capability and canonical journal replay` case in the existing ideation suite executes the actual QosEventSigner, scoped grant, QosEventLog and process reducer with disposable local fixtures. It distinguishes four conditions:
+
+- An admitted author-bound nomination survives independent replay, and the same journal converges in a different arrival order.
+- A different claimed source cannot exercise the scoped grant.
+- A fresh journal cannot establish the missing premise that a claimed anchor is bound to the private seed which produced the witness. The same grant and consistent hashes therefore do not establish independently verified authorship.
+- An independently obtained SHA-256 journal digest distinguishes the two histories. A digest supplied alongside its own untrusted history does not establish that premise. An already observed conflicting sequence is quarantined by the existing journal, which detects equivocation rather than choosing an authentic branch.
+
+Consequently direct observation under the existing continuity model, or recovery against an independently trusted checkpoint, remains usable within its stated trust boundary. A cold peer receiving only transferable history does not obtain equivalent authorship, completeness, or revocation guarantees. This is a counterexample to sufficiency of the current composition, not a proof against all SHA-256-based authentication schemes. The fixture is offline and introduces no runtime primitive or change to wire admission.
+
+Options for maintainer decision:
+
+- Retain the hash-only transport and explicitly restrict authoritative admission to directly observed, pinned sessions; relayed records without independently established provenance remain unverified. This changes offline replay and voluntary exit availability guarantees and requires a new admission design, not just replacing a signature field.
+- Accept transferable Ed25519 verification as an explicit classical exception with documented trust boundaries, migration and compromise handling. This is not approved by the strategic direction in #388.
+- Evaluate a hash-based post-quantum transferable authentication design separately, including key lifecycle, signature size, relay limits, browser/Node conformance and revocation. No new primitive is introduced by this evidence change.
+
+Until the architecture decision is recorded, do not treat #375/#381 or their dependent governance records as release-ready. The test establishes the limits of the **current** verifier; it does not rule out all hash-based authentication constructions.
 
 ### Quantum security
 
