@@ -47,6 +47,7 @@ if(mode==="publish"){
  const pk=await readFile(new URL("../../../scripts/localnet/pk.txt",import.meta.url),"utf8");
  const key=pk.split("\n").find(l=>l.startsWith("deployer="))?.split("=")[1]?.trim();
  assert.match(key??"",/^[0-9a-f]{64}$/i);
+ configStore.set("qos-signing-authority",JSON.stringify({v:2,kind:"qos.signing-authority",data:{keys:{deploy:{id:"deploy",secretHex:key,createdAt:Date.now()}},reservations:[]}}));
  backend=new RholoRegistryMemory(network,{...cfg,key});
 }else{backend=new RholoRegistryMemory(network,cfg);}
 const service=new QosMemoryBytes(cache,[{
