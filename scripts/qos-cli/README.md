@@ -198,6 +198,8 @@ node dyncap.selftest.mjs # dyncap: sign→verify chain, canonicalization, fork d
 node facilitator-faq.mjs --selftest          # /facil ask answers QOS/decision basics without AI
 node facilitator-advisor.selftest.mjs        # advisor failures surface (incl. a Claude session limit)
 node skills.selftest.mjs                     # activity skills parse, load by name/path, reach the advisor's prompt
+node persona-source.mjs --selftest           # a role's grounding text: file, URL, cache fallback, never a guess
+node visitor-memory.mjs --selftest           # what visitors tell the Jim bot waits for review; only approved items reach it
 node skill-play.e2e.mjs                      # an agent with a skill answers /greeter rules and /greeter play over a relay
 node fork-host.selftest.mjs                  # fork grants: owner check, use limits, expiry, revoke + stop, restart
 node fork.e2e.mjs                            # a real fork: the owner's grant, a request from outside, a copy in room B, revoke stop
@@ -234,7 +236,9 @@ and checks the replies (and, for the observer, the files it writes):
 ```bash
 node list-cmd.e2e.mjs    # `/scribe list N` — the room's screen history
 node mentions.e2e.mjs    # `@skeptic` / `@scribe` in plain chat: each robot reads the mention for its own role (#341)
+node jim.e2e.mjs         # the Jim bot: its story reaches the model, it answers only when addressed, a missing story is said aloud, visitor memories wait for review
 node mentions.mjs --selftest   # the `@name` parser: word boundaries, ambiguity, lemmas, code, emails
+node cooperative-closure-experiment.mjs --selftest   # #354 experiment harness: frozen bank, arms A–D, E unavailable (docs/cooperative-closure-experiment.md)
 node history.e2e.mjs    # a joiner is handed the conversation the facilitator heard (sync-chat)
 node chat-history.mjs --selftest   # history trimming + reading it back from a --persist transcript
 node observer.e2e.mjs    # `/observer start … stop` — records a game, materializes the qos-game/1 record + index
@@ -390,10 +394,32 @@ needs a certificate of its own there.
 nudges, dis/agreement synthesis), `scribe` (quietly tracks decisions, offers to
 record them as `/lemma`), `greeter` (welcomes newcomers, helps set a name), and
 `skeptic` (surfaces the unexamined assumption and asks for evidence before the group
-closes — the Room Best Practices Skeptic), and `observer` (records a live game —
-see below — and never steers). Each role picks a default name, a command
-prefix (`/facil`, `/scribe`, `/greeter`, `/skeptic`, `/observer`), an AI persona, and which
-proactive duties it performs. `facilitator.mjs` remains as a
+closes — the Room Best Practices Skeptic), `observer` (records a live game —
+see below — and never steers), and `jim` (below). Each role picks a default name, a command
+prefix (`/facil`, `/scribe`, `/greeter`, `/skeptic`, `/observer`, `/jim`), an AI persona, and which
+proactive duties it performs.
+
+**The Jim bot (`--role jim`).** A role that speaks for a real person: Jim
+Whitescarver, in the first person, from his own story. Its persona is grounded in
+a **source** (`persona-source.mjs`) — by default his
+[MyStory.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyStory.md)
+and the pages of his website (jimscarver.com's Current Work, including the
+[Jimbot](https://jimscarver.com/view/jimbot/) page), fetched at startup so a restart picks up new chapters, and cached in `--state` for
+when it can't be fetched; `--source <path|url>` (repeatable) points it elsewhere. It says it is
+a bot whenever asked, states life facts only from the source, never promises,
+votes or pays on Jim's behalf, and — with no readable source — says it knows
+nothing of his life rather than guessing. It introduces itself once and then speaks
+only when addressed (`/jim ask …`, `@jimbot …`, `/ask`), and with `--ai` every
+question goes to the model in his voice rather than the canned FAQ. **What visitors
+tell it about Jim** (`/jim remember …`, or a memory shared in conversation, which the
+model marks with a private `REMEMBER:` line) goes onto a review list in
+`<state>/visitor-memories.json`, credited to whoever said it, and is never treated as
+fact while pending. Jim reviews it on the machine that runs the bot —
+`node visitor-memory.mjs --state <state> list | approve <id> | reject <id>` — and an
+approved item joins the bot's grounding on its next answer, no restart. There is no
+in-room approve: a display name is self-chosen, so nothing said in a room proves it
+is Jim. Needs `--ai`
+to be more than an intro: `node agent.mjs --room <cap> --role jim --ai --ai-backend claude-code`. `facilitator.mjs` remains as a
 thin back-compat shim (`--role facilitator`, historical `--state ./.qos-facilitator`).
 
 **Recording a live game (`--role observer`).** An observer is a perspective, not a
@@ -557,13 +583,14 @@ first (`/root` on rhobot.net) and signs for that.
 **Chaired deliberation (`/facil chair <topic>`, needs `--ai`).** The facilitator
 becomes the room's **single neutral chair** and walks the group through six phases —
 **define → alternatives → evaluate → disagreements → agreements → closure** — posting
-a short neutral synthesis at each step and recording a **decision of record** at the
-end. Steer it with `/facil next` (a *participant readiness signal* — anyone can send it;
+a short neutral synthesis at each step and recording an **attributed proposal** at the
+end. Any participant can request it without a grant from the agent owner. Steer it with `/facil next` (a *participant readiness signal* — anyone can send it;
 the one chair performs the transition), `/facil back` (reopen the previous phase),
 `/facil close` (jump to closure), and `/facil cancel`. `/facil status` shows the current
 phase. The closure receipt is written under
 `<state>/rooms/<room>/deliberations/<ts>-<slug>.json` (with a `deliberations.json`
-index); `/lemma` it to enter the decision as a room decision of record. **One leader by
+index). The proposal does not speak for the group or establish a decision of record.
+**One leader by
 design:** Jim's EIES research found a computer leader *and* a human leader at once
 stymies consensus, so the chair is the single leader for the session — don't run it on
 top of a separately human-led topic. It follows best-practice facilitation (neutral
@@ -716,17 +743,15 @@ the agent uses the `$` half yet.
 ### Browser side (the zero-trust signing loop)
 
 The agent only *expands*; the browser validates and signs. `packages/browser/src/rholang-pipeline.ts`
-provides the client half of the pipeline:
+provides linting and local macro expansion:
 
 - `lintRholang(source)` — runs the WASM linter (`crates/zfa-core/src/lint.rs`,
   exposed as `wasm_lint_ok` / `wasm_lint_errors`) on the expanded rholang.
-- `generateKeyPair` / `storeKeyPair` / `loadKeyPair` — a passphrase-wrapped
-  (PBKDF2 → AES-GCM) ECDSA keypair persisted in IndexedDB; the private key never
-  leaves the browser.
-- `signPayload` / `deployToNode` — sign and POST the deploy to the target node.
-- `runDeployPipeline(source, { nodeUrl, passphrase })` — preview → lint → sign →
-  deploy, returning a staged result the UI can display.
+- `expandBareMacro` / `expandMacroProgram` / `macroMode` / `listMacros` — the
+  browser's copy of the `%` macro engine.
 
-> Signing is ECDSA P-256 (Web Crypto has no secp256k1); swap `generateKeyPair` /
-> `signPayload` for secp256k1 (`@noble/curves` or a WASM secp256k1) for real
-> RChain deploys. The key-storage + lint + deploy flow is unchanged.
+Signing and nonce allocation are owned by `packages/browser/src/chain/authority.ts`
+(one serialized authority per browser; durable nonce reservations; key material
+kept out of the node preference config), and real secp256k1 signing/deploy lives
+in `packages/browser/src/rholang.ts`. The old ECDSA P-256 placeholder key store
+was removed so there is a single signing authority.
