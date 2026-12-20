@@ -6,12 +6,18 @@
 // socket holds the seat and tells nobody; a rejoin under the same id resumes
 // with the control-plane traffic it missed; only the grace expiring (or an
 // explicit leave) is a departure; and the `data` relay is authenticated the
-// way a handshake is.
+// way a handshake is. And past the rate limit a frame waits, in order, rather
+// than being dropped, until a bounded backlog is full.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import WebSocket from "ws";
 
 process.env.SIGNAL_GRACE_MS = "400";
+// A small bucket so the pacing test can overrun it; the other tests send a
+// handful of frames and are unaffected (and would only be delayed if not).
+process.env.SIGNAL_RATE_LIMIT = "100";
+process.env.SIGNAL_RATE_BURST = "20";
+process.env.SIGNAL_PACE_MAX_FRAMES = "100";
 const { SignalingServer, GRACE_MS } = await import("../dist/server.js");
 
 const PORT = 40000 + Math.floor(Math.random() * 20000);
@@ -148,3 +154,33 @@ test("an explicit leave is immediate; a zombie socket is superseded by a rejoin"
 });
 
 test.after(() => server.stop());
+
+test("over the rate limit, frames are paced in order, not dropped; past the backlog, refused", async () => {
+  const a = await client("cap:peer:pa");
+  const b = await client("cap:peer:pb");
+  a.join(); await a.next((m) => m.type === "peers");
+  b.join(); await b.next((m) => m.type === "peers");
+  await sleep(300);   // let both buckets refill
+
+  // 80 frames at once: 20 ride the burst, 60 wait for tokens (100/s).
+  for (let i = 0; i < 80; i++) a.send({ type: "data", roomId: ROOM, from: "cap:peer:pa", to: "cap:peer:pb", payload: `p${i}` });
+  const t0 = Date.now();
+  while (b.got.filter((m) => m.type === "data").length < 80 && Date.now() - t0 < 3000) await sleep(20);
+  const got = b.got.filter((m) => m.type === "data").map((m) => m.payload);
+  assert.equal(got.length, 80, "every paced frame is delivered");
+  assert.deepEqual(got, Array.from({ length: 80 }, (_, i) => `p${i}`), "in the order sent");
+  assert.equal(a.got.filter((m) => m.type === "error").length, 0, "nothing refused inside the backlog");
+  assert.ok(Date.now() - t0 >= 400, "the excess was spread out, not relayed at once");
+  b.got.length = 0;
+
+  // 400 at once overruns burst (20) + backlog (100): the rest are refused, and said so.
+  await sleep(1200);
+  for (let i = 0; i < 400; i++) a.send({ type: "data", roomId: ROOM, from: "cap:peer:pa", to: "cap:peer:pb", payload: `q${i}` });
+  await sleep(2000);
+  const refused = a.got.filter((m) => m.type === "error" && /rate limit/.test(m.message)).length;
+  const delivered = b.got.filter((m) => m.type === "data").length;
+  assert.ok(refused > 0, "an abusive burst is still refused");
+  assert.equal(refused + delivered, 400, "every frame is either relayed or refused, none lost silently");
+  assert.ok(server.rateStats().paced > 0);
+  a.close(); b.close();
+});

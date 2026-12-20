@@ -36,6 +36,12 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(version),
     __APP_BUILD__: JSON.stringify(build),
+    // The signaling server a room uses unless `?signal=` or the sidebar says
+    // otherwise. Set QOS_SIGNAL_URL at build time (the Pages workflow reads the
+    // repository variable SIGNAL_URL) to move every new visit to a self-hosted
+    // relay, e.g. the DigitalOcean one in packages/signaling/deploy/; unset,
+    // it stays the Render service.
+    __DEFAULT_SIGNAL__: JSON.stringify(process.env.QOS_SIGNAL_URL || "wss://quantum-os-signaling.onrender.com"),
   },
   plugins: [basicSsl({ name: "quantum-os-dev" })],
   base: "/quantum-os/",   // GitHub Pages repo subpath

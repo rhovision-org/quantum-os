@@ -51,6 +51,11 @@ jobs:
         run: pnpm install
 
       - name: Build browser app
+        # A repository variable (Settings → Secrets and variables → Actions →
+        # Variables) moves the app's default signaling server, e.g. to the
+        # self-hosted relay in packages/signaling/deploy/. Unset: Render.
+        env:
+          QOS_SIGNAL_URL: ${{ vars.SIGNAL_URL }}
         run: pnpm build:browser
 
       - name: Upload Pages artifact
