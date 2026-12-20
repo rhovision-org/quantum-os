@@ -9,6 +9,21 @@ on:
   workflow_dispatch:
 
 jobs:
+  factorial-offline:
+    name: Factorial offline evaluation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Run offline factorial checks (no provider calls)
+        run: |
+          node --test scripts/qos-cli/factorial-pilot.test.mjs
+          node scripts/qos-cli/factorial-manifest.selftest.mjs
+          node scripts/qos-cli/factorial-metrics.selftest.mjs
+          node scripts/qos-cli/listener-controller.selftest.mjs
+
   rust:
     name: Rust tests
     runs-on: ubuntu-latest
