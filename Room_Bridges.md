@@ -89,6 +89,37 @@ QuantumOS rooms are pure peer-to-peer — the signaling server only routes WebRT
 
 `bridge.mjs` relays the live input/output layer (channels, chat) and — opt-in — durable **lemma** and **governance/group** state, verbatim so signatures carry through. It deliberately does **not** bridge **currency/note transfers** (`note-pass`/`note-redeem`/`note-receipt`): those are targeted, conservation-checked value moves, and relaying them across rooms would double-spend or misroute value — currencies belong to one room's ledger. (A room's currency *declarations* could be bridged read-only in a future revision; transfers should not.) Because receivers cannot re-derive a forwarded envelope's witness (`dyncap.ts`), bridged state inherits the *forwarder's* trust — run bridges you and your counterparts trust, and only into rooms whose caps you hold. The QLF ER=EPR framing is a faithful analogy for *how* information becomes shared (a mutual closure through a member of both), not a claim that the two rooms become one entangled quantum state.
 
+## External platforms — Discord (a hub, not a mesh)
+
+[`scripts/qos-cli/discord-bridge.mjs`](scripts/qos-cli/discord-bridge.mjs) bridges Discord channels to rooms. It is the same primitive — one peer standing in two places — with a different topology.
+
+**One peer per room.** `QOSPeer` is single-room by design: one `roomId`, one `roomKey`. Multi-room is N instances, each with its own generated `cap:peer:` identity, exactly as the browser's `RoomContext.qpeer` and `bridge.mjs`'s `nodes` do. A single bot process holds all of them.
+
+**Hub, not mesh.** `bridge.mjs` relays each room to *every other* room (`others(src)`), which is right for sharing a closure across perspectives. Discord needs the opposite: `#general` ↔ room A and `#dev` ↔ room B, never `#general` → room B. The Discord bridge therefore reuses the `_bridge`/`_hops` echo conventions and the dedupe pattern, but not the fan-out. Duplicate `channelId` *and* duplicate `roomId` are rejected at startup so the mapping stays 1:1.
+
+**A communications peer, not an agent.** The bridge announces `{kind:"name"}` and sends chat with no `agent` field. That is load-bearing: `agent.mjs` marks a peer as an agent only on `typeof d.agent === "string"`, and an agent peer's `@mention` is ignored (no bot-to-bot storms). Omitting `agent` is what lets a Discord user's `@facilitator …` reach the room's agent. Mentions are otherwise parsed locally from plain chat, so no special envelope is needed.
+
+**What crosses.** Chat only, in both directions:
+
+- Discord → QOS: `[Discord: <display name>] <text>`
+- QOS → Discord: `**<peer name>** <text>`
+- a verified reply on a bridged message is auto-addressed `@<original QOS speaker>`
+- `@bot /ask <q>` becomes `/<askPrefix> ask <q>`; other commands must be allowlisted per route
+
+The attribution prefix doubles as an injection guard: a relayed chat line never *begins* with `/`, so ordinary Discord text cannot become a room command. Commands are recognised only when the bot is mentioned, and only allowlisted phrases are forwarded. Newlines in an `/ask` query are collapsed so a second line cannot become a second command.
+
+**What does not cross.** Private messages, history, edits/deletes, attachments, and every non-chat envelope: lemmas, `sync-*`, governance, notes, currencies, capability and financial operations. Discord bots and webhooks are ignored before parsing, and relayed sends use `allowedMentions: { parse: [] }` so `@everyone`/`@here` cannot ping a server.
+
+**Bounds.** Discord's 2000-character limit is enforced by chunking; per-route dedupe and reply caches are bounded and time-boxed; one route failing to connect or send is reported without interrupting the others. `QOSPeer` supplies reconnect with backoff, and the bridge re-announces its name on every channel open.
+
+**Runtime control.** `/bridge on|off|status` toggles one route without restarting the process. Any member of the room may send it (the room capability is the authority); on Discord the same command requires Manage Messages or Manage Channels. Control is handled before the enabled check, so an off route can still be turned on; the change is announced on both sides and is never relayed as chat. It is deliberately runtime-only — config remains the source of truth, and a restart re-enables every route.
+
+**Known limitation.** Every Discord human in a channel shares one bridge peer in the room. Text attribution distinguishes them, but heuristics that count distinct human peers — the facilitator's "substantive chat" test, fair-share budgeting — see one participant. One peer per Discord user per room is the alternative, at a different cost; text attribution is the deliberate trade.
+
+**Matrix, next.** Route validation, attribution, command allowlisting, dedupe, echo suppression and reply targeting already live in [`discord-bridge-core.mjs`](scripts/qos-cli/discord-bridge-core.mjs) with no Discord dependency. A Matrix bridge supplies its own client, reuses `RouteRuntime`, and inherits the rules unchanged. Onboarding (`/agent add discord`) should be authorized by the room operator, never by Discord server permissions: a Discord admin is not a QOS authority.
+
+Setup is in [`DiscordDemo.md`](DiscordDemo.md).
+
 ## Related
 
 - [`Room_Best_Practices.md`](Room_Best_Practices.md) — reaching quality closure within a single room.

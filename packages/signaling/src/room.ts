@@ -10,6 +10,8 @@ export interface Peer {
   /** Control-plane payloads that arrived while grace-held, replayed on resume. */
   queue: string[];
   queuedBytes: number;
+  /** Number of queued frames dropped by the declared overflow policy (oldest first). */
+  dropped: number;
 }
 
 /**
@@ -84,6 +86,7 @@ export class Room {
     while (peer.queue.length > QUEUE_MAX_MSGS || peer.queuedBytes > QUEUE_MAX_BYTES) {
       const dropped = peer.queue.shift();
       peer.queuedBytes -= dropped?.length ?? 0;
+      peer.dropped++;
     }
     return true;
   }
@@ -101,5 +104,17 @@ export class Room {
 
   peerIds(): string[] {
     return [...this.peers.keys()];
+  }
+
+  /** Declared queue policy + observable drops for status reporting. */
+  queueStats(): { held: number; queued: number; queuedBytes: number; dropped: number; maxMsgs: number; maxBytes: number } {
+    let held = 0, queued = 0, queuedBytes = 0, dropped = 0;
+    for (const peer of this.peers.values()) {
+      if (!peer.ws) held++;
+      queued += peer.queue.length;
+      queuedBytes += peer.queuedBytes;
+      dropped += peer.dropped;
+    }
+    return { held, queued, queuedBytes, dropped, maxMsgs: QUEUE_MAX_MSGS, maxBytes: QUEUE_MAX_BYTES };
   }
 }

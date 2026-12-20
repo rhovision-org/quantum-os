@@ -92,10 +92,16 @@ the side that added it.
 
 ## Moving pages in and out
 
-- `/wiki import <url>` reads `site/slug.json`, `site/slug.html` or a `/view/…` lineup, where
-  the last page is the one meant. The page lands under `ext-<site>/<slug>`. fedWiki servers
-  send open CORS headers. If a site sends none, download the JSON and run `/wiki import` with
-  no address to pick the file. A file or pasted JSON lands in your own scope.
+- `/wiki import <url>` reads `site/slug.json`, `site/slug.html`, a path-mounted
+  `host/prefix/slug.json` (the prefix stays part of the site), or a `/view/…` lineup,
+  where the last page is the one meant. The page lands under `ext-<site>/<slug>`.
+  fedWiki servers send open CORS headers. If a site sends none, download the JSON and run
+  `/wiki import` with no address to pick the file. A file or pasted JSON lands in your own scope.
+- `/wiki import-site <site-or-sitemap>` reads `<site>/system/sitemap.json` and imports every
+  listed page under `ext-<site>/…`. A site root (`https://jimscarver.com`), a path-mounted
+  site (`https://jimscarver.com/fedwiki/`), a page address, or the sitemap URL itself are all
+  accepted. Duplicate slugs keep the first entry; a page that fails to fetch or parse is
+  reported and the rest continue.
 - `/wiki export <page>` downloads `<slug>.json`, and `export <page> copy` puts it on the
   clipboard. Drop the file on any fedWiki page to fork it there.
 
@@ -107,6 +113,31 @@ batches sized to stay inside one relay frame. A page is capped at 120 KB (`MAX_P
 because it travels in a single room message. Peer text is rendered through the room's
 XSS-safe Markdown renderer plus fedWiki's `[[Page]]` and `[url label]` links. An `html` item
 from an imported page is shown as text, never as HTML.
+
+
+## Anchoring a static site on rholo
+
+A published site can put its **proof** on chain without moving the wiki into chain
+state. `scripts/qos-cli/anchor-wiki.mjs` reads a site's canonical pages, builds a
+`WikiHeads` value, signs and deploys it, and verifies the registry value at the
+deploy's block before writing `system/anchors.json`:
+
+    cd scripts/qos-cli
+    npm install
+    node anchor-wiki.mjs --site /path/to/site --key-file ~/.config/quantum-os/wiki-anchor.key
+
+The value holds, per page, its canonical JSON head, journal head, journal
+sequence, last edit and JSON URI, plus `site`, `owner`, `registry`, `seq` and the
+previous anchor's deploy id. The pages stay at their normal URLs, so any FedWiki
+interface reads them unchanged. The deploy's signed registry slot at
+`registryUriOf(key)` is the anchor; `/anchors/` on the site verifies all page
+heads in the browser.
+
+Rholang string literals have no escape sequences, so the value is base64 of the
+canonical WikiHeads JSON. `rho:registry:lookup` returns the stored `(nonce,
+value)` directly; clients match `(n, value)`, not a wrapped `(uri, (n, value))`.
+The tool passes `cfg.nonce` from the previous snapshot's `seq` so a just-written
+record does not have to be visible at the finalized fringe before the next anchor.
 
 Not yet built: removing a page (a `/forget wiki` tombstone), sidebar listing, and everything
 in Gates 2–5 of the issue.

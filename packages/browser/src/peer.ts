@@ -1,5 +1,7 @@
+import { SyncBudget } from "./sync-bounds.mjs";
 import { generateCapability, validateCapability } from "./zfa.js";
 import { roomIdFor, deriveRoomKey, seal, open } from "./room-crypto.js";
+import { DurableOutbox, OutboxFullError } from "./transport/outbox.js";
 
 // The shape of the room's transport (the Jitsi-shaped rebuild, 2026-09):
 //
@@ -122,6 +124,13 @@ function iceUfrag(sdp: string | null | undefined): string | null {
   return m ? m[1] : null;
 }
 
+// A description may use different credentials for different media sections.
+function iceUfrags(sdp: string): Set<string> {
+  return new Set(Array.from(sdp.matchAll(/(?:^|\n)a=ice-ufrag:(\S+)/g), (m) => m[1]));
+}
+
+type PendingIce = { candidate: RTCIceCandidateInit; ufrag: string; receivedAt: number };
+
 /**
  * Ring + skip-link neighbor computation for the bounded-degree connection
  * overlay: sort everyone present lexicographically and connect to the peers
@@ -238,6 +247,13 @@ export class QOSPeer {
   readonly peerId: string;
   private ws: WebSocket | null = null;
   private connections = new Map<string, RTCPeerConnection>();
+  private pendingIce = new Map<string, PendingIce[]>();
+  private ignoredOfferIce = new WeakMap<RTCPeerConnection, Set<string>>();
+  private static readonly PENDING_ICE_PER_PEER = 32;
+  private static readonly PENDING_ICE_PEERS = 32;
+  private static readonly PENDING_ICE_MAX_AGE_MS = 60_000;
+  // The first dial creates local channels before createOffer resolves.
+  private initialDial = new WeakSet<RTCPeerConnection>();
   /**
    * Who the server says is in the room. Kept because being in the room and
    * having a connection are different facts, and the gap between them is what
@@ -274,6 +290,7 @@ export class QOSPeer {
    * not grow memory forever.
    */
   private outbox: string[] = [];
+  private durableOutbox: DurableOutbox | null | undefined = undefined;
   private static readonly OUTBOX_MAX = 256;
   private warnedOldServer = false;
   /** The type of the last frame sent — what an unnamed "unknown message type" is about. */
@@ -442,13 +459,15 @@ export class QOSPeer {
     if (this._stableTimer) clearTimeout(this._stableTimer);
     if (this.livenessTimer) clearInterval(this.livenessTimer);
     if (this.probeTimer) clearTimeout(this.probeTimer);
-    this.outbox = [];
+    // Accepted outbox intent survives disconnect: the durable record is only
+    // cleared entry-by-entry after a frame is handed to an open socket.
     // An explicit leave is immediate on the server; only a socket that
     // *vanishes* is grace-held. Closing the tab must not hold a seat.
     this.signal({ type: "leave", roomId: this.wireRoomId, peerId: this.peerId });
     for (const pc of this.connections.values()) pc.close();
     this.ws?.close();
     this.connections.clear();
+    this.pendingIce.clear();
     this.channels.clear();
     this.streamChannels.clear();
     this.dgramChannels.clear();
@@ -528,12 +547,40 @@ export class QOSPeer {
     this.flushOutbox();
   }
 
+  private outboxStore(): DurableOutbox | null {
+    if (this.durableOutbox !== undefined) return this.durableOutbox;
+    try {
+      if (typeof localStorage === "undefined") { this.durableOutbox = null; return null; }
+      this.durableOutbox = new DurableOutbox({
+        storage: localStorage,
+        recordKey: `qos-transport-outbox-${this.peerId}`,
+      });
+    } catch {
+      this.durableOutbox = null;
+    }
+    return this.durableOutbox;
+  }
+
   private flushOutbox(): void {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const pending = this.outbox; this.outbox = [];
     if (pending.length) this.lastSentType = "data";
     for (const text of pending) ws.send(text);
+    const durable = this.outboxStore();
+    if (durable && this.wireRoomId) {
+      let entries: ReturnType<DurableOutbox["pending"]> = [];
+      try { entries = durable.pending(this.wireRoomId); } catch { entries = []; }
+      if (entries.length) this.lastSentType = "data";
+      for (const entry of entries) {
+        try {
+          ws.send(entry.frame);
+          durable.remove(entry.id);
+        } catch {
+          break;
+        }
+      }
+    }
   }
 
   /**
@@ -658,11 +705,15 @@ export class QOSPeer {
 
   private setupSocketChannel(peerId: string, ch: RTCDataChannel, kind: SocketChannelKind): void {
     const map = kind === "stream" ? this.streamChannels : this.dgramChannels;
+    const owner = this.connections.get(peerId);
     ch.onopen = () => {
+      if (this.connections.get(peerId) !== owner) return;
       map.set(peerId, ch);
       this.config.onSocketChannelOpen?.(peerId, kind);
     };
-    ch.onclose = () => { map.delete(peerId); };
+    ch.onclose = () => {
+      if (map.get(peerId) === ch) map.delete(peerId);
+    };
     ch.onmessage = (event) => { this.config.onSocketMessage?.(peerId, kind, event.data); };
   }
 
@@ -721,6 +772,19 @@ export class QOSPeer {
       }
       if (this.ws?.readyState === WebSocket.OPEN && !this.suspect) { this.lastSentType = "data"; this.ws.send(text); return; }
       if (this._disconnected) return;
+      const durable = this.outboxStore();
+      if (durable) {
+        try {
+          durable.accept({ roomHash: this.wireRoomId, target: to, frame: text });
+        } catch (error) {
+          const message = error instanceof OutboxFullError
+            ? "outbox full — frame not accepted; reconnect before sending more"
+            : `outbox persistence failed — frame not accepted: ${error instanceof Error ? error.message : String(error)}`;
+          console.warn(`[qos-peer] ${message}`);
+          this.config.onSignalingError?.(message);
+        }
+        return;
+      }
       this.outbox.push(text);
       if (this.outbox.length > QOSPeer.OUTBOX_MAX) this.outbox.shift();
     }).catch((e) => console.warn("[qos-peer] seal failed", e));
@@ -736,6 +800,7 @@ export class QOSPeer {
     this.openChain = this.openChain.then(async () => {
       const obj = await open(key, msg.from, msg.payload);
       if (obj === null) { console.warn(`[qos-peer] dropped a frame from ${msg.from.slice(-8)} that did not open`); return; }
+      if(!this.syncIngressBudget.admit(msg.from,obj))return;
       if (this._disconnected) return;
       this.config.onMessage?.(msg.from, obj);
     }).catch((e) => console.warn("[qos-peer] open failed", e));
@@ -948,6 +1013,9 @@ export class QOSPeer {
         // notices — and bounded degree means N-1 was never really the count
         // anyway, just the four-ish targets below.
         this.roster = new Set(msg.peers);
+        for (const peerId of this.pendingIce.keys()) {
+          if (!this.roster.has(peerId) && !this.connections.has(peerId)) this.pendingIce.delete(peerId);
+        }
         const targets = this.targetPeers();
         let nth = 0;
         for (const peerId of msg.peers) {
@@ -1121,6 +1189,7 @@ export class QOSPeer {
     // either way.
     this.attemptAt.set(remotePeerId, Date.now());
     const pc = this.createPeerConnection(remotePeerId);
+    this.initialDial.add(pc);
 
     const ch = pc.createDataChannel("qos");
     this.setupDataChannel(remotePeerId, ch);
@@ -1135,8 +1204,16 @@ export class QOSPeer {
       "dgram",
     );
 
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
+    let offer: RTCSessionDescriptionInit;
+    try {
+      offer = await pc.createOffer();
+      if (this.connections.get(remotePeerId) !== pc) return;
+      await pc.setLocalDescription(offer);
+    } catch (error) {
+      if (this.connections.get(remotePeerId) !== pc) return;
+      throw error;
+    }
+    if (this.connections.get(remotePeerId) !== pc) return;
 
     this.signal({
       type: "offer",
@@ -1165,6 +1242,17 @@ export class QOSPeer {
       this.makingOffer.set(fromPeerId, false);
       pc = undefined;
     }
+    // On simultaneous first dials both sides created their own channels.
+    // SDP rollback alone keeps those channels. Let the higher id keep its
+    // offer and give the lower id a clean receiver for the winning channels.
+    // Established connections still use ordinary media renegotiation below.
+    if (pc && this.initialDial.has(pc) && !pc.remoteDescription) {
+      if (this.peerId > fromPeerId) {
+        this.discardOfferIce(fromPeerId, pc, sdp);
+        return;
+      }
+      pc = undefined;
+    }
     if (!pc) {
       pc = this.createPeerConnection(fromPeerId);
       pc.ondatachannel = (event) => {
@@ -1178,13 +1266,17 @@ export class QOSPeer {
     // Perfect-negotiation glare handling: the peer with the smaller ID is polite.
     const polite = this.peerId < fromPeerId;
     const collision = (this.makingOffer.get(fromPeerId) ?? false) || pc.signalingState !== "stable";
-    if (collision && !polite) return;   // impolite peer ignores — its own offer wins
+    if (collision && !polite) {
+      this.discardOfferIce(fromPeerId, pc, sdp);
+      return;   // impolite peer ignores — its own offer wins
+    }
 
     try {
       if (collision && polite) {
         await pc.setLocalDescription({ type: "rollback" });
       }
       await pc.setRemoteDescription({ type: "offer", sdp });
+      this.flushPendingIce(fromPeerId, pc);
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       this.signal({
@@ -1203,17 +1295,74 @@ export class QOSPeer {
     const pc = this.connections.get(fromPeerId);
     if (!pc) return;
     if (pc.signalingState !== "have-local-offer") return;   // stray/rolled-back answer
-    try { await pc.setRemoteDescription({ type: "answer", sdp }); }
-    catch (e) { console.warn("[qos-peer] handleAnswer failed", e); }
+    try {
+      await pc.setRemoteDescription({ type: "answer", sdp });
+      this.flushPendingIce(fromPeerId, pc);
+    } catch (e) { console.warn("[qos-peer] handleAnswer failed", e); }
   }
 
   private async handleIce(fromPeerId: string, candidate: RTCIceCandidateInit): Promise<void> {
+    if (this._disconnected || !candidate || typeof candidate.candidate !== "string") return;
     const pc = this.connections.get(fromPeerId);
-    if (!pc) return;
-    // Candidates can arrive while a description is being rolled back during glare;
-    // tolerate the resulting benign failures.
+    // A tagged candidate can be matched even across a replacement connection.
+    // Untagged candidates keep the existing path only when SDP is installed.
+    const supplied = typeof candidate.usernameFragment === "string" ? candidate.usernameFragment : null;
+    const ufrag = supplied || /(?:^|\s)ufrag\s+(\S+)/.exec(candidate.candidate)?.[1];
+    if (pc?.remoteDescription && (!ufrag || iceUfrags(pc.remoteDescription.sdp).has(ufrag))) {
+      await this.addIce(pc, candidate);
+      return;
+    }
+    if ((!pc && !this.roster.has(fromPeerId)) || !ufrag || ufrag.length > 256 ||
+        !candidate.candidate || candidate.candidate.length > 2048 ||
+        (pc && this.ignoredOfferIce.get(pc)?.has(ufrag))) return;
+
+    const { sdpMid, sdpMLineIndex } = candidate;
+    if ((sdpMid != null && (typeof sdpMid !== "string" || sdpMid.length > 256)) ||
+        (sdpMLineIndex != null && !Number.isInteger(sdpMLineIndex))) return;
+
+    const receivedAt = Date.now();
+    const previous = this.pendingIce.get(fromPeerId);
+    if (!previous && this.pendingIce.size >= QOSPeer.PENDING_ICE_PEERS) {
+      const oldest = this.pendingIce.keys().next().value;
+      if (oldest !== undefined) this.pendingIce.delete(oldest);
+    }
+    const pending = (previous ?? []).filter((entry) => receivedAt - entry.receivedAt <= QOSPeer.PENDING_ICE_MAX_AGE_MS);
+    pending.push({
+      candidate: { candidate: candidate.candidate, usernameFragment: ufrag, sdpMid, sdpMLineIndex },
+      ufrag,
+      receivedAt,
+    });
+    if (pending.length > QOSPeer.PENDING_ICE_PER_PEER) pending.shift();
+    this.pendingIce.set(fromPeerId, pending);
+  }
+
+  private discardOfferIce(peerId: string, pc: RTCPeerConnection, sdp: string): void {
+    const ignored = iceUfrags(sdp);
+    this.ignoredOfferIce.set(pc, ignored);
+    const pending = this.pendingIce.get(peerId)?.filter((entry) => !ignored.has(entry.ufrag));
+    if (pending?.length) this.pendingIce.set(peerId, pending);
+    else this.pendingIce.delete(peerId);
+  }
+
+  private flushPendingIce(peerId: string, pc: RTCPeerConnection): void {
+    if (this.connections.get(peerId) !== pc || !pc.remoteDescription) return;
+    const pending = this.pendingIce.get(peerId);
+    if (!pending) return;
+    const accepted = iceUfrags(pc.remoteDescription.sdp);
+    const now = Date.now();
+    const remaining: PendingIce[] = [];
+    for (const entry of pending) {
+      if (now - entry.receivedAt > QOSPeer.PENDING_ICE_MAX_AGE_MS) continue;
+      if (accepted.has(entry.ufrag)) void this.addIce(pc, entry.candidate);
+      else remaining.push(entry);
+    }
+    if (remaining.length) this.pendingIce.set(peerId, remaining);
+    else this.pendingIce.delete(peerId);
+  }
+
+  private async addIce(pc: RTCPeerConnection, candidate: RTCIceCandidateInit): Promise<void> {
     try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); }
-    catch { /* ignore */ }
+    catch { /* A candidate can still become obsolete while being applied. */ }
   }
 
   private createPeerConnection(remotePeerId: string): RTCPeerConnection {
@@ -1325,7 +1474,9 @@ export class QOSPeer {
   }
 
   private setupDataChannel(peerId: string, ch: RTCDataChannel): void {
+    const owner = this.connections.get(peerId);
     ch.onopen = () => {
+      if (this.connections.get(peerId) !== owner) return;
       this.channels.set(peerId, ch);
       // It worked: forget the backoff, so a later failure starts from patient
       // rather than from wherever this one left off.
@@ -1347,6 +1498,7 @@ export class QOSPeer {
       }
     };
     ch.onclose = () => {
+      if (this.connections.get(peerId) !== owner) return;
       this.channels.delete(peerId);
       console.log(`[qos-peer] data channel closed with ${peerId}`);
       // A closed data channel is a direct link gone, not a person gone: who is
@@ -1368,6 +1520,10 @@ export class QOSPeer {
       // A tagged flood — either a broadcast, or a directed send() to a peer
       // we have no direct link to. Anything untagged is a direct message
       // exactly as before (old build or new, on either end) — unchanged.
+      // Only untagged frames are charged here; the relay path charges its
+      // physical sender after deduplication.
+      if (!(data && typeof data === "object" && typeof (data as Record<string, unknown>)._relayId === "string")
+          && !this.syncIngressBudget.admit(peerId,data)) return;
       if (data && typeof data === "object" && typeof (data as Record<string, unknown>)._relayId === "string") {
         this.handleRelay(peerId, data as Record<string, unknown>);
         return;
@@ -1386,9 +1542,11 @@ export class QOSPeer {
    * peers who aren't the target. `_from` is who actually sent it — not
    * `fromPeerId`, which is only the last hop.
    */
+  private readonly syncIngressBudget=new SyncBudget();
   private handleRelay(fromPeerId: string, data: Record<string, unknown>): void {
     const relayId = data._relayId as string;
     if (this.seenRelay.has(relayId)) return;
+    if(!this.syncIngressBudget.admit(fromPeerId,data))return;
     this.seenRelay.add(relayId);
     if (this.seenRelay.size > QOSPeer.SEEN_RELAY_MAX) this.seenRelay.clear();
 
@@ -1420,6 +1578,7 @@ export class QOSPeer {
   }
 
   private cleanup(peerId: string): void {
+    this.pendingIce.delete(peerId);
     this.connections.get(peerId)?.close();
     this.connections.delete(peerId);
     this.channels.delete(peerId);
