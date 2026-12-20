@@ -1,3 +1,4 @@
+import { signPlan, signResult, validReview, type Review } from "./decision-review.js";
 import { digest, randomHex, roomSigner, verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 
 type Opening = { kind: "open"; id: string; nonce: string; proposal: string; at: number; deadline: number };
@@ -60,6 +61,7 @@ export const CONSENT_HELP = [
 export class RoomConsent {
   readonly scope: string;
   private readonly rounds = new Map<string, Round>();
+  private readonly reviews = new Map<string, Review>();
   private readonly storageKey: string;
 
   constructor(roomId: string, private readonly storage: Pick<Storage, "getItem" | "setItem">) {
@@ -69,6 +71,43 @@ export class RoomConsent {
       const records: unknown = JSON.parse(storage.getItem(this.storageKey) ?? "[]");
       if (Array.isArray(records)) for (const record of records) this.ingest(record, Date.now(), true);
     } catch { /* Continue with whichever verifiable receipts were loaded. */ }
+    for (const id of this.rounds.keys()) {
+      try {
+        const raw = storage.getItem(this.storageKey + "-review-" + id);
+        if (raw) this.acceptReview(id, JSON.parse(raw), Date.now(), true);
+      } catch { /* A broken review must not hide other decisions. */ }
+    }
+  }
+
+  review(id: string) { return this.reviews.get(id); }
+  reviewEntries() { return this.reviews.entries(); }
+
+  acceptReview(id: string, value: unknown, now = Date.now(), restore = false): boolean {
+    const round = this.rounds.get(id);
+    if (!round?.close || (!restore && this.status(round, now) !== "safe enough to try")) return false;
+    const old = this.reviews.get(id);
+    if (old?.result || !validReview(this.scope, value, round.opening.author,
+      round.close.signature, round.close.data.at, now)) return false;
+    if (old && (old.plan.signature !== value.plan.signature || !value.result)) return false;
+    const review = { plan: value.plan, result: value.result };
+    if (!restore) {
+      try {
+        this.storage.setItem(this.storageKey, JSON.stringify([...this.records()]));
+        this.storage.setItem(this.storageKey + "-review-" + id, JSON.stringify(review));
+      } catch { return false; }
+    }
+    this.reviews.set(id, review);
+    return true;
+  }
+
+  predict(id: string, seed: Uint8Array, prediction: string, date: string, now = Date.now()): boolean {
+    const close = this.rounds.get(id)?.close;
+    return !!close && this.acceptReview(id, signPlan(this.scope, seed, close.signature, prediction, date, now), now);
+  }
+
+  report(id: string, seed: Uint8Array, outcome: string, now = Date.now()): boolean {
+    const plan = this.review(id)?.plan;
+    return !!plan && this.acceptReview(id, signResult(this.scope, seed, plan, outcome, now), now);
   }
 
   *records(): Iterable<RoomRecord<ConsentEvent>> {

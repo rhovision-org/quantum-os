@@ -35,7 +35,8 @@ reply with exactly: NONE`;
 const askKnowledge = (cmd, faucetActive) => `You are answering a quick question from a participant in a small
 collaborative QuantumOS chat room, and you are an EXPERT ON QUANTUMOS ITSELF — how it works and what
 its commands do. There may be other agents present — speak only for yourself, describe only your own
-behaviour. Be brief and concrete — 2 to 4 short sentences, plain and warm, no preamble. If a slash
+behaviour. Be brief and concrete — 2 to 4 short sentences, plain and warm, no preamble — unless they ask you to
+explain, elaborate or clarify something; then give the fuller answer that needs, a paragraph or two. If a slash
 command answers the question, name the exact command. You know:
 
 - YOURSELF: an opt-in room agent that mostly stays quiet. In-room commands: \`/${cmd}\` (am I here?),
@@ -184,7 +185,7 @@ function userPrompt(mode, ctx) {
   }
   if (mode === "ask") {
     const ctxLine = t ? `\n\nRecent room context (for reference):\n${t}` : "";
-    return `A participant asks: "${ctx.question}"${ctxLine}\n\nAnswer briefly.`;
+    return `A participant asks: "${ctx.question}"${ctxLine}\n\nAnswer briefly, in two or three sentences, unless they ask you to explain, elaborate or clarify; then answer as fully as that needs.`;
   }
   if (mode === "stimulate") {
     const quiet = ctx.silent?.length ? `\nPresent but quiet: ${ctx.silent.join(", ")}.` : "";
@@ -210,7 +211,9 @@ export function makeAdvisor({ ai = false, backend = "anthropic", provider = null
     return skillText ? `${base}\n\n${skillText}` : base;
   };
   const sysBase = (mode) => {
-    const who = persona || DEFAULT_PERSONA;
+    // A persona may be a function, so grounding that changes while the agent runs
+    // (a person approving what visitors told it) is read on every call.
+    const who = (typeof persona === "function" ? persona() : persona) || DEFAULT_PERSONA;
     if (mode === "ask") return `${who}\n\n${askKnowledge(cmd, faucetActive)}`;
     if (mode === "optimize") return `${who}\n\n${optimizeKnowledge(cmd)}`;
     if (mode === "chair") return `${who}\n\n${chairKnowledge(cmd)}`;
@@ -218,12 +221,12 @@ export function makeAdvisor({ ai = false, backend = "anthropic", provider = null
     if (mode === "play") return who;
     return `${who}\n\n${NUDGE_NORMS}`;
   };
-  const useModel = model || prov?.defaultModel || null;
+  const useModel = model || penv.QOS_AI_MODEL || prov?.defaultModel || null;
   let enabled, label;
   if (!ai) { enabled = false; label = "off"; }
   else if (!prov) { enabled = false; label = "off"; log(`[facil] --ai: unknown AI provider "${backend}" — running deterministic only`); }
   else {
-    const why = prov.unavailable ? prov.unavailable(penv) : null;
+    const why = prov.unavailable ? prov.unavailable(penv, useModel) : null;
     enabled = !why;
     label = enabled ? `${prov.name}${useModel ? " " + useModel : ""}` : "off";
     if (why) log(`[facil] --ai (${prov.name}) set but ${why} — running deterministic only`);
@@ -239,12 +242,39 @@ export function makeAdvisor({ ai = false, backend = "anthropic", provider = null
     get lastError() { return lastError; },
     clearError() { lastError = null; },
     /** mode: "ask" | "play" | "stimulate" | "synthesize" | "optimize" | "chair" | "gamesummary". Returns a short string, or null. */
+    /**
+     * Generic one-shot completion for an external controller.  This is the
+     * same backend/model as the room advisor, but without the room-specific
+     * modes, token caps, or NONE filtering.  The caller owns the budget and
+     * must not treat a null as a model answer.
+     */
+    async complete({ system = "", prompt = "", maxTokens = 512, timeoutMs = 45_000 } = {}) {
+      lastError = null;
+      if (!enabled) { lastError = "advisor disabled"; return null; }
+      if (!String(prompt ?? "").trim()) { lastError = "empty prompt"; return null; }
+      const max_tokens = Math.max(1, Math.min(Number(maxTokens) || 512, 4096));
+      const out = await prov.complete({
+        system,
+        prompt,
+        maxTokens: max_tokens,
+        model: useModel,
+        env: penv,
+        log,
+        claudeBin,
+        timeoutMs,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      });
+      if (out?.error) { lastError = out.error; log(`[facil] ${out.error}`); return null; }
+      const text = String(out?.text ?? "").trim();
+      if (!text) { lastError = "advisor returned no text"; return null; }
+      return text;
+    },
     async advise(mode, ctx) {
       lastError = null;
       if (!enabled) return null;
       const system = sysFor(mode);
       const prompt = userPrompt(mode, ctx);
-      const max_tokens = mode === "gamesummary" ? 1200 : mode === "optimize" ? 400 : mode === "chair" ? (ctx?.phase === "closure" ? 400 : 256) : mode === "ask" ? 256 : mode === "play" ? 400 : 160;
+      const max_tokens = mode === "gamesummary" ? 1200 : mode === "optimize" ? 400 : mode === "chair" ? (ctx?.phase === "closure" ? 400 : 256) : mode === "ask" ? 800 : mode === "play" ? 400 : 160;
       const out = await prov.complete({
         system, prompt, maxTokens: max_tokens, model: useModel, env: penv, log, claudeBin,
         timeoutMs: mode === "gamesummary" ? 120_000 : 45_000,
@@ -260,7 +290,12 @@ export function makeAdvisor({ ai = false, backend = "anthropic", provider = null
         if (mode === "ask") lastError = "advisor returned NONE (no answer)";
         return null;
       }
-      return text.slice(0, mode === "gamesummary" ? 6000 : mode === "optimize" ? 1400 : mode === "chair" ? 1200 : mode === "ask" ? 700 : mode === "play" ? 1400 : 400);   // optimize/chair are multi-part; ask a few sentences; nudges terse
+      const cap = mode === "gamesummary" ? 6000 : mode === "optimize" ? 1400 : mode === "chair" ? 1200 : mode === "ask" ? 2400 : mode === "play" ? 1400 : 400;
+      if (text.length <= cap) return text;
+      // Over the cap: end at the last full sentence rather than mid-word.
+      const cut = text.slice(0, cap);
+      const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "), cut.lastIndexOf("\n"));
+      return end > cap / 2 ? cut.slice(0, end + 1).trim() : cut.trimEnd() + "…";   // optimize/chair are multi-part; ask a few sentences; nudges terse
     },
   };
 }

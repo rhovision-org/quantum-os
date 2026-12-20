@@ -1,5 +1,6 @@
+import { SyncBudget, SYNC_LIMITS, boundedSyncKind, syncBatches, syncStoreBudget } from "./sync-bounds.mjs";
 import { loadZfa, generateCapability, validateCapability,
-         spectralGap, achievesZfa, isPauliClosed,
+         spectralGap, achievesZfa, achievesZfaPairwise, isPauliClosed,
          classifyCoupling, isPairwiseBalanced, signedAction,
          foldsToScalar, COUPLED_BASELINE } from "./zfa.js";
 import { QOSPeer, DEFAULT_ICE } from "./peer.js";
@@ -18,7 +19,10 @@ import { encryptVault, decryptVault, looksLikeVault } from "./vault.js";
 import { findDiscrepancies, losingPeersIn, normalizeValue,
          SAMPLE_SIZE, PROBE_WINDOW_MS,
          type Observation } from "./probe.js";
-import { transpile as rhoquTranspile, RhoQuError, type RhoQuContext, type OnHandler as RhoQuOnHandler } from "./rhoqu.js";
+import { transpileProcess as rhoquTranspileProcess, evaluateRhoQuRuntimeCondition, RhoQuError, type RhoQuContext, type RhoQuRuntimeSnapshot, type OnHandler as RhoQuOnHandler } from "./rhoqu.js";
+import { executeRhoProcessAsync, countRhoProcessCommands, type RhoFlatProcess } from "./rhoqu-process.js";
+import { formatRhoQuProcess, openRhoQuPackageUI } from "./rhoqu-package-ui.js";
+import { allowsRhoQuCommand, rhoquCommandProducesId } from "./rhoqu-dispatch.js";
 import { tally, liveCounts, summarizeWinners, decisionFor, optionId, sortedOptions,
          tallyApproval, type Poll, type PollMethod, type PollOption } from "./polls.js";
 import { PollStore } from "./state/owners/poll-store.js";
@@ -53,6 +57,7 @@ import { QosCommand } from "./qos-command.js";
 import { pickAskAgent, agentAskText, liveAgentTarget, agentCommand } from "./agent-ask.js";
 import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAgentRequest, providerOf, agentShellCommand, agentClaudePrompt, maskCap,
          parseGrantArgs, parseRevokeArgs, parseForkArgs, OWNER_TOKEN_RE, FORK_TOKEN_RE } from "./agent-invite.js";
+import { successSnapshot, renderSuccessPanel } from "./success-panel.js";
 import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { buildSuccessCharter, projectLegacySuccessCharterBody, validateSuccessCharter, type SuccessCharter } from "./success-charter.js";
@@ -73,6 +78,7 @@ import { applyAppearanceToDocument,
 import { SettingsPreferences, type SettingsCommitResult } from "./state/owners/settings-preferences.js";
 import { mountSettings, type SettingsHandle } from "./settings.js";
 import { IdeationCommand } from "./ideation-command.js";
+import { utcDay } from "./decision-review.js";
 import { missingCards, submitDraft } from "./decide-cards.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
@@ -94,18 +100,25 @@ import { openRholangEditor } from "./rholang-editor.js";
 import { expandBareMacro, expandMacroProgram, lintRholang, macroMode,
          listMacros as listRholangMacros } from "./rholang-pipeline.js";
 import { loadConfig as loadNodeConfig, saveConfig as saveNodeConfig, describeConfig as describeNodeConfig,
+         migrateLegacyConfig, setDeployKey, clearDeployKey,
          generateKey as generateDeployKey, revAddressOf, nodeStatus, evalTerm, deployTerm,
          readResultsFresh, readName, deployFate, wrapProgram, powerboxNames, powerboxSpec,
          registryUriOf, powerboxUsed, DEFAULT_CONFIG as DEFAULT_NODE_CONFIG,
          readResult, readResultRecord, syncResultNonce, deployAnswer, deployVerdict,
          type NodeConfig } from "./rholang.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { QosMemoryBytes, OpfsMemoryCache, RoomByteCache, objectIdentity } from "./qos-memory-bytes.js";
+import { RholoRegistryMemory } from "./qos-memory-rholo.js";
+import { opfsBlockDriver, zfaDriver, rholoStatusDriver, meshSocketDriver } from "./qos-device-host.js";
 import { transcriptForSync, sanitizeTranscript, mergeTranscript, needsTimeMark, timeMarkText, findMentions,
          type TranscriptLine } from "./chat-view.js";
 import { qucalcSearch, qucalcSolve,
          type SearchDone as QucalcSearchDone } from "./qucalc-search.js";
 import * as wiki from "./wiki";
 import { checkRoomName, slugify, findRoomBySlug, parseRoomHash, buildRoomHash,
-         nameFromInvite, tierFromInvite, presetFromInvite, INVITE_PRESET_PARAM, type RoomPreset, ROOM_NAME_MAX } from "./room-names.js";
+         nameFromInvite, tierFromInvite, presetFromInvite, INVITE_PRESET_PARAM, INVITE_FORECAST_PARAM,
+         forecastFromInvite, parseForecastMode, readRoomPreset, chooseOpeningForecast,
+         type ForecastMode, type RoomPresetChoice, type RoomPreset, ROOM_NAME_MAX } from "./room-names.js";
 
 // ---------------------------------------------------------------------------
 // Room ID from URL hash: #/slug?room=cap:..., #room=cap:... (legacy), or a
@@ -204,15 +217,36 @@ function saveRoomTierSuggestions(): void {
 // Rooms an invite (or a started round) marked as "Decide together". Their
 // invite links carry preset=decide, and a joiner is shown how the flow works.
 const ROOM_PRESETS_KEY = "qos-room-presets";
-const roomPresets: Map<string, RoomPreset> = (() => {
+const roomPresets: Map<string, RoomPresetChoice> = (() => {
+  const out = new Map<string, RoomPresetChoice>();
   try {
     const obj = JSON.parse(localStorage.getItem(ROOM_PRESETS_KEY) || "{}");
-    if (obj && typeof obj === "object") {
-      return new Map(Object.entries(obj).filter(([, v]) => v === "decide") as [string, RoomPreset][]);
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      for (const [id, raw] of Object.entries(obj)) {
+        const choice = readRoomPreset(raw);
+        if (choice) out.set(id, choice);
+      }
     }
   } catch { /* corrupt store: start empty */ }
-  return new Map<string, RoomPreset>();
+  return out;
 })();
+
+function saveRoomPresets(): boolean {
+  try {
+    localStorage.setItem(ROOM_PRESETS_KEY, JSON.stringify(Object.fromEntries(roomPresets)));
+    return true;
+  } catch { return false; }
+}
+
+function forecastModeFor(roomId: string): ForecastMode {
+  return roomPresets.get(roomId)?.forecast ?? "off";
+}
+
+/** A local opener preference; not a signed rule or a peer admission gate. */
+function setRoomForecast(roomId: string, forecast: ForecastMode): boolean {
+  roomPresets.set(roomId, { preset: "decide", forecast });
+  return saveRoomPresets();
+}
 
 const DECIDE_WELCOME = "🤝 This room is set up to decide together. Click 🤝 Decide together below to pose a question: "
   + "everyone writes an idea privately, then all the ideas are revealed at once. Pick one and click propose (or ✋ Propose) "
@@ -220,10 +254,9 @@ const DECIDE_WELCOME = "🤝 This room is set up to decide together. Click 🤝 
 
 /** Mark a room as Decide together; true the first time. */
 function setRoomPreset(roomId: string, preset: RoomPreset): boolean {
-  if (roomPresets.get(roomId) === preset) return false;
-  roomPresets.set(roomId, preset);
-  try { localStorage.setItem(ROOM_PRESETS_KEY, JSON.stringify(Object.fromEntries(roomPresets))); }
-  catch { /* storage refused: the preset lasts for this session */ }
+  if (roomPresets.get(roomId)?.preset === preset) return false;
+  roomPresets.set(roomId, { preset });
+  saveRoomPresets();
   return true;
 }
 
@@ -235,7 +268,15 @@ function adoptInvitePreset(roomId: string, href: string): string | null {
     roomTierSuggestions.set(roomId, "simple");
     saveRoomTierSuggestions();
   }
-  return setRoomPreset(roomId, preset) ? DECIDE_WELCOME : null;
+  const first = setRoomPreset(roomId, preset);
+  const suggested = forecastFromInvite(href, roomId);
+  let note = first ? DECIDE_WELCOME : "";
+  if (suggested && suggested !== forecastModeFor(roomId) &&
+      confirm(`This invite suggests forecast mode "${suggested}" for rounds you open. Use this local preference for this room? It does not change anyone else's choices.`)) {
+    const saved = setRoomForecast(roomId, suggested);
+    note += ` Forecast preference: ${suggested}${saved ? "." : " (this session only)."}`;
+  }
+  return note.trim() || null;
 }
 
 function suggestedTierFor(roomId: string): Tier | null {
@@ -338,7 +379,10 @@ function roomHash(roomId: string, withCap: boolean, suggestTier: Tier | null = n
     params.set("room", roomId);
     if (suggestTier) params.set("tier", suggestTier);
     const preset = suggestTier ? roomPresets.get(roomId) : undefined;
-    if (preset) params.set(INVITE_PRESET_PARAM, preset);
+    if (preset) {
+      params.set(INVITE_PRESET_PARAM, preset.preset);
+      if (preset.forecast) params.set(INVITE_FORECAST_PARAM, preset.forecast);
+    }
   }
   return buildRoomHash(name ? slugify(name) : null, params);
 }
@@ -370,6 +414,10 @@ function setHideRoom(on: boolean): void {
 const sidebarEl       = document.getElementById("sidebar")!;
 const overlayEl       = document.getElementById("sidebar-overlay")!;
 const toggleBtn       = document.getElementById("sidebar-toggle") as HTMLButtonElement;
+const successOpenBtn  = document.getElementById("success-open") as HTMLButtonElement;
+const successDialog   = document.getElementById("success-dialog") as HTMLDialogElement;
+const successContent  = document.getElementById("success-content") as HTMLDivElement;
+const successCloseBtn = document.getElementById("success-close") as HTMLButtonElement;
 const myNameEl        = document.getElementById("my-name") as HTMLInputElement;
 const myIdEl          = document.getElementById("my-id")!;
 const roomIdEl        = document.getElementById("room-id")!;
@@ -508,6 +556,7 @@ interface ActionProposal { twists: Uint8Array; at: number; }
 
 interface RoomContext {
   roomId: string;
+  syncBudget: SyncBudget;
   qpeer: QOSPeer | null;
   // posix-net (docs/connection.md "posix-net"): the socket macro layer for
   // this room's mesh. Live-session state only, like actionProposals/
@@ -618,6 +667,7 @@ interface RoomContext {
 function createRoom(roomId: string): RoomContext {
   const ctx: RoomContext = {
     roomId,
+    syncBudget: new SyncBudget(),
     qpeer: null,
     posixNet: null,
     socketListeners: new Map(),
@@ -678,6 +728,15 @@ function createRoom(roomId: string): RoomContext {
 }
 
 const rooms = new Map<string, RoomContext>();   // roomId → context (all joined rooms)
+const syncThrottleNoted = new WeakMap<RoomContext, Map<string, number>>();
+const syncLimitNoted = new WeakMap<RoomContext, Set<string>>();
+function noteSyncLimit(ctx: RoomContext, kind: string): void {
+  let seen = syncLimitNoted.get(ctx);
+  if (!seen) syncLimitNoted.set(ctx, seen = new Set());
+  if (seen.has(kind)) return;
+  seen.add(kind);
+  addMessage("", `  · local ${kind} store at sync limit — new snapshot entries refused`, "system");
+}
 // `activeRoom` is the room whose state is currently aliased into the module-
 // level let bindings (lemmaStore, peers, …). It is set by setActiveRoom and
 // temporarily swapped by inbound callbacks to point at the room that owns
@@ -707,6 +766,12 @@ let qpeer: QOSPeer | null = null;
 // Per-room `/qos` controller. It is created lazily once the dyncap identity is
 // ready and dropped when that identity is replaced (a /login restore).
 const qosCommands = new Map<string, QosCommand>();
+// Capability negotiation is per connection, never inferred from a display name
+// or persisted across rooms. Legacy peers ignore the extra name-envelope field.
+const recoveryPeers = new WeakMap<QOSPeer, Set<string>>();
+function supportsQosRecovery(peer: QOSPeer, target: string): boolean {
+  return recoveryPeers.get(peer)?.has(target) === true;
+}
 // Personal goals belong to the dyncap identity, not the room. Recreated when
 // /login replaces the identity; never written into room state.
 let goalStore: GoalStore | null = null;
@@ -1179,9 +1244,9 @@ function saveChannelSubs(): void {
   saveCollection(localStorage, channelSubsRecordSpec(activeRoom.roomId), Array.from(channelSubscriptions));
 }
 
-function saveDyncap(): void {
+function saveDyncap(ctx = activeRoom): void {
   if (dyncapState) localStorage.setItem("qos-dyncap-state", serializeState(dyncapState));
-  saveCollection(localStorage, dyncapChainsRecordSpec(activeRoom.roomId), JSON.parse(serializeChain(dyncapChains)));
+  saveCollection(localStorage, dyncapChainsRecordSpec(ctx.roomId), JSON.parse(serializeChain(ctx.dyncapChains)));
 }
 
 async function loadDyncap(): Promise<void> {
@@ -1201,24 +1266,28 @@ async function loadDyncap(): Promise<void> {
 // concurrent outbound envelopes. Falls back to an unsigned send if dyncap
 // hasn't been initialized yet (early-init edge cases).
 function signedBroadcast(envelope: Record<string, unknown>): void {
+  const ctx=activeRoom, peer=qpeer, identity=dyncapState;
   signQueue = signQueue.then(async () => {
-    if (!qpeer) return;
-    if (!dyncapState) { qpeer.broadcast(envelope); return; }
-    const dyncap = await signEnvelope(dyncapState, activeRoom.roomId, envelope);
-    saveDyncap();
-    qpeer.broadcast({ ...envelope, dyncap });
+    if(!peer||ctx.qpeer!==peer||dyncapState!==identity)return;
+    if(!identity){peer.broadcast(envelope);return;}
+    const dyncap=await signEnvelope(identity,ctx.roomId,envelope);
+    if(ctx.qpeer!==peer||dyncapState!==identity)return;
+    saveDyncap(ctx);
+    peer.broadcast({...envelope,dyncap});
   }).catch(() => { /* swallow signing errors so the queue keeps moving */ });
 }
 
 function signedSend(peerId: string, envelope: Record<string, unknown>): boolean {
   // For direct sends we return synchronously (false if no peer/channel);
   // signing is queued and fires on the same channel.
-  if (!qpeer) return false;
+  const ctx = activeRoom, peer = ctx.qpeer, identity = dyncapState;
+  if (!peer) return false;
   signQueue = signQueue.then(async () => {
-    if (!qpeer || !dyncapState) return;
-    const dyncap = await signEnvelope(dyncapState, activeRoom.roomId, envelope);
-    saveDyncap();
-    qpeer.send(peerId, { ...envelope, dyncap });
+    if (!identity || dyncapState !== identity || ctx.qpeer !== peer) return;
+    const dyncap = await signEnvelope(identity, ctx.roomId, envelope);
+    if (dyncapState !== identity || ctx.qpeer !== peer) return;
+    saveDyncap(ctx);
+    peer.send(peerId, { ...envelope, dyncap });
   }).catch(() => { /* swallow */ });
   return true;
 }
@@ -1230,12 +1299,47 @@ function qosCommandFor(ctx: RoomContext): QosCommand | null {
   if (!dyncapState) return null;
   const existing = qosCommands.get(ctx.roomId);
   if (existing) return existing;
+  const journalAnchor=dyncapState.anchor;
+  const journalScope=Array.from(sha256(new TextEncoder().encode(ctx.roomId)),b=>b.toString(16).padStart(2,"0")).join("");
+  const journalKey="qos-journal-v1:"+journalAnchor+":"+journalScope;
+  // The room-scoped origin-private byte cache is independent of the journal.
+  const volatileCache=new RoomByteCache();
   const cmd = new QosCommand({
+    loadJournal:()=>{const saved=localStorage.getItem(journalKey);return saved===null?null:JSON.parse(saved);},
+    loadSnapshot:name=>{const snapKey="qos-journal-v1:"+journalAnchor+":"+journalScope+":snapshot:"+name;const raw=localStorage.getItem(snapKey);return raw===null?null:JSON.parse(raw);},
+    saveSnapshot:(name,snapshot)=>{const snapKey="qos-journal-v1:"+journalAnchor+":"+journalScope+":snapshot:"+name;localStorage.setItem(snapKey,JSON.stringify(snapshot));},
+    saveJournal:events=>{
+      const encoded=JSON.stringify(events);
+      if(encoded.length>2*1024*1024)throw new Error("local journal checkpoint limit");
+      localStorage.setItem(journalKey,encoded);
+    },
+    memory:async()=>{
+      const scope=await objectIdentity(new TextEncoder().encode(ctx.roomId));
+      const cache=typeof navigator.storage?.getDirectory==="function"?new OpfsMemoryCache(scope):volatileCache;
+      const config=loadNodeConfig();
+      const network="node/"+await objectIdentity(new TextEncoder().encode(config.url.replace(/\/+$/,"")));
+      const backend=new RholoRegistryMemory(network,config);
+      return {service:new QosMemoryBytes(cache,[backend]),network};
+    },
+    deviceDriver:async descriptor=>{
+      if(descriptor.kind==="opfs-block"&&typeof navigator.storage?.getDirectory==="function")return opfsBlockDriver(journalScope,descriptor.id);
+      if(descriptor.kind==="zfa")return zfaDriver(achievesZfaPairwise,"qos-zfa-pairwise-wrapper");
+      if(descriptor.kind==="rholo-status")return rholoStatusDriver(loadNodeConfig().url);
+      // Never seize an active chat data channel, media track or socket.
+      return null;
+    },
     roomId: ctx.roomId,
     identity: dyncapState,
     transport: {
       broadcast: (data, opts) => { ctx.qpeer?.broadcast(data, opts); },
-      send: (target, data, opts) => ctx.qpeer ? ctx.qpeer.send(target, data, opts) : false,
+      send: (target, data, opts) => {
+        const peer = ctx.qpeer;
+        if (!peer) return false;
+        if (typeof data === "object" && data !== null &&
+            (data as {kind?: string}).kind === "qos-checkpoint" &&
+            (!supportsQosRecovery(peer, target) || ctx.dyncapChains.get(target)?.contested !== false)) return false;
+        return peer.send(target, data, opts);
+      },
     },
     say: (text) => {
       const prev = activeRoom;
@@ -1255,13 +1359,18 @@ function qosCommandFor(ctx: RoomContext): QosCommand | null {
 
 /// Run one QOS command through the signing queue. `/qos`, `/ps`, and `/kill`
 /// share this path so they cannot race a chat broadcast for a dyncap seq.
-function runQosCommand(text: string, label = "/qos"): void {
-  if (!qpeer) { addMessage("", "not connected — connect first", "system"); return; }
-  const qos = qosCommandFor(activeRoom);
-  if (!qos) { addMessage("", "identity not ready yet — try again in a moment", "system"); return; }
-  const run = signQueue.then(() => qos.handle(text));
+function runQosCommand(text: string, label = "/qos", canDispatch?: () => boolean): Promise<string | void> {
+  const room = activeRoom;
+  if (!qpeer) { addMessage("", "not connected — connect first", "system"); return Promise.resolve(); }
+  const qos = qosCommandFor(room);
+  if (!qos) { addMessage("", "identity not ready yet — try again in a moment", "system"); return Promise.resolve(); }
+  const run = signQueue.then(() => {
+    if (canDispatch && !canDispatch()) throw new Error("RhoQu execution context changed before QOS dispatch");
+    return qos.handle(text);
+  });
   signQueue = run.then(() => undefined, () => undefined);
   void run.catch((e) => addMessage("", `⚠ ${label}: ${(e as Error)?.message ?? e}`, "system"));
+  return run;
 }
 
 /// Lazily bind the personal goal store to the current dyncap identity. A
@@ -1273,6 +1382,47 @@ function goalsForIdentity(): GoalStore | null {
     goalStoreAnchor = dyncapState.anchor;
   }
   return goalStore;
+}
+
+// This panel intentionally reads the existing GoalStore and active-room /gov
+// objects only. It never signs, broadcasts, or persists a second group model.
+function refreshSuccessPanel(): void {
+  if (!successDialog.open) return;
+  const goals = goalsForIdentity();
+  if (!goals) {
+    successContent.textContent = "Identity is not ready yet.";
+    return;
+  }
+  renderSuccessPanel(successContent,
+    successSnapshot(
+      goals.list(), [...groupStore.values()], goals.listHabits(), goals.listReviews(),
+    ), {
+      addGoal(text, priority) {
+        goalsForIdentity()?.add(text, priority);
+        refreshSuccessPanel();
+      },
+      completeGoal(id) {
+        goalsForIdentity()?.complete(id);
+        refreshSuccessPanel();
+      },
+      addHabit(text, cadence) {
+        goalsForIdentity()?.addHabit(text, cadence);
+        refreshSuccessPanel();
+      },
+      tickHabit(id) {
+        goalsForIdentity()?.checkInHabit(id);
+        refreshSuccessPanel();
+      },
+      recordReview(text) {
+        goalsForIdentity()?.recordReview(text);
+        refreshSuccessPanel();
+      },
+      openGroup(id) {
+        successDialog.close();
+        const group = groupStore.get(id);
+        if (group) showGroupCard(group);
+      },
+    });
 }
 
 /// Verify an inbound envelope's dyncap if present. Returns a status string for
@@ -1313,7 +1463,8 @@ async function verifyDyncapIfPresent(from: string, d: Record<string, unknown>): 
 function openProbeWindow(): void {
   if (probe.open) return;
   probe = { open: true, observations: [], contributors: new Set(), timer: null };
-  probe.timer = setTimeout(closeProbeWindow, PROBE_WINDOW_MS) as unknown as number;
+  const ctx=activeRoom;
+  probe.timer = setTimeout(()=>inRoom(ctx,closeProbeWindow), PROBE_WINDOW_MS) as unknown as number;
 }
 
 function recordSyncObservations(from: string, lemmas: Array<{ name?: string; twists?: string; cap?: string; who?: string }>,
@@ -1324,21 +1475,25 @@ function recordSyncObservations(from: string, lemmas: Array<{ name?: string; twi
   // Weight by sender's dyncap chain depth; fresh peers get the minimum.
   const weight = Math.max(1, dyncapChains.get(from)?.lastSeq ?? 1);
   for (const e of lemmas) {
-    if (!e.name || !e.twists) continue;
+    if (!e.name || !e.twists || probe.observations.length>=SYNC_LIMITS.probeEntries) continue;
+    const value=normalizeValue({twists:e.twists,cap:e.cap??null},[]);
+    if(probe.observations.some(o=>o.peer===from&&o.storeName==="lemmas"&&o.key===e.name&&o.value===value))continue;
     probe.observations.push({
       storeName: "lemmas",
       key: e.name,
-      value: normalizeValue({ twists: e.twists, cap: e.cap ?? null }, []),
+      value,
       peer: from,
       weight,
     });
   }
   for (const e of currencies) {
-    if (!e.currency || !e.token) continue;
+    if (!e.currency || !e.token || probe.observations.length>=SYNC_LIMITS.probeEntries) continue;
+    const value=normalizeValue({currency:e.currency,issuer:e.issuer??null},[]);
+    if(probe.observations.some(o=>o.peer===from&&o.storeName==="currencies"&&o.key===e.token&&o.value===value))continue;
     probe.observations.push({
       storeName: "currencies",
       key: e.token,
-      value: normalizeValue({ currency: e.currency, issuer: e.issuer ?? null }, []),
+      value,
       peer: from,
       weight,
     });
@@ -1355,6 +1510,7 @@ function closeProbeWindow(): void {
   if (discrepancies.length === 0) return;
 
   let applied = 0;
+  const lemmaBudget=syncStoreBudget(lemmaStore),currencyBudget=syncStoreBudget(knownCurrencies);
   for (const d of discrepancies) {
     const leader = d.observations[0];
     const tally = `weight ${leader.weight} vs ${d.observations.slice(1).map(o => o.weight).join(", ")} · ${leader.count} vs ${d.observations.slice(1).map(o => o.count).join(", ")} peers`;
@@ -1375,26 +1531,32 @@ function closeProbeWindow(): void {
     const winner = JSON.parse(d.winner) as Record<string, unknown>;
     if (d.storeName === "lemmas") {
       const existing = lemmaStore.get(d.key);
+      if(!existing||isRetracted("lemma",d.key))continue;
       const expectedValue = existing ? normalizeValue({ twists: existing.twists, cap: existing.cap ?? null }, []) : null;
       if (expectedValue !== d.winner) {
-        lemmaStore.set(d.key, {
+        const entry={
           twists: String(winner.twists ?? ""),
-          who: existing?.who ?? "(majority)",
+          who: existing.who,
           cap: winner.cap === null ? undefined : winner.cap as string | undefined,
-          dyncap: existing?.dyncap,
-        });
+          dyncap: existing.dyncap,
+        };
+        if(!lemmaBudget(d.key,entry,true))continue;
+        lemmaStore.set(d.key,entry);
         applied++;
       }
     } else {
       const existing = knownCurrencies.get(d.key);
+      if(!existing)continue;
       const expectedValue = existing ? normalizeValue({ currency: existing.currency, issuer: existing.issuer ?? null }, []) : null;
       if (expectedValue !== d.winner) {
-        knownCurrencies.set(d.key, {
+        const entry={
           currency: String(winner.currency ?? ""),
           token: d.key,
           issuer: String(winner.issuer ?? "(majority)"),
-          dyncap: existing?.dyncap,
-        });
+          dyncap: existing.dyncap,
+        };
+        if(!currencyBudget(d.key,entry,true))continue;
+        knownCurrencies.set(d.key,entry);
         applied++;
       }
     }
@@ -1842,6 +2004,28 @@ function renderChatLine(line: ChatLine): void {
   messagesEl.appendChild(div);
 }
 
+// Private goal output is deliberately ephemeral and plain text. It is never
+// a room ChatLine, and is discarded on room replay or identity restoration.
+function isPrivateGoalCommand(text: string): boolean {
+  return /^\/\s*goal(?:\s|$)/i.test(text.trim());
+}
+function clearPrivateGoalOutput(): void {
+  messagesEl.querySelectorAll(".private-goal-output").forEach(el => el.remove());
+}
+function showPrivateGoalOutput(text: string): void {
+  if (!isUiActive()) return;
+  const line = document.createElement("div");
+  line.className = "msg system-line private-goal-output";
+  const label = document.createElement("span");
+  label.className = "text";
+  label.textContent = text;
+  line.appendChild(label);
+  messagesEl.appendChild(line);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+  const entries = messagesEl.querySelectorAll(".private-goal-output");
+  if (entries.length > 100) entries[0].remove();
+}
+
 function addMessage(from: string, text: string, kind: "peer" | "self" | "system" = "peer", label?: string): void {
   pushChatLine({ from, text, kind, label, at: Date.now() });
 }
@@ -1954,6 +2138,7 @@ function switchToRoom(roomId: string): void {
   uiActiveRoom = next;
   next.hasUnread = false;        // viewing the room clears the unread flag
   applyActiveRoomToUI();
+  refreshSuccessPanel();
 }
 
 /** Repaint the visible transcript from the active room's log. */
@@ -2033,6 +2218,7 @@ function closeRoomTab(roomId: string): void {
   const ctx = rooms.get(roomId)!;
   stopIdeationTimer(ctx);
   // Tear down the connection if any.
+  void qosCommands.get(roomId)?.releaseDevices();
   if (ctx.qpeer) { ctx.qpeer.disconnect(); ctx.qpeer = null; }
   if (ctx.posixNet) { ctx.posixNet.close(); ctx.posixNet = null; }
   rooms.delete(roomId);
@@ -2329,19 +2515,22 @@ function renameRoom(roomId: string, name: string): void {
  * is then rewritten to the room's own form (which hides the cap again).
  */
 function onRoomHashChange(): void {
+  // Switching the room rewrites the address; retain the actual incoming invite.
+  const incomingHref = window.location.href;
   const { slug, params } = parseRoomHash(window.location.hash);
   const cap = params.get("room");
   if (cap && cap.startsWith("cap:room:")) {
-    const note = adoptInviteName(cap, nameFromInvite(window.location.href));
+    const note = adoptInviteName(cap, nameFromInvite(incomingHref));
     if (!validateCapability(cap)) addMessage("", `⚠ room cap is not ZFA-closed (a legacy token?) — joining anyway: ${cap}`, "system");
     openRoomTab(cap);
-    const suggested = tierFromInvite(window.location.href);
+    const suggested = tierFromInvite(incomingHref);
     if (suggested) {
       roomTierSuggestions.set(cap, suggested);
       saveRoomTierSuggestions();
     }
     if (note) addMessage("", note, "system");
-    const welcome = adoptInvitePreset(cap, window.location.href);
+    const welcome = adoptInvitePreset(cap, incomingHref);
+    updateShareLink();
     if (welcome) addMessage("", welcome, "system");
   } else if (slug) {
     const target = findRoomBySlug(slug, roomNames);
@@ -2568,8 +2757,14 @@ function renderLemmas(): void {
   const ordered = [...lemmaStore.entries()]
     .filter(([, entry]) => !simple || entry.decision)
     .sort((a, b) => Number(!!a[1].event) - Number(!!b[1].event));
-  lemmaCountEl.textContent = String(ordered.length);
+  const reviews = [...activeRoom.consent.reviewEntries()];
+  lemmaCountEl.textContent = String(ordered.length + reviews.length);
   lemmaListEl.innerHTML = "";
+  for (const [id] of reviews) {
+    const li = document.createElement("li");
+    li.appendChild(reviewSummary(id, true));
+    lemmaListEl.appendChild(li);
+  }
   for (const [name, entry] of ordered) {
     const li = document.createElement("li");
     li.className = "row-item";
@@ -2592,7 +2787,7 @@ function renderLemmas(): void {
     lemmaListEl.appendChild(li);
   }
   const block = lemmaListEl.closest("[data-feature]");
-  block?.setAttribute("data-has-content", ordered.length ? "true" : "false");
+  block?.setAttribute("data-has-content", (ordered.length + reviews.length) ? "true" : "false");
   syncFeatureVisibility();
 }
 
@@ -2992,7 +3187,7 @@ function applyCommit(state: ProposalState, commitRows: CommitRow[]): boolean {
 // log, session log, input history, or a room broadcast. Self-contained inline
 // styles (no CSS-class dependency); resolves to the field values in order, or
 // null if cancelled. Password fields are masked (type=password).
-interface SecureField { label: string; type: "password" | "text" | "textarea"; placeholder?: string; value?: string }
+interface SecureField { label: string; type: "password" | "text" | "textarea" | "date"; placeholder?: string; value?: string }
 /**
  * Ask yes or no without stopping the page.
  *
@@ -3002,10 +3197,11 @@ interface SecureField { label: string; type: "password" | "text" | "textarea"; p
  * the app having died. It was doing that in front of a deploy, which is the
  * worst place for it: the moment someone is deciding whether to spend phlo.
  */
-function confirmDialog(title: string, body: string, okLabel = "OK"): Promise<boolean> {
+function confirmDialog(title: string, body: string, okLabel = "OK", buttonOnly = false): Promise<boolean> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
     overlay.className = "qos-dialog-overlay";
+    overlay.dataset.confirmDialog = "true";
     const card = document.createElement("div");
     card.className = "qos-dialog";
     const h = document.createElement("div");
@@ -3014,6 +3210,9 @@ function confirmDialog(title: string, body: string, okLabel = "OK"): Promise<boo
     const p = document.createElement("div");
     p.textContent = body;
     p.className = "qos-dialog-body";
+    p.style.whiteSpace = "pre-wrap";
+    p.style.maxHeight = "55vh";
+    p.style.overflow = "auto";
     const row = document.createElement("div");
     row.className = "qos-dialog-row";
     const cancel = document.createElement("button");
@@ -3035,15 +3234,31 @@ function confirmDialog(title: string, body: string, okLabel = "OK"): Promise<boo
       overlay.remove();
       resolve(answer);
     };
+    const isTop = (): boolean => {
+      const dialogs = document.querySelectorAll('[data-confirm-dialog="true"]');
+      return dialogs[dialogs.length - 1] === overlay;
+    };
     const onKey = (e: KeyboardEvent): void => {
+      if (!isTop()) return;
       if (e.key === "Escape") { e.preventDefault(); close(false); }
-      else if (e.key === "Enter") { e.preventDefault(); close(true); }
+      else if (e.key === "Enter") {
+        if (buttonOnly) {
+          // Let native keyboard activation of the focused button work. An
+          // unrelated Enter (including in the chat input) is not approval.
+          if (e.target !== ok && e.target !== cancel) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
+          return;
+        }
+        e.preventDefault(); close(true);
+      }
     };
     document.addEventListener("keydown", onKey, true);
-    cancel.addEventListener("click", () => close(false));
-    ok.addEventListener("click", () => close(true));
-    overlay.addEventListener("click", (e) => { if (e.target === overlay) close(false); });
-    setTimeout(() => ok.focus(), 0);
+    cancel.addEventListener("click", () => { if (isTop()) close(false); });
+    ok.addEventListener("click", () => { if (isTop()) close(true); });
+    overlay.addEventListener("click", (e) => { if (isTop() && e.target === overlay) close(false); });
+    setTimeout(() => { if (isTop()) (buttonOnly ? cancel : ok).focus(); }, 0);
   });
 }
 
@@ -4354,7 +4569,7 @@ function forkAgentHere(token: string, name?: string): void {
   void tp.connect().catch(() => { if (!done) { done = true; clearTimeout(timer); say("✗ couldn't connect to ask"); } });
 }
 
-function handleCommand(raw: string): string[] {
+function handleCommand(raw: string, commandOptions: { directInput?: boolean; recordId?: (id: string) => void } = {}): string[] {
   const body = raw.slice(1).trim();
   const parts = body.split(/\s+/);
   const cmd = parts[0].toLowerCase();
@@ -4362,11 +4577,18 @@ function handleCommand(raw: string): string[] {
   // collapsed to single spaces. A multi-line one keeps its lines: joining them
   // would put a rholang `//` comment and the rest of the program on one line,
   // commenting out everything after it.
-  const arg = body.includes("\n")
+  // Shell quoting is semantic: do not collapse internal spaces before lexing.
+  const arg = body.includes("\n") || cmd === "sh" || cmd === "spawn" || cmd === "pkg" || cmd === "svc"
     ? body.slice(cmd.length).replace(/^[^\S\n]+/, "")
     : parts.slice(1).join(" ");
   const lines: string[] = [];
-  const sys = (text: string) => { addMessage("", text, "system"); lines.push(text); };
+  const sys = (text: string) => {
+    if (cmd === "goal") {
+      showPrivateGoalOutput(text);
+      return; // Don't return private results to room automation callers.
+    }
+    addMessage("", text, "system"); lines.push(text);
+  };
 
   switch (cmd) {
     case "bridge": {
@@ -4430,13 +4652,14 @@ function handleCommand(raw: string): string[] {
       myNameEl.value = myName;
       localStorage.setItem("qos-name", myName);
       renderPeers();
-      if (qpeer) signedBroadcast({ kind: "name", name: myName });
+      if (qpeer) signedBroadcast({ kind: "name", name: myName, qosRecovery: 1 });
       sys(`✓ name set to "${myName}"`);
       break;
     }
 
     case "cap": {
       const label = arg || "cap";
+      if (label.includes(":")) { sys("capability labels cannot contain ':'"); break; }
       const token = generateCapability(label);
       const tw = tokenTwists(token)!;
       const { pos, neg } = twistStats(tw);
@@ -4447,6 +4670,7 @@ function handleCommand(raw: string): string[] {
 
     case "grant": {
       const label = arg || "cap";
+      if (label.includes(":")) { sys("capability labels cannot contain ':'"); break; }
       const token = generateCapability(label);
       const tw = tokenTwists(token)!;
       const { pos, neg } = twistStats(tw);
@@ -4499,13 +4723,42 @@ function handleCommand(raw: string): string[] {
       if (!dyncapState) { sys("Room identity is still loading."); break; }
       const ctx = activeRoom;
       const out = decideSay(sys);
+      if (/^forecast(?:\s|$)/.test(arg.trim())) {
+        const raw = arg.trim().split(/\s+/).slice(1).join(" ");
+        const mode = parseForecastMode(raw);
+        if (!raw) {
+          sys(`Forecast preference for rounds you open: ${forecastModeFor(ctx.roomId)}. Use /ideate forecast off | ask | required to change it.`);
+        } else if (!mode) {
+          sys("Choose forecast mode off, ask or required.");
+        } else {
+          const saved = setRoomForecast(ctx.roomId, mode);
+          updateShareLink();
+          sys(`Forecast preference for this room: ${mode}${saved ? "." : " (this session only; storage refused)."} It does not bind other participants.`);
+        }
+        break;
+      }
+      const opening = /^open(?:\s|$)/.test(arg.trim());
+      let prediction: string | undefined;
+      if (opening) {
+        const mode = forecastModeFor(ctx.roomId);
+        const choice = chooseOpeningForecast(mode, () => prompt(
+          "What do you predict will happen? Saved privately before opening. " +
+          (mode === "required" ? "A nonblank prediction is required by your selected preference. Cancel to stop." :
+            "Optional: leave blank or cancel to open without a prediction.")));
+        if (!choice.open) { sys("Round not opened: your selected forecast mode requires a prediction."); break; }
+        prediction = choice.prediction;
+      }
       ctx.ideation.handle(arg, dyncapState.seed,
-        record => { out.published = true; ctx.qpeer?.broadcast({ kind: "ideation-record", record }); },
-        (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say);
+        record => {
+          // Advancing an older deadline must not hide any refused opening.
+          if (!opening || record.data.kind === "open") out.published = true;
+          ctx.qpeer?.broadcast({ kind: "ideation-record", record });
+        },
+        (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say, Date.now(), prediction);
       out.flush();
       scheduleIdeation(ctx);
       // Starting a round makes this a Decide-together room: its invite links say so.
-      if (/^open\b/.test(arg.trim()) && setRoomPreset(ctx.roomId, "decide")) updateShareLink();
+      if (out.published && /^open\b/.test(arg.trim()) && setRoomPreset(ctx.roomId, "decide")) updateShareLink();
       syncDecideCards();
       refreshDecideCards();
       break;
@@ -4534,7 +4787,8 @@ function handleCommand(raw: string): string[] {
         const question = (bar < 0 ? rest : rest.slice(0, bar)).trim();
         const options = bar < 0 ? [] : rest.slice(bar + 1).split(",").map((s) => s.trim()).filter(Boolean);
         if (!question) { sys("a poll needs a question: /poll new <question> [| seed options] [ranked]"); break; }
-        createPoll(question, options, method);
+        const poll = createPoll(question, options, method);
+        commandOptions.recordId?.(poll.id);
         sys(`poll created: "${question}" [${method}]${options.length ? ` — ${options.length} seed options` : " — open for nominations (use /poll add … or the card's add box)"}`);
         break;
       }
@@ -5763,6 +6017,7 @@ function handleCommand(raw: string): string[] {
       signedBroadcast({ kind: "lemma", name: lemmaName, twists: resolvedTwistsStr, cap: lemCap, who: lemWho, text: lemText });
       saveLemmas();
       renderLemmas();
+      commandOptions.recordId?.(lemmaRefStr(lemmaName));
       break;
     }
 
@@ -6172,7 +6427,7 @@ function handleCommand(raw: string): string[] {
               if (newEntries.length) {
                 saveLemmas();
                 renderLemmas();
-                signedBroadcast({ kind: "sync-lemmas", entries: newEntries });
+                for(const batch of syncBatches("sync-lemmas",newEntries,()=>console.warn("Oversized lemma retained locally")))signedBroadcast(batch);
               }
             });
             const overflow = foundHistories.length >= EVENT_LEMMA_CAP * 4 || (done.found > foundHistories.length && saved >= EVENT_LEMMA_CAP);
@@ -6655,6 +6910,7 @@ function handleCommand(raw: string): string[] {
           sys(`  ${note}`);
           if (gTerms) sys(`  terms: ${gTerms}`);
           if (qpeer) qpeer.broadcast({ kind: "note-grant", currency: unit, denomination: N, who });
+          commandOptions.recordId?.(note);
           break;
         }
 
@@ -6764,6 +7020,7 @@ function handleCommand(raw: string): string[] {
           renderNotes();
           sys(`merged ${h1.currency}: ${h1.denomination} + ${h2.denomination} = ${h1.denomination + h2.denomination}`);
           sys(`  ${merged}`);
+          commandOptions.recordId?.(merged);
           break;
         }
 
@@ -6909,6 +7166,7 @@ function handleCommand(raw: string): string[] {
             sys(`cannot reach ${targetName} — data channel not open`);
             break;
           }
+          commandOptions.recordId?.(id);
           sys(`· proposed rendezvous ${shortRdvId(id)} to ${targetName}`);
           sys(`  you give ${giveCur} ${giveN}, get ${getCur} ${getN}`);
           sys(`  expires in ${Math.round(RDV_TIMEOUT_MS / 1000)}s — /rdv abort ${shortRdvId(id)} to cancel`);
@@ -7201,21 +7459,26 @@ function handleCommand(raw: string): string[] {
           break;
         }
         const goal = goals.add(parsed.text, parsed.priority);
+        refreshSuccessPanel();
         sys(`🎯 added **${goal.id}** — ${goal.text} · ${goal.priority}`);
         break;
       }
       if (sub === "done") {
         if (!rest) { sys("usage: /goal done <id>"); break; }
         const goal = goals.complete(rest);
+        refreshSuccessPanel();
         sys(goal ? `✓ ${goal.id} done — ${goal.text}` : `no goal ${rest} — /goal list`);
         break;
       }
       if (sub === "remove") {
         if (!rest) { sys("usage: /goal remove <id>"); break; }
-        sys(goals.remove(rest) ? `removed ${rest}` : `no goal ${rest} — /goal list`);
+        const removed = goals.remove(rest);
+        refreshSuccessPanel();
+        sys(removed ? `removed ${rest}` : `no goal ${rest} — /goal list`);
         break;
       }
       if (sub === "share") {
+        if (!commandOptions.directInput) { sys("share requires direct /goal share input; automation cannot publish private goals"); break; }
         if (!rest) { sys("usage: /goal share <id>"); break; }
         const shared = goals.share(rest);
         if (!shared) { sys(`no goal ${rest} — /goal list`); break; }
@@ -7223,6 +7486,55 @@ function handleCommand(raw: string): string[] {
         // Explicit, signed, one goal only. Personal state never syncs implicitly.
         signedBroadcast({ kind: "goal-share", goal: shared, by: myName || "a peer" });
         sys(`→ shared ${shared.id} into the room — this one goal only`);
+        break;
+      }
+      if (sub === "habit") {
+        const verb = rest.split(/\s+/, 1)[0]?.toLowerCase() || "list";
+        const args = rest.slice(verb.length).trim();
+        if (verb === "add") {
+          const split = args.lastIndexOf("|");
+          const text = (split < 0 ? args : args.slice(0, split)).trim();
+          const cadence = (split < 0 ? "daily" : args.slice(split + 1).trim().toLowerCase());
+          if (!text || (cadence !== "daily" && cadence !== "weekly")) {
+            sys("usage: /goal habit add <text> [| daily|weekly]");
+            break;
+          }
+          const h = goals.addHabit(text, cadence);
+          refreshSuccessPanel();
+          sys("habit added: " + h.id + " · " + h.text + " (" + h.cadence + ")");
+          break;
+        }
+        if (verb === "tick") {
+          const h = goals.checkInHabit(args);
+          refreshSuccessPanel();
+          sys(h ? "✓ checked in: " + h.id : "unknown habit — /goal habit list");
+          break;
+        }
+        if (verb === "remove") {
+          const removed = goals.removeHabit(args);
+          refreshSuccessPanel();
+          sys(removed ? "habit removed: " + args : "unknown habit — /goal habit list");
+          break;
+        }
+        if (verb !== "list") { sys("usage: /goal habit add|tick|remove|list"); break; }
+        const habits = goals.listHabits();
+        if (!habits.length) { sys("no personal habits yet"); break; }
+        for (const h of habits) sys(h.id + " · " + h.text + " · " + h.cadence + " · " + h.checkIns.length + " check-ins");
+        break;
+      }
+      if (sub === "review" && rest.startsWith("note ")) {
+        const review = goals.recordReview(rest.slice(5));
+        refreshSuccessPanel();
+        sys("review " + review.id + " saved locally");
+        break;
+      }
+      if (sub === "review" && rest === "history") {
+        const reviews = goals.listReviews();
+        if (!reviews.length) { sys("no review history yet"); break; }
+        for (const r of reviews.slice(-15)) sys(r.id + " · " +
+          new Date(r.at).toISOString().slice(0, 10) +
+          " · " + r.open + " open · " + r.done + " done · " +
+          r.habitsChecked + " habits checked" + (r.text ? " — " + r.text : ""));
         break;
       }
       if (sub === "review") {
@@ -7261,6 +7573,30 @@ function handleCommand(raw: string): string[] {
       sys(`→ asked the ${role} (${peerLabel(agent.peerId)}) — ${text}`);
       break;
     }
+
+    case "top":case "dmesg":case "trace":case "stat":case "snapshot":case "restore":case "branch":
+      runQosCommand(cmd+" "+arg,"/"+cmd);
+      break;
+
+    case "pkg":case "svc":
+      runQosCommand(cmd+" "+arg,"/"+cmd);
+      break;
+
+    case "dev":
+      runQosCommand("dev "+arg,"/dev");
+      break;
+
+    case "fs":
+      runQosCommand("fs "+arg,"/fs");
+      break;
+
+    case "whoami": case "chmod": case "chown":
+      runQosCommand(cmd+" "+arg,"/"+cmd);
+      break;
+
+    case "sh": case "spawn": case "exec": case "wait": case "jobs": case "fg": case "bg":
+      runQosCommand(cmd+" "+arg,"/"+cmd);
+      break;
 
     case "agent":
     case "agents": {
@@ -7593,6 +7929,7 @@ function handleCommand(raw: string): string[] {
 
     case "rhoqu": {
       const src = arg.trim();
+      if (src === "package") { openRhoQuPackageUI(dyncapState?.anchor); break; }
       // Subcommands for managing registered on-handlers.
       if (src === "list") {
         if (rhoquHandlers.length === 0) {
@@ -7604,6 +7941,10 @@ function handleCommand(raw: string): string[] {
         break;
       }
       if (src === "clear") {
+        if (!commandOptions.directInput) {
+          sys("Enter /rhoqu clear directly to remove channel handlers.");
+          break;
+        }
         const n = rhoquHandlers.length;
         rhoquHandlers.length = 0;
         activeRoom.rhoquHandlers = rhoquHandlers;   // keep RoomContext field in sync
@@ -7614,11 +7955,20 @@ function handleCommand(raw: string): string[] {
         sys("usage: /rhoqu <source>");
         sys("  /rhoqu list                          — show registered on-handlers");
         sys("  /rhoqu clear                         — drop all on-handlers in this room");
-        sys("  process P(a, b) { /grant $a; /lemma $b; } P(fork-a, alice);");
-        sys("  if has(@met-bob) { /qucalc @met-bob; } else { /lemma met-bob ^v; }");
+        sys("  /rhoqu package                       — preview, import, or export a process package");
+        sys("  process P(lemma) { /qucalc $lemma; } P(@alice);");
+        sys("  bind pid /qos start Decision; /qos status $pid;");
+        sys("  if has(@met-bob) { /qucalc @met-bob; } else { /qucalc ^v; }");
+        sys("  when peers() >= 2 { /qucalc @shared; } else { /qucalc ^v; } — runtime branch");
+        sys("  concurrent { /qucalc ^v; /qucalc <>; } — concurrent local branches");
         sys("  on forks(msg) { /qucalc @msg; }      — register a channel-msg handler");
         break;
       }
+      if (!commandOptions.directInput) {
+        sys("Enter the RhoQu program directly to review and approve it.");
+        break;
+      }
+      const pendingHandlers: RhoQuOnHandler[] = [];
       const rhoCtx: RhoQuContext = {
         hasLemma:  (name) => lemmaStore.has(canonLemma(name)),
         balance:   (currency) => {
@@ -7633,24 +7983,77 @@ function handleCommand(raw: string): string[] {
         peerCount:    () => peers.size,
         isConnected:  () => qpeer !== null,
         myCurrentSeq: () => dyncapState?.seqByRoom[activeRoom.roomId] ?? 0,
-        registerOnHandler: (h) => { rhoquHandlers.push(h); },
+        registerOnHandler: (h) => { pendingHandlers.push(h); },
       };
-      let cmds: string[];
+      let process: RhoFlatProcess;
       try {
-        cmds = rhoquTranspile(src, rhoCtx);
+        process = rhoquTranspileProcess(src, rhoCtx);
       } catch (e) {
         if (e instanceof RhoQuError) sys(`· ${e.message}`);
         else sys(`· rhoqu parse error: ${String(e)}`);
         break;
       }
-      const handlersAfter = rhoquHandlers.length;
-      sys(`· rhoqu transpiled to ${cmds.length} command${cmds.length === 1 ? "" : "s"}`);
-      let executed = 0;
-      for (const c of cmds) {
-        try { runInput(c); executed++; }
-        catch (err) { sys(`· rhoqu error on '${c}': ${String(err)}`); }
-      }
-      sys(`· rhoqu: ${executed} executed${handlersAfter > 0 ? `, ${handlersAfter} on-handler${handlersAfter === 1 ? "" : "s"} active` : ""}`);
+      const commandCount = countRhoProcessCommands(process);
+      sys("RhoQu IR contains " + commandCount + " commands; runtime branches evaluate at execution.");
+      const runtimeSnapshot = (): RhoQuRuntimeSnapshot => {
+        const balances: Record<string, number> = Object.create(null);
+        for (const note of noteStore.values()) balances[note.currency] = (balances[note.currency] ?? 0) + note.denomination;
+        return {
+          lemmaNames: [...lemmaStore.keys()].map(canonLemma),
+          balances,
+          declaredCurrencies: [...knownCurrencies.values()].map((entry) => entry.currency),
+          peerCount: peers.size,
+          connected: qpeer !== null,
+          currentSeq: dyncapState?.seqByRoom[activeRoom.roomId] ?? 0,
+        };
+      };
+      const executionRoom = activeRoom;
+      const executionAnchor = dyncapState?.anchor;
+      const executionPeer = qpeer;
+      const canDispatch = () =>
+        activeRoom === executionRoom && dyncapState?.anchor === executionAnchor && qpeer === executionPeer;
+      const report = (text: string): void => {
+        if (rooms.get(executionRoom.roomId) !== executionRoom) return;
+        const visibleRoom = activeRoom;
+        setActiveRoom(executionRoom);
+        try { addMessage("", text, "system"); } finally { setActiveRoom(visibleRoom); }
+      };
+      const run = async (): Promise<void> => {
+        const plan = formatRhoQuProcess(process);
+        const handlerSource = pendingHandlers.length ? "\n\nChannel handler source:\n" + src : "";
+        if (!(await confirmDialog("Review RhoQu program", plan + handlerSource, "Run program", true))) return;
+        if (!canDispatch()) throw new Error("RhoQu execution context changed");
+        rhoquHandlers.push(...pendingHandlers);
+        const results = await executeRhoProcessAsync(process, async (command, { binding }) => {
+          if (!canDispatch()) throw new Error("RhoQu execution context changed");
+          if (!allowsRhoQuCommand(command, "approved")) {
+            throw new Error("command requires direct entry outside RhoQu");
+          }
+          if (binding && !rhoquCommandProducesId(command)) {
+            throw new Error("this command does not return a bindable ID");
+          }
+          if (/^\/\s*qos(?:\s|$)/i.test(command)) {
+            const id = await runQosCommand(command.replace(/^\/\s*qos\s*/i, ""), "/qos", canDispatch);
+            return id ? { lines: [], id } : { lines: [] };
+          }
+          let id: string | undefined;
+          const lines = handleCommand(command.trim(), { recordId: (value) => { id = value; } });
+          return id ? { lines, id } : { lines };
+        }, {
+          strictBindings: true,
+          evaluateWhen: (condition, env) => {
+            if (!canDispatch()) throw new Error("RhoQu execution context changed");
+            return evaluateRhoQuRuntimeCondition(condition, env, runtimeSnapshot());
+          },
+        });
+        const dispatched = results.filter((result) => result.ok).length;
+        for (const result of results) {
+          if (!result.ok) report("· RhoQu: " + result.error);
+        }
+        report("· RhoQu: " + dispatched + "/" + results.length + " dispatched"
+          + (pendingHandlers.length ? ", " + pendingHandlers.length + " channel handlers registered" : ""));
+      };
+      void run().catch((error) => report("· RhoQu: " + String(error)));
       break;
     }
 
@@ -7983,11 +8386,20 @@ function handleCommand(raw: string): string[] {
         if (!parsed.state) { addMessage("", "recovery string is missing identity data", "system"); return; }
         const restored = await deserializeState(parsed.state, activeRoom.roomId);
         if (!restored) { addMessage("", "recovery string is corrupt (bad seed)", "system"); return; }
+        clearPrivateGoalOutput();
+        inputHistory.length = 0;
+        histIdx = -1;
+        histDraft = "";
+        discardPending();
+        msgInput.value = "";
+        palette.hide();
         dyncapState = restored;
         identityEpoch++;
+        await Promise.all([...qosCommands.values()].map(q=>q.releaseDevices()));
         for (const ctx of rooms.values()) scheduleIdeation(ctx);
         qosCommands.clear();   // old controllers hold the previous identity
         goalStore = null; goalStoreAnchor = "";   // personal goals are identity-scoped
+        refreshSuccessPanel();
         saveDyncap();
         if (typeof parsed.name === "string" && parsed.name.trim()) {
           myName = parsed.name.trim();
@@ -7997,7 +8409,7 @@ function handleCommand(raw: string): string[] {
         localStorage.setItem("qos-vault", vault); // keep it available on this browser too
         reconcileGroups(myPeerId(), restored.anchor);   // re-link my group membership to the restored anchor
         renderPeers();
-        if (qpeer) signedBroadcast({ kind: "name", name: myName });
+        if (qpeer) signedBroadcast({ kind: "name", name: myName, qosRecovery: 1 });
         addMessage("", `✓ identity restored — anchor ${restored.anchor.slice(0, 16)}…${myName ? ` (${myName})` : ""}`, "system");
         addMessage("", "peers who knew this identity — and groups you belong to — will re-recognize you as it re-announces.", "system");
       })();
@@ -8142,6 +8554,17 @@ function handleCommand(raw: string): string[] {
       // cannot be crossed and one that simply has not finished.
       const p = qpeer;
       if (!p) { sys("not connected to a room"); break; }
+      const connArgs = arg.trim().split(/\s+/).filter(Boolean);
+      if (connArgs[0]?.toLowerCase() === "connect") {
+        const target = connArgs.slice(1).join(" ");
+        if (!target) { sys("usage: /conn connect <peer name or id>"); break; }
+        const peerId = peers.has(target) ? target : findPeerByName(target);
+        if (!peerId) { sys(`peer not found: ${target}`); break; }
+        if (peerId === p.peerId) { sys("cannot connect to yourself"); break; }
+        p.ensureConnected(peerId);
+        sys(`· direct connection requested to ${peerLabel(peerId)}; run /conn to inspect`);
+        break;
+      }
       const rows = p.connectionReport();
       if (!rows.length) { sys("no peer connections yet"); break; }
       sys(`connections (${rows.length}):`);
@@ -8186,6 +8609,27 @@ function handleCommand(raw: string): string[] {
           finally { setActiveRoom(prev); }
         };
       };
+
+      // Explicitly surrender a socket already created by the user, not an
+      // active chat transport. After adoption the legacy socket surface no
+      // longer retains access to it.
+      if(ssub==="device"){
+        const [_,conn,process,handle,...extra]=sParts;
+        const socket=socketConns.get(conn),controller=qosCommandFor(cmdCtx);
+        if(!socket||!controller||!process||!handle||extra.length){sys("usage: /socket device <connection-id> <process> <open-mesh-session>");break;}
+        const report=(message:string)=>{
+          const prev=activeRoom;setActiveRoom(cmdCtx);
+          try{addMessage("",message,"system");}finally{setActiveRoom(prev);}
+        };
+        const connections=socketConns;
+        void controller.attachDevice(process,handle,"mesh-socket",()=>{
+          if(connections.get(conn)!==socket)throw Error("socket no longer available");
+          connections.delete(conn);socket.onData=null;socket.onClose=null;
+          return meshSocketDriver(socket);
+        }).then(adopted=>report(adopted?"socket transferred to device session":"device transfer refused"),
+          ()=>report("device transfer failed"));
+        break;
+      }
 
       if (ssub === "listen") {
         const port = Number(sParts[1]);
@@ -8789,7 +9233,13 @@ function handleCommand(raw: string): string[] {
                 return;
               }
               const k = generateDeployKey();
-              saveNodeConfig({ ...loadNodeConfig(), key: k });
+              try {
+                await setDeployKey(k);
+                saveNodeConfig(loadNodeConfig());
+              } catch (e) {
+                addMessage("", `✗ could not store the deploy key: ${(e as Error)?.message ?? e}`, "system");
+                return;
+              }
               addMessage("", "✓ deploy key generated (stored in this browser only)", "system");
               addMessage("", `  address ${revAddressOf(k)}`, "system");
               addMessage("", "  it holds no REV until a wallet funds it — a deploy from an unfunded key fails at pre-charge", "system");
@@ -8797,17 +9247,30 @@ function handleCommand(raw: string): string[] {
             break;
           }
           if (rest.toLowerCase() === "forget") {
-            const { key: _drop, ...without } = cfg;
-            saveNodeConfig(without as NodeConfig);
-            sys("✓ deploy key removed from this browser");
+            void (async () => {
+              try {
+                await clearDeployKey();
+                saveNodeConfig(loadNodeConfig());
+                addMessage("", "✓ deploy key removed from this browser", "system");
+              } catch (e) {
+                addMessage("", `✗ could not remove the deploy key: ${(e as Error)?.message ?? e}`, "system");
+              }
+            })();
             break;
           }
           try {
             const addr = revAddressOf(rest);
-            saveNodeConfig({ ...cfg, key: rest.trim().replace(/^0x/, "") });
-            sys("✓ deploy key set (stored in this browser only)");
-            sys(`  address ${addr}`);
-            sys("  it holds no REV until a wallet funds it — a deploy from an unfunded key fails at pre-charge");
+            void (async () => {
+              try {
+                await setDeployKey(rest.trim().replace(/^0x/, ""));
+                saveNodeConfig(loadNodeConfig());
+                sys("✓ deploy key set (stored in this browser only)");
+                sys(`  address ${addr}`);
+                sys("  it holds no REV until a wallet funds it — a deploy from an unfunded key fails at pre-charge");
+              } catch (e) {
+                sys(`✗ could not store the deploy key: ${(e as Error)?.message ?? e}`);
+              }
+            })();
           } catch {
             sys("✗ not a secp256k1 secret key — expected 32 bytes of base16");
           }
@@ -8870,6 +9333,7 @@ async function connect(): Promise<void> {
     return;
   }
   if (qpeer) {
+    await qosCommands.get(activeRoom.roomId)?.releaseDevices();
     qpeer.disconnect();
     setQpeer(null);
     posixNet?.close();
@@ -8915,6 +9379,38 @@ async function connect(): Promise<void> {
   // after connect() returns — by which point `net` (built just below, from
   // `newPeer` itself) is assigned. See docs/connection.md "posix-net".
   let net: PosixNet;
+  // Silent signaling resumes do not repeat the fresh-join handshake. Reuse
+  // its negotiated ready envelope as a bounded request to replay author history.
+  // v1 peers that only offer once still understand it (no unknown chat kind).
+  const JOURNAL_REPAIR_INTERVAL = 5_000;
+  const receivedJournal = new Map<string, number>();
+  let repairTimer: ReturnType<typeof setTimeout> | undefined;
+  const negotiatedRecovery = new Set<string>();
+  const offeredJournal = new Map<string, number>();
+  const offeringJournal = new Set<string>();
+  const remoteRecoveryReady = new Set<string>();
+  const confirmedRecovery = new Set<string>();
+  const offerJournal = (peerId: string) => {
+    if (!negotiatedRecovery.has(peerId) || !remoteRecoveryReady.has(peerId)) return;
+    confirmedRecovery.add(peerId);
+    const now = Date.now();
+    if (offeringJournal.has(peerId) || now - (offeredJournal.get(peerId) ?? -Infinity) < JOURNAL_REPAIR_INTERVAL) return;
+    const author = ctx.dyncapChains.get(peerId);
+    if (!author || author.contested) return;
+    const identity = dyncapState;
+    const qos = qosCommandFor(ctx);
+    if (!qos) return;
+    offeredJournal.set(peerId, now);
+    offeringJournal.add(peerId);
+    void Promise.all([signQueue, qos.ownJournalForPeer()]).then(([, events]) => {
+      const current = ctx.dyncapChains.get(peerId);
+      if (ctx.qpeer !== newPeer || dyncapState !== identity ||
+          !confirmedRecovery.has(peerId) || !current || current.contested ||
+          current.anchor !== author.anchor || events?.length === 0) return;
+      newPeer.send(peerId, { kind: "qos-journal-sync", events });
+    }).catch(() => { /* An unreadable local journal cannot supply history. */ })
+      .finally(() => offeringJournal.delete(peerId));
+  };
   const newPeer = new QOSPeer({
     signalingUrl,
     roomId,
@@ -8939,10 +9435,25 @@ async function connect(): Promise<void> {
           ctx.hasJoinedOnce = true;
         }
         openProbeWindow();
+        // Wait one interval so the original pairing's offer/receive budget
+        // has expired. One repair round per reconnect, no periodic flooding.
+        if (repairTimer !== undefined) clearTimeout(repairTimer);
+        if (confirmedRecovery.size > 0) {
+          repairTimer = setTimeout(() => {
+            repairTimer = undefined;
+            if (ctx.qpeer !== newPeer) return;
+            for (const id of confirmedRecovery) {
+              if (ctx.dyncapChains.get(id)?.contested !== false || !newPeer.isReachable(id)) continue;
+              newPeer.send(id, {kind: "qos-recovery-ready", version: 1});
+              offerJournal(id);
+            }
+          }, JOURNAL_REPAIR_INTERVAL + 250);
+        }
         scheduleIdeation(ctx);
       } finally { setActiveRoom(prev); }
     },
     onSignalingClose() {
+      if (repairTimer !== undefined) { clearTimeout(repairTimer); repairTimer = undefined; }
       stopIdeationTimer(ctx);
       const prev = activeRoom; setActiveRoom(ctx);
       try {
@@ -8965,6 +9476,18 @@ async function connect(): Promise<void> {
       const scopeEpoch = identityEpoch;
       const scopeCurrent = (): boolean => rooms.get(ctx.roomId) === ctx && identityEpoch === scopeEpoch;
       try {
+      if (!ctx.syncBudget.admit(from, data)) {
+        if (boundedSyncKind((data as { kind?: string } | null)?.kind)) {
+          const now = Date.now();
+          let byPeer = syncThrottleNoted.get(ctx);
+          if (!byPeer) syncThrottleNoted.set(ctx, byPeer = new Map());
+          if (now - (byPeer.get(from) ?? 0) >= 60_000) {
+            byPeer.set(from, now);
+            if (isUiActive()) addMessage("", `  · sync throttled from ${peerLabel(from)} (rate or size limit reached)`, "system");
+          }
+        }
+        return;
+      }
       // Hearing from a peer is proof it is present. A peer reached only over
       // the flood relay (no direct channel — common for an agent that is a
       // ring neighbor of someone else) never fires onChannelOpen, and if a
@@ -9007,6 +9530,20 @@ async function connect(): Promise<void> {
             }
             addMessage("", `${peerLabel(from)} ${status.trim()} — showing its claimed name with ⚠; treat its identity as unverified`, "system");
             return;
+          }
+          // A legacy or unsigned name is never an opt-in to recovery traffic.
+          if (d.qosRecovery === 1 && d.dyncap && ctx.qpeer === newPeer &&
+              ctx.dyncapChains.get(from)?.contested === false) {
+            if (!negotiatedRecovery.has(from)) {
+              negotiatedRecovery.add(from);
+              // Acknowledge only after verification. The remote must have seen
+              // our name before it can acknowledge us; do not race the async
+              // name verifier with a journal on the other transport path.
+              // Unsigned by design: a compatibility signal, not authorization.
+              // Journal and checkpoint contents are verified independently.
+              newPeer.send(from, {kind: "qos-recovery-ready", version: 1});
+            }
+            offerJournal(from);
           }
           peerNames.set(from, nm);
           if (nm.trim()) lastKnownNames.set(from, nm);   // sticky cache — survives flaps so the label persists across reconnects
@@ -9308,23 +9845,31 @@ async function connect(): Promise<void> {
           const who = peerLabel(from);
           // Record observations for the probe window even when we also apply.
           // Pair with sync-currencies if it arrives in the same handshake.
-          if (probe.open) recordSyncObservations(from, entries, []);
+          const observed: typeof entries=[];
+          const canAdd=syncStoreBudget(lemmaStore);
           let added = 0;
           let addedEvents = 0;
+          let limited = false;
           for (const e of entries) {
             const name   = canonLemma(String(e.name ?? ""));
             const twists = String(e.twists ?? "").trim();
             if (!name || !twists) continue;
-            if (lemmaStore.has(name) || isRetracted("lemma", name)) continue;
+            if (isRetracted("lemma", name)) continue;
             const tw = resolveLemmaToBytes(twists);
             if (!tw || !achievesZfa(tw)) continue;
+            if(lemmaStore.has(name)){observed.push({...e,name,twists});continue;}
             const text = e.text ? canonLemma(String(e.text)) : undefined;
-            lemmaStore.set(name, { twists, who: e.who || who, cap: e.cap, dyncap: e.dyncap,
+            const entry={ twists, who: e.who || who.slice(0,256), cap: e.cap, dyncap: e.dyncap,
               event: e.event, decision: e.decision || undefined,
-              text: text && text !== name ? text : undefined });
+              text: text && text !== name ? text : undefined };
+            if(!canAdd(name,entry)){limited=true;continue;}
+            lemmaStore.set(name,entry);
+            observed.push({...e,name,twists});
             added++;
             if (e.event) addedEvents++;
           }
+          if(probe.open&&observed.length)recordSyncObservations(from,observed,[]);
+          if(limited)noteSyncLimit(ctx,"lemma");
           if (added > 0) {
             saveLemmas();
             renderLemmas();
@@ -9343,19 +9888,26 @@ async function connect(): Promise<void> {
           }
           const entries = raw as Array<{ currency?: string; token?: string; issuer?: string; dyncap?: DyncapField }>;
           const who = peerLabel(from);
-          if (probe.open) recordSyncObservations(from, [], entries);
+          const observed: typeof entries=[];
+          const canAdd=syncStoreBudget(knownCurrencies);
           let added = 0;
+          let limited = false;
           for (const e of entries) {
             const currency = String(e.currency ?? "").trim();
             const token    = String(e.token    ?? "").trim();
             if (!currency || !token) continue;
-            if (knownCurrencies.has(token)) continue;
             const parsed = parseNoteLabel(token);
             if (!parsed || parsed.kind !== "token" || parsed.currency !== currency) continue;
             if (!validateCapability(token)) continue;
-            knownCurrencies.set(token, { currency, token, issuer: e.issuer || who, dyncap: e.dyncap });
+            if(knownCurrencies.has(token)){observed.push({...e,currency,token});continue;}
+            const entry={currency,token,issuer:e.issuer||who.slice(0,256),dyncap:e.dyncap};
+            if(!canAdd(token,entry)){limited=true;continue;}
+            knownCurrencies.set(token,entry);
+            observed.push({...e,currency,token});
             added++;
           }
+          if(probe.open&&observed.length)recordSyncObservations(from,[],observed);
+          if(limited)noteSyncLimit(ctx,"currency");
           if (added > 0) {
             saveNotes();
             renderNotes();
@@ -9608,13 +10160,20 @@ async function connect(): Promise<void> {
           // RhoQu `on channel(x) { … }` handlers fire on every matching
           // channel-msg regardless of subscription. Each fires once per
           // delivery; the body runs with `x` bound to the payload.
-          for (const h of rhoquHandlers) {
+          for (const h of [...rhoquHandlers]) {
             if (h.channel !== ch) continue;
             try {
               const cmds = h.trigger(payload);
               if (cmds.length === 0) continue;
               addMessage("", `  · rhoqu on ${ch}(${h.binding}=${payload}) → ${cmds.length} cmd${cmds.length === 1 ? "" : "s"}`, "system");
               for (const c of cmds) {
+                // Channel handlers are automatic/asynchronous and have no approval
+                // UI context. Never let inbound messages trigger approval-gated
+                // operations (deploys, key changes, claims, resets, sockets).
+                if (!allowsRhoQuCommand(c, "channel")) {
+                  addMessage("", `  · rhoqu on-handler blocked '${c}': requires approved local execution`, "system");
+                  continue;
+                }
                 try { handleCommand(c); }
                 catch (err) { addMessage("", `  · rhoqu trigger error: ${String(err)}`, "system"); }
               }
@@ -9646,8 +10205,17 @@ async function connect(): Promise<void> {
           }
           return;
         }
+        if (d.kind === "decision-review") {
+          if (d.sync && ignoredForSync.has(from)) return;
+          if (typeof d.id === "string" && ctx.consent.acceptReview(d.id, d.review)) {
+            renderLemmas();
+            refreshDecideCards();
+          }
+          return;
+        }
         if (d.kind === "consent-record") {
           const accepted = ctx.consent.receive(d.record, d.sync === true);
+          if (accepted) renderLemmas();
           if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<ConsentEvent>;
             if (experience.tier === "expert" && (data.kind === "open" || data.kind === "close")) {
@@ -10198,6 +10766,43 @@ async function connect(): Promise<void> {
           if (changed) { saveGroups(); renderGroups(); }
           return;
         }
+        if (d.kind === "qos-recovery-ready") {
+          if (ctx.qpeer === newPeer && d.version === 1) {
+            remoteRecoveryReady.add(from);
+            offerJournal(from);
+          }
+          return;
+        }
+        if (d.kind === "qos-checkpoint") {
+          if (ctx.qpeer === newPeer && negotiatedRecovery.has(from) &&
+              ctx.dyncapChains.get(from)?.contested === false) qosCommandFor(ctx)?.receiveCheckpoint(from, d.snapshot);
+          return;
+        }
+        if (d.kind === "qos-journal-sync") {
+          if (ctx.qpeer !== newPeer || !negotiatedRecovery.has(from)) return;
+          const now = Date.now();
+          if (now - (receivedJournal.get(from) ?? -Infinity) < JOURNAL_REPAIR_INTERVAL) return;
+          const author = ctx.dyncapChains.get(from);
+          if (!author || author.contested) return;
+          const qos = qosCommandFor(ctx);
+          if (!qos) return;
+          receivedJournal.set(from, now);
+          const report = (message: string) => {
+            if (ctx.qpeer !== newPeer) return;
+            const previousRoom = activeRoom;
+            setActiveRoom(ctx);
+            try { addMessage("", message, "system"); } finally { setActiveRoom(previousRoom); }
+          };
+          if (d.events === null) {
+            report("Peer QOS journal exceeds the automatic recovery limit");
+            return;
+          }
+          void qos.recoverPeerJournal(from, author.anchor, d.events).then(added => {
+            if (added === null) report("Refused part or all of a peer QOS journal");
+            else if (added > 0) report(`Recovered ${added} QOS events from a peer`);
+          }).catch(() => report("Peer QOS journal recovery failed"));
+          return;
+        }
         if (d.kind === "qos-event") {
           const qos = qosCommandFor(ctx);
           if (!qos) return;
@@ -10298,7 +10903,9 @@ async function connect(): Promise<void> {
         peers.add(peerId);
         renderPeers();
         announceGroupIdentity(ctx, peerId);
-        signedSend(peerId, { kind: "name", name: myName });
+        signedSend(peerId, { kind: "name", name: myName, qosRecovery: 1 });
+        // Recovery payloads are sent only after the remote name handshake
+        // explicitly advertises support; live events and chat are unchanged.
         // The conversation so far, as this browser saw it, so a joiner reads
         // the room from where it is rather than from an empty screen.
         const said = transcriptForSync(chatLinesForSync());
@@ -10308,11 +10915,11 @@ async function connect(): Promise<void> {
             name, twists: e.twists, who: e.who, cap: e.cap, dyncap: e.dyncap,
             event: e.event, decision: e.decision, text: e.text,
           }));
-          signedSend(peerId, { kind: "sync-lemmas", entries });
+          for(const batch of syncBatches("sync-lemmas",entries,()=>console.warn("Oversized sync record retained locally")))signedSend(peerId,batch);
         }
         if (knownCurrencies.size > 0) {
           const entries = Array.from(knownCurrencies.values());
-          signedSend(peerId, { kind: "sync-currencies", entries });
+          for(const batch of syncBatches("sync-currencies",entries,()=>console.warn("Oversized sync record retained locally")))signedSend(peerId,batch);
         }
         if (seriesTerms.size > 0) {
           const entries = Array.from(seriesTerms.values());
@@ -10324,6 +10931,9 @@ async function connect(): Promise<void> {
         }
         for (const record of ctx.evidence.records()) ctx.qpeer?.send(peerId, { kind: "deliberation-evidence", record, sync: true });
         for (const record of ctx.consent.records()) ctx.qpeer?.send(peerId, { kind: "consent-record", record, sync: true });
+        for (const [id, review] of ctx.consent.reviewEntries()) {
+          ctx.qpeer?.send(peerId, { kind: "decision-review", id, review, sync: true });
+        }
         for (const record of ctx.ideation.records()) ctx.qpeer?.send(peerId, { kind: "ideation-record", record, sync: true });
         // Every voice of every wiki page, in envelopes kept well under the
         // relay's frame cap (a page alone may be up to wiki.MAX_PAGE_BYTES).
@@ -10390,6 +11000,11 @@ async function connect(): Promise<void> {
         try {
           pendingLeaves.delete(id);
           peers.delete(id);
+          receivedJournal.delete(id);
+          negotiatedRecovery.delete(id);
+          offeredJournal.delete(id);
+          remoteRecoveryReady.delete(id);
+          confirmedRecovery.delete(id);
           // Their bytes left with them: availability is about who is here, and
           // a departed holder listed as one is the broken link this design is
           // built to avoid.
@@ -10454,6 +11069,7 @@ async function connect(): Promise<void> {
     hasSocketChannel: (peerId, kind) => newPeer.hasSocketChannel(peerId, kind),
     sendSocketFrame: (peerId, kind, data) => newPeer.sendSocketFrame(peerId, kind, data),
   });
+  recoveryPeers.set(newPeer, confirmedRecovery);
   setQpeer(newPeer);
   setPosixNet(net);
   newPeer.connect();
@@ -10516,6 +11132,13 @@ function send(): void {
   if (!text) { discardPending(); return; }
   if (!qpeer) return;
   discardPending();
+  if (isPrivateGoalCommand(text)) {
+    msgInput.value = "";
+    palette.hide();
+    try { handleCommand(text, { directInput: true }); }
+    catch { showPrivateGoalOutput("Personal goal operation failed; inspect the private overview."); }
+    return;
+  }
   // Sealed ideas must stay out of chat, the command history and /dump.
   const ideationCommand = /^\/ideate(?:\s|$)/i.test(text);
   if (!ideationCommand) pushHistory(text);
@@ -10562,7 +11185,7 @@ function send(): void {
     const cmd = parts[0].toLowerCase();
     const arg = parts.slice(1).join(" ");
     addMessage("", text, "self");
-    const lines = handleCommand(text);
+    const lines = handleCommand(text, { directInput: true });
     if (cmd !== "help" && cmd !== "dump") {
       sessionLog.push({ who: myName || "you", cmd, arg, summary: lines[0] ?? "" });
     }
@@ -10733,6 +11356,12 @@ function toggleSidebar(open?: boolean): void {
 }
 toggleBtn.addEventListener("click", () => toggleSidebar());
 overlayEl.addEventListener("click", () => toggleSidebar(false));
+successOpenBtn.addEventListener("click", () => {
+  if (!successDialog.open) successDialog.showModal();
+  refreshSuccessPanel();
+  toggleSidebar(false);
+});
+successCloseBtn.addEventListener("click", () => successDialog.close());
 
 // ---------------------------------------------------------------------------
 // Rich text (safe Markdown subset) + persistent chat transcript
@@ -11730,6 +12359,20 @@ function buildIdeationCard(id: string): HTMLElement | null {
   q.textContent = `🤝 ${v.question}`;
   card.appendChild(q);
 
+  const rounds = activeRoom.ideation;
+  if (v.opener && rounds.registration(id)) {
+    card.appendChild(decideButton("export pre-registration", () => {
+      const file = rounds.registration(id);
+      if (!file) { alert("Pre-registration missing or changed. Export stopped."); return; }
+      const url = URL.createObjectURL(new Blob([file], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "trial-" + id + ".json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }));
+  }
+
   const stat = document.createElement("div");
   stat.className = "estimate-stat";
   const live = v.phase === "commit" || v.phase === "reveal";
@@ -11790,6 +12433,70 @@ const CONSENT_STATUS_TEXT: Record<string, string> = {
   "contested": "Peers hold conflicting records for this proposal.",
 };
 
+function reviewSummary(id: string, showProposal: boolean): HTMLElement {
+  const consent = activeRoom.consent;
+  const review = consent.review(id)!;
+  const view = dyncapState && consent.view(id, dyncapState.seed);
+  const { prediction, date } = review.plan.data;
+  const due = utcDay() >= date;
+  const box = document.createElement("div");
+  box.style.overflowWrap = "anywhere";
+  const line = (text: string) => {
+    const row = document.createElement("div");
+    row.textContent = text;
+    box.appendChild(row);
+  };
+  if (showProposal && view) line(view.proposal);
+  if (view && view.status !== "safe enough to try") line("Consent contested — review paused");
+  line("Prediction: " + prediction);
+  line("Review: " + date + " UTC");
+  line("Outcome: " + (review.result?.data.outcome ?? (due ? "due now" : "pending")));
+  if (due && !review.result && view?.opener && view.status === "safe enough to try") {
+    box.appendChild(decideButton("record outcome", () => void editReview(id, true)));
+  }
+  return box;
+}
+
+async function editReview(id: string, reporting: boolean): Promise<void> {
+  const ctx = activeRoom;
+  let text = "", date = utcDay(Date.now() + 86400000);
+  let title = reporting ? "What happened?" : "Record decision with a prediction";
+  while (true) {
+    const fields: SecureField[] = [
+      { label: reporting ? "Observed outcome" : "What do you expect to happen?", type: "text", value: text },
+    ];
+    if (!reporting) fields.push({ label: "Future review date (UTC)", type: "date", value: date });
+    const values = await secureDialog(title, fields, "Sign and share with room");
+    if (!values || ctx !== activeRoom || !isUiActive() || !dyncapState) return;
+    text = values[0];
+    if (!reporting) date = values[1];
+    if (!text.trim() || new TextEncoder().encode(text).length > 512 || (!reporting && (!date || date <= utcDay()))) {
+      title = "Use 1–512 UTF-8 bytes" + (reporting ? "" : " and a future date");
+      continue;
+    }
+    const seed = dyncapState.seed;
+    const saved = reporting ? ctx.consent.report(id, seed, text)
+      : ctx.consent.predict(id, seed, text, date);
+    if (!saved) {
+      title = "Could not save. Check room status and browser storage.";
+      continue;
+    }
+    ctx.qpeer?.broadcast({ kind: "decision-review", id, review: ctx.consent.review(id) });
+    renderLemmas();
+    refreshDecideCards();
+    return;
+  }
+}
+
+let lastReviewDay = utcDay();
+setInterval(() => {
+  const today = utcDay();
+  if (today !== lastReviewDay && isUiActive()) {
+    lastReviewDay = today;
+    renderLemmas();
+  }
+}, 30000);
+
 function buildConsentCard(id: string): HTMLElement | null {
   const v = dyncapState ? activeRoom.consent.view(id, dyncapState.seed) : null;
   if (!v) return null;
@@ -11839,7 +12546,11 @@ function buildConsentCard(id: string): HTMLElement | null {
   if (v.canWithdraw) ctrls.appendChild(decideButton("withdraw my objection", () => runDecide(`/consent withdraw ${id}`)));
   if (v.canClose) ctrls.appendChild(decideButton("close and record", () => runDecide(`/consent close ${id}`), "poll-close"));
   if (v.status === "safe enough to try") {
-    ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+    if (activeRoom.consent.review(id)) card.appendChild(reviewSummary(id, false));
+    else {
+      if (v.opener) ctrls.appendChild(decideButton("record with prediction", () => void editReview(id, false)));
+      ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+    }
   }
   if (ctrls.childElementCount) card.appendChild(ctrls);
   return card;
@@ -13825,6 +14536,7 @@ function renderDelegationSummary(): void {
 
 function renderGroups(): void {
   if (!isUiActive() || !govListEl || !govCountEl) return;
+  refreshSuccessPanel();
   govCountEl.textContent = String(groupStore.size);
   govListEl.innerHTML = "";
   for (const g of [...groupStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
@@ -13870,6 +14582,9 @@ declare const __APP_VERSION__: string;
 declare const __APP_BUILD__: string;
 
 async function init(): Promise<void> {
+  // Move any legacy plaintext deploy key into the locked signing authority
+  // before commands can read the config.
+  await migrateLegacyConfig();
   // Which build you are looking at, in the corner where nothing else wants the
   // space. A bug report that names a version is worth several that do not.
   if (appVersionEl) appVersionEl.textContent = `version ${__APP_VERSION__} · build ${__APP_BUILD__}`;
@@ -13937,7 +14652,7 @@ async function init(): Promise<void> {
     myName = myNameEl.value.trim();
     localStorage.setItem("qos-name", myName);
     renderPeers();
-    if (qpeer) signedBroadcast({ kind: "name", name: myName });
+    if (qpeer) signedBroadcast({ kind: "name", name: myName, qosRecovery: 1 });
   });
 
   await loadZfa();
