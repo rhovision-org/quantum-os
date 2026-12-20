@@ -67,9 +67,9 @@ import { signCharterAuthorization, verifyCharterAuthorizations, charterProposalI
          charterPreviewTarget, assertCharterPreviewTarget } from "./charter-chain.js";
 import { archiveCharter } from "./charter-policy.js";
 import { readStoredCharterStatus } from "./charter-stored-status.js";
-import { readCharterPublicationIdentity, savedCharterReceipt, submitDurableCharter } from "./charter-deploy.js";
+import { readCharterPublicationIdentity, submitDurableCharter } from "./charter-deploy.js";
 import { prepareTrialFunding, prepareTrialFundingInspection, requestInitialTrialFunding, readTrialFunding, inspectTrialFunding, inspectTrialBalance } from "./trial-funding.js";
-import { readCharterStatusByHash, readRhoGovGroup, submitCharter, readCharterOpeningReceipt } from "./charter-rhogov.js";
+import { readRhoGovGroup, submitCharter } from "./charter-rhogov.js";
 
 import { applyExperienceToDocument,
          parseTier, tierLabel, commandVisible, featureVisible,
@@ -12344,6 +12344,69 @@ const CONSENT_STATUS_TEXT: Record<string, string> = {
 };
 
 function reviewSummary(id: string, showProposal: boolean): HTMLElement {
+  const consent = activeRoom.consent;
+  const review = consent.review(id)!;
+  const view = dyncapState && consent.view(id, dyncapState.seed);
+  const { prediction, date } = review.plan.data;
+  const due = utcDay() >= date;
+  const box = document.createElement("div");
+  box.style.overflowWrap = "anywhere";
+  const line = (text: string) => {
+    const row = document.createElement("div");
+    row.textContent = text;
+    box.appendChild(row);
+  };
+  if (showProposal && view) line(view.proposal);
+  if (view && view.status !== "safe enough to try") line("Consent contested — review paused");
+  line("Prediction: " + prediction);
+  line("Review: " + date + " UTC");
+  line("Outcome: " + (review.result?.data.outcome ?? (due ? "due now" : "pending")));
+  if (due && !review.result && view?.opener && view.status === "safe enough to try") {
+    box.appendChild(decideButton("record outcome", () => void editReview(id, true)));
+  }
+  return box;
+}
+
+async function editReview(id: string, reporting: boolean): Promise<void> {
+  const ctx = activeRoom;
+  let text = "", date = utcDay(Date.now() + 86400000);
+  let title = reporting ? "What happened?" : "Record decision with a prediction";
+  while (true) {
+    const fields: SecureField[] = [
+      { label: reporting ? "Observed outcome" : "What do you expect to happen?", type: "text", value: text },
+    ];
+    if (!reporting) fields.push({ label: "Future review date (UTC)", type: "date", value: date });
+    const values = await secureDialog(title, fields, "Sign and share with room");
+    if (!values || ctx !== activeRoom || !isUiActive() || !dyncapState) return;
+    text = values[0];
+    if (!reporting) date = values[1];
+    if (!text.trim() || new TextEncoder().encode(text).length > 512 || (!reporting && (!date || date <= utcDay()))) {
+      title = "Use 1–512 UTF-8 bytes" + (reporting ? "" : " and a future date");
+      continue;
+    }
+    const seed = dyncapState.seed;
+    const saved = reporting ? ctx.consent.report(id, seed, text)
+      : ctx.consent.predict(id, seed, text, date);
+    if (!saved) {
+      title = "Could not save. Check room status and browser storage.";
+      continue;
+    }
+    ctx.qpeer?.broadcast({ kind: "decision-review", id, review: ctx.consent.review(id) });
+    renderLemmas();
+    refreshDecideCards();
+    return;
+  }
+}
+
+let lastReviewDay = utcDay();
+setInterval(() => {
+  const today = utcDay();
+  if (today !== lastReviewDay && isUiActive()) {
+    lastReviewDay = today;
+    renderLemmas();
+  }
+}, 30000);
+
 // Funding is browser-local, not a room vote or a signed decision record.
 let trialFundingBusy = false;
 async function openTrialFunding(): Promise<void> {
