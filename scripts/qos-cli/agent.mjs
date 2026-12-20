@@ -37,7 +37,7 @@ import { loadProvider } from "./ai-providers/index.mjs";
 import { loadSkill, listSkills, standardSkills } from "./skills.mjs";
 import { answerFromKnowledge, VOLUNTARY_CHARTER_NOTICE } from "./facilitator-faq.mjs";
 import { createGameRecorder, compactForPrompt, trustWeightsFromGroups } from "./game-log.mjs";
-import { ROLES, DEFAULT_ROLE, resolveRole, dutiesOf, attendOf } from "./agent-roles.mjs";
+import { ROLES, DEFAULT_ROLE, PERSON_ROLE, resolveRole, personRole, dutiesOf, attendOf } from "./agent-roles.mjs";
 import { mentionContext } from "./mentions.mjs";
 import { loadPersonaSource, personaWithSource } from "./persona-source.mjs";
 import { VisitorMemory, splitRemember, withApprovedMemories } from "./visitor-memory.mjs";
@@ -65,11 +65,17 @@ Usage:
 Options:
   --room <cap|url>   Room capability token or a quantum-os URL (#room=…).
   --room-fd <n>      Read one capability from a pipe fd instead (no bearer cap in argv).
-  --role <r>         Agent role: ${Object.keys(ROLES).join(", ")} (default: ${DEFAULT_ROLE}).
+  --role <r>         Agent role: ${[...Object.keys(ROLES), PERSON_ROLE].join(", ")} (default: ${DEFAULT_ROLE}).
                      \`observer\` records live games: \`/observer start <label> [payoffs a,b,c,d]
                      [stag=…] [hare=…] [predict: …]\` … \`/observer stop\` → games/<ts>-<label>.json
                      (+ .events.jsonl raw); \`/observer summarize\` writes the AI summary (--ai).
   --name <s>         Display name (default: the role name).
+  --person <name>    With --role person: whose bot this is ("Ann Smith"). It speaks
+                     only from its --source files, answers to /<first name>
+                     (or --cmd), and is named <first name>bot unless --name.
+                     How to write the story it speaks from: MyBot.md in
+                     rhovision-org/quantum-logical-framework.
+  --cmd <c>          With --role person: the command it answers to.
   --signal <url>     Signaling server (default: ${DEFAULT_SIGNAL}).
   --state <dir>      State directory (default: ./.qos-agent).
   --persist [dir]    Carry the room's memory: persist lemmas/currencies/series/
@@ -102,10 +108,10 @@ Options:
                      comma-separated. Players use \`/<cmd> play <move>\`. Needs --ai.
   --source <s>       A file path or http(s) URL whose text grounds the role's
                      persona; repeatable (the jim role defaults to Jim's
-                     MyStory.md and his website's pages). Read at startup and
-                     cached in --state for when it can't be. A source in a
-                     private GitHub repo is read with the token in
-                     QOS_SOURCE_TOKEN (sent to GitHub hosts only).
+                     MyStory.md and his website's pages; a person bot has none).
+                     Read at startup and cached in --state for when it can't
+                     be. A source in a private GitHub repo is read with the
+                     token in QOS_SOURCE_TOKEN (sent to GitHub hosts only).
   --add-source <s>   Like --source, but added to the role's default sources
                      instead of replacing them; repeatable.
   --fork-of <id>     Set by a fork grant when this agent is a copy started for
@@ -167,6 +173,8 @@ export function parseArgs(argv) {
     else if (x === "--about") a.about = argv[++i];
     else if (x === "--source") (a.sources ??= []).push(argv[++i]);
     else if (x === "--add-source") (a.addSources ??= []).push(argv[++i]);
+    else if (x === "--person") a.person = argv[++i];
+    else if (x === "--cmd") a.cmd = argv[++i];
     else if (x === "--turn") a.turn = true;
     else if (x === "--key") a.key = argv[++i];
     else if (x === "--faucet-http") a.faucetHttp = Number(argv[++i]);
@@ -224,9 +232,16 @@ export async function run(args) {
   }
   if (args.help || !args.room) { console.log(USAGE); if (typeof process !== "undefined") process.exit(args.help ? 0 : 1); return; }
 
-  const roleKey = (args.role ?? DEFAULT_ROLE).toLowerCase();
-  const role = resolveRole(roleKey);
-  if (!role) { console.error(`[agent] unknown --role "${args.role}". Known: ${Object.keys(ROLES).join(", ")}`); process.exit(1); return; }
+  let roleKey = (args.role ?? DEFAULT_ROLE).toLowerCase();
+  let role;
+  if (roleKey === PERSON_ROLE) {
+    // A bot for one person: built from --person, grounded only in --source.
+    try { role = personRole({ person: args.person, cmd: args.cmd, name: args.name }); }
+    catch (e) { console.error(`[agent] ${e.message}`); process.exit(1); return; }
+    if (!args.sources?.length) { console.error(`[agent] --role person needs at least one --source: the story the bot speaks from`); process.exit(1); return; }
+    roleKey = role.cmd;   // announced as its own command, so /<cmd> reaches it from a browser
+  } else role = resolveRole(roleKey);
+  if (!role) { console.error(`[agent] unknown --role "${args.role}". Known: ${[...Object.keys(ROLES), PERSON_ROLE].join(", ")}`); process.exit(1); return; }
   const CMD = role.cmd;                                   // command prefix, e.g. "facil"
   const ABOUT_URL = args.about ?? "https://github.com/rhovision-org/quantum-os/blob/main/MyRoom.md";
   const TAG = `[${CMD}]`;                                 // log tag
@@ -864,7 +879,7 @@ export async function run(args) {
     if (text && visitorMem) {
       const { said, remember } = splitRemember(text);
       const queued = remember.map((t) => queueMemory(t, fromId)).filter((r) => r.ok);
-      text = said || (queued.length ? `Thank you — I've put that on ${personName()}'s review list. I won't treat it as true until he approves it.` : "");
+      text = said || (queued.length ? `Thank you — I've put that on ${personName()}'s review list. I won't treat it as true until ${approves} it.` : "");
     }
     if (text) { reply(text, null, 0); return; }
     // Never degrade to "I don't have a good answer" with no reason: every null
@@ -872,7 +887,9 @@ export async function run(args) {
     // (including "returned no answer" when the model literally replied NONE).
     reply(`${aiFailure()} I can still answer basics about QuantumOS and group decisions; try \`/${CMD} ask what is /poll\` or \`/${CMD} help\`.`, null, 0);
   }
-  const personName = () => role.name === "jimbot" ? "Jim" : "the person";
+  const personName = () => role.person ?? "the person";
+  const they = role.pronoun?.they ?? "they", their = role.pronoun?.their ?? "their";
+  const approves = they === "they" ? "they approve" : `${they} approves`;
   function queueMemory(text, fromId) {
     const r = visitorMem.add({ from: fromId ? nameOf(fromId) : "someone", text });
     console.log(`${TAG} memory ${r.ok ? `queued ${r.item.id}` : `not queued (${r.why})`}: ${String(text).slice(0, 120)}`);
@@ -881,10 +898,10 @@ export async function run(args) {
   // `/<cmd> remember <text>`: put something on the review list without the model.
   function handleRemember(text, fromId) {
     if (!visitorMem) { reply(`I don't keep memories — that's for a bot that speaks for a person.`, "agremno", 15_000); return; }
-    if (!text) { reply(`Tell me something about ${personName()} with \`/${CMD} remember <what you know>\`. It goes on his review list; I treat it as true only once he approves it.`, "agremhelp", 12_000); return; }
+    if (!text) { reply(`Tell me something about ${personName()} with \`/${CMD} remember <what you know>\`. It goes on ${their} review list; I treat it as true only once ${approves} it.`, "agremhelp", 12_000); return; }
     const r = queueMemory(text, fromId);
     const who = fromId ? nameOf(fromId) : "friend";
-    if (r.ok) reply(`Thank you, ${who} — that's on ${personName()}'s review list. I won't treat it as true until he approves it.`, null, 0);
+    if (r.ok) reply(`Thank you, ${who} — that's on ${personName()}'s review list. I won't treat it as true until ${approves} it.`, null, 0);
     else if (r.why === "already on the list") reply(`Thanks, ${who} — that one is already on ${personName()}'s list.`, null, 0);
     else reply(`I couldn't keep that one (${r.why}).`, null, 0);
   }
@@ -1264,7 +1281,9 @@ export async function run(args) {
       const dir = path.join(path.resolve(stateDir), "forks", `${grant.id}-${Date.now().toString(36)}`);
       fs.mkdirSync(dir, { recursive: true });
       const logFd = fs.openSync(path.join(dir, "agent.log"), "a");
-      const argv = [AGENT_FILE, "--room", room, "--role", roleKey, "--signal", args.signal, "--state", dir, "--fork-of", grant.id, "--name", name ?? myName];
+      const argv = [AGENT_FILE, "--room", room, "--role", role.person && args.person ? PERSON_ROLE : roleKey, "--signal", args.signal, "--state", dir, "--fork-of", grant.id, "--name", name ?? myName];
+      // A person's bot has no default story: the copy needs the same sources.
+      if (args.person && role.person) { argv.push("--person", args.person, "--cmd", role.cmd); for (const src of args.sources ?? []) argv.push("--source", asPath(src)); }
       if (args.ai) argv.push("--ai", "--ai-backend", asPath(args.aiBackend || "anthropic"));
       if (args.aiModel) argv.push("--ai-model", args.aiModel);
       for (const sk of args.skills ?? []) argv.push("--skill", asPath(sk));   // the standard skills come with every agent anyway
