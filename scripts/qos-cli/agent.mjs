@@ -103,7 +103,11 @@ Options:
   --source <s>       A file path or http(s) URL whose text grounds the role's
                      persona; repeatable (the jim role defaults to Jim's
                      MyStory.md and his website's pages). Read at startup and
-                     cached in --state for when it can't be.
+                     cached in --state for when it can't be. A source in a
+                     private GitHub repo is read with the token in
+                     QOS_SOURCE_TOKEN (sent to GitHub hosts only).
+  --add-source <s>   Like --source, but added to the role's default sources
+                     instead of replacing them; repeatable.
   --fork-of <id>     Set by a fork grant when this agent is a copy started for
                      another room (fork-host.mjs). A copy gives no grants itself.
                      The owner capability comes from QOS_AGENT_OWNER (env), set by
@@ -162,6 +166,7 @@ export function parseArgs(argv) {
     else if (x === "--skill") (a.skills ??= []).push(...String(argv[++i] ?? "").split(",").map((v) => v.trim()).filter(Boolean));
     else if (x === "--about") a.about = argv[++i];
     else if (x === "--source") (a.sources ??= []).push(argv[++i]);
+    else if (x === "--add-source") (a.addSources ??= []).push(argv[++i]);
     else if (x === "--turn") a.turn = true;
     else if (x === "--key") a.key = argv[++i];
     else if (x === "--faucet-http") a.faucetHttp = Number(argv[++i]);
@@ -393,7 +398,7 @@ export async function run(args) {
   // A role that speaks for a real person grounds its persona in that person's own
   // writing (persona-source.mjs). No readable source → it says so rather than guess.
   let persona = role.persona;
-  const sourceSpecs = args.sources?.length ? args.sources : [].concat(role.source ?? []);
+  const sourceSpecs = [...(args.sources?.length ? args.sources : [].concat(role.source ?? [])), ...(args.addSources ?? [])];
   if (sourceSpecs.length) {
     const label = role.sourceLabel ?? "source";
     let found = 0;
