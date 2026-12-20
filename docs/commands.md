@@ -6,12 +6,15 @@ route readers instead of listing everything (quantum-os#116). The short version 
 `packages/browser/src/app.ts` `handleCommand`, and [CLAUDE.md](../CLAUDE.md#slash-commands-appts-handlecommand)
 maps each command family to its module.
 
-**Required charter handoff (#291):** after a closed approval poll, use
-`/gov chain charter prepare <closed-issue-id>`, inspect the signed artifact,
-explicitly confirm `/gov chain charter handoff`, and query
-`/gov chain charter status [hash]`. The Issue/4 proposal and status query
-are described in [success-charter.md](success-charter.md). A submitted
-proposal is **not** proof of independent RhoGov ratification.
+**Charter handoff (#291)**
+
+After a closed approval poll, run `/gov chain charter prepare <closed-issue-id>`.
+The preview shows the signed V2 rule. Omitting `--rule` selects `simple-majority`
+with no turnout threshold. To override it, append
+`--rule majority-with-quorum --quorum 1/2`. The explicit `prepare-v2` form
+below requires a rule. Both commands create a preview without submitting it.
+Use `/gov chain charter status [hash]` for an existing V1 or V2 reference.
+See [success-charter.md](success-charter.md) for the Issue/4 protocol.
 
 **Explicit v2 charter handoff (no policy activation):**
 
@@ -33,8 +36,8 @@ draft. Keep the file private unless you intend to share its charter contents.
 Nothing is submitted until the exact hash is explicitly supplied to
 `handoff-v2` and its versioned confirmation is accepted. The charged handoff archives the signed artifact and uses the
 existing durable journal, with no automatic retry or legacy fallback.
-The existing `handoff` remains v1-only; after selecting v2, explicitly prepare
-v1 again to use it. Inspect `status` on an unknown outcome; do not resubmit.
+Legacy references are read-only. The old `handoff` command cannot submit.
+Inspect `status` on an unknown outcome. Do not resubmit.
 A pending proposal does not activate policy, prove finality, or ratify itself.
 
 **Rholo integration (#601):** To install and use the browser, Signaling, and

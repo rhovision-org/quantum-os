@@ -2,16 +2,15 @@
 
 The [identity boundary](success-charter-identity-boundary.md) describes the relationship between room identity and the chain signer.
 
-`success-charter/1` is the canonical artifact when a QuantumOS group **chooses**
-to hand its charter off to RhoGov/Rholo. The builder and validator live
-in `packages/browser/src/success-charter.ts` and are pure: no DOM, storage,
-network, or chain write.
+New browser proposals use `success-charter/2`. The signed artifact includes the
+rule identifier, version and settings. The default preset is `simple-majority`
+with no turnout requirement. Read-back uses the signed rule even if the preset
+later changes. The local approval poll and group-admin checks still apply.
+Existing `qos/charter-ref/1:` references remain readable. V1 publication is
+disabled in the browser and public submission API. Historical compatibility
+tests use a separate loopback-only fixture. See [#291](https://github.com/rhovision-org/quantum-os/issues/291).
 
-The chain submission and status query are tracked in
-[#291](https://github.com/rhovision-org/quantum-os/issues/291). The concrete
-Issue/4 transport below describes the implemented v1 flow and its limits.
-
-## Shape
+## Legacy V1 shape for historical reads
 
 ```json
 {
@@ -62,7 +61,7 @@ the group decision.
 
 1. The group ratifies the charter through `/gov` + `/poll`/`/vote`.
 2. The decision is recorded with `/lemma`; ids/hashes are captured.
-3. The group builds `success-charter/1` and previews the exact payload.
+3. The group builds `success-charter/2` and previews the exact payload.
 4. The preview checks the existing admin wallet and binds its secp256k1
    signature to the charter hash and the claimed room anchor. The anchor is
    attribution, not a dyncap seed signature.
@@ -114,11 +113,15 @@ synonyms) and approval must have a strict majority.
 ```text
 /gov issue list
 /gov chain charter prepare <closed-issue-id>
-/gov chain charter handoff
+/gov chain charter prepare <closed-issue-id> --rule majority-with-quorum --quorum 1/2
+/gov chain charter export-v2 <exact-preview-hash>
+/gov chain charter handoff-v2 <exact-preview-hash>
 /gov chain charter status [64-hex-charter-hash]
 ```
 
-`prepare` is read-only, showing exact signed JSON, its content hash,
+Choose one of the two preparation commands above. The first signs the default
+preset. The second signs an explicit quorum. Use `export-v2` for the exact signed JSON.
+The read-only preview shows the rule, content hash,
 Proposal ID, poll counts, target node and RhoGov Issue URI. It uses the
 signer's existing dyncap anchor and wallet, and validates the **secp256k1**
 wallet signature and its already published group REV address. The
@@ -127,7 +130,7 @@ preparation time; it is not by itself a cryptographic poll-close receipt.
 The current release requires at least one authorized admin wallet signer;
 full multi-party signing/independent council tally are separate promotion gates.
 
-`handoff` requires a separate human confirmation of **exact charter hash,
+`handoff-v2` requires a separate human confirmation of **exact charter hash,
 Proposal ID, node endpoint, Group/4 and Issue/4 contracts, wallet and
 configured phlo parameters**. The transient preview binds these values and
 the configured shard (the node still reports the actual deploy shard).

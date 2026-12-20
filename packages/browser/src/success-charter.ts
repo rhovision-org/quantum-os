@@ -190,13 +190,18 @@ export async function successCharterHash(input: Omit<SuccessCharter, "charterHas
   return sha256Hex(canonicalJson(input));
 }
 
+/** Validate common input without creating a legacy hash or reference. */
+export function projectCharterInput(input: SuccessCharterInput) {
+  const errors = validateInput(input);
+  if (errors.length) throw new Error(`invalid success charter: ${errors.join("; ")}`);
+  return normalize(input);
+}
+
 export async function buildSuccessCharter(
   input: SuccessCharterInput,
   signatures: string[] = [],
 ): Promise<SuccessCharter> {
-  const errors = validateInput(input);
-  if (errors.length) throw new Error(`invalid success charter: ${errors.join("; ")}`);
-  const content = normalize(input);
+  const content = projectCharterInput(input);
   const charterHash = await successCharterHash(content);
   return { ...content, charterHash, signatures: signatures.map((s) => String(s).trim()).filter(Boolean) };
 }
