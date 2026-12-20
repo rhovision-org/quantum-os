@@ -125,6 +125,21 @@ await runner.test("InMemoryStorage behaves as a StorageLike and clones independe
   assertEqual(copy.getItem("k"), null);
 });
 
+await runner.test("validation-only reads do not write quarantine or migrate records", async () => {
+  const raw = "{bad";
+  const corrupt = memoryStorage({ "qos-demo-room": raw });
+  const loaded = loadRecord(corrupt, spec(), { persistMigration: false, quarantineWrites: false });
+  assertEqual(loaded.status, "quarantined");
+  assertEqual(corrupt.getItem("qos-demo-room"), raw, "primary preserved");
+  assertEqual(corrupt.getItem(quarantineKeyFor("qos-demo-room")), null, "no quarantine written");
+  const legacyRaw = JSON.stringify({ a: { n: 1 } });
+  const legacy = memoryStorage({ "qos-demo-room": legacyRaw });
+  const migrated = loadRecord(legacy, spec(), { persistMigration: false, quarantineWrites: false });
+  assertEqual(migrated.status, "ok");
+  assertEqual(migrated.migratedFrom, 0);
+  assertEqual(legacy.getItem("qos-demo-room"), legacyRaw, "migration not persisted by validation-only read");
+});
+
 await runner.test("saveRecord validates before writing", async () => {
   const storage = memoryStorage();
   assertThrows(() => saveRecord(storage, spec(), { wrong: true }), /validation/, "invalid value refused");

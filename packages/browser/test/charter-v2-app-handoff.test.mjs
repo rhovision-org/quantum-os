@@ -15,7 +15,7 @@ const slice = (from, to) => {
   assert.ok(start >= 0 && end > start, "production charter branch available");
   return app.slice(start, end);
 };
-const declarations = slice("const charterDrafts = ", "// Macros are a per-BROWSER store");
+const declarations = slice("type SuccessCharterV2 = ", "// Macros are a per-BROWSER store");
 const command = slice('        if (verb === "charter") {', '        if (verb === "install") {');
 const {code} = await transform(declarations + "\nconst run = (parts: string[]) => { do {\n"
   + command + "\n} while (false); };", {loader:"ts", target:"es2022"});
@@ -54,7 +54,7 @@ function setup() {
     parseCharterV2PreviewRule, CHARTER_V2_PREVIEW_USAGE,
     projectLegacySuccessCharterBody:()=>({}),
     readCharterPublicationIdentity:async()=>identity, readRhoGovGroup:async()=>rg,
-    buildSuccessCharter:async(input)=>({...input,charterHash:v1Hash,signatures:[],schema:"success-charter/1",version:1}),
+    projectCharterInput:(input)=>({...input,schema:"success-charter/1",version:1}),
     buildQosCharterV2:(body,rule)=>({content:{...body,schema:"success-charter/2",version:2,charterRule:rule},charterHash:v2Hash}),
     signCharterAuthorization:(h)=>{log.signature.push(h);return "fixture-signature";},
     verifyCharterAuthorizations:()=>({valid:true}),
@@ -76,11 +76,26 @@ function setup() {
   return {env,run:fixture(env),log,group,poll,room,other};
 }
 
+test("plain prepare signs the V2 preset, supports overrides and refuses malformed replacements", async()=>{
+  const {run,log}=setup();
+  run(["charter","prepare","issue"]); await setImmediate();
+  assert.match(log.outputs.at(-1)[1],/Signed rule: .*simple-majority/);
+  run(send); await setImmediate();
+  assert.deepEqual(log.submit[0].charter.charterRule,{id:"simple-majority",version:1,settings:{}});
+  const next=setup();
+  next.run(["charter","prepare",...prepare.slice(2)]); await setImmediate();
+  assert.ok(next.log.outputs.at(-1)[1].includes(JSON.stringify(chosenRule)));
+  next.run(["charter","prepare","issue","--rule","invalid"]);
+  next.run(send); await setImmediate();
+  assert.equal(next.log.submit.length,0);
+  assert.deepEqual(next.log.signature,[v2Hash]);
+});
+
 test("explicit V2 preview then hash-confirmed handoff selects one unchanged rule and one journal", async()=>{
   const {env,run,log,group}=setup();
   run(["charter","prepare","issue"]); await setImmediate();
   run(prepare); await setImmediate();
-  assert.deepEqual(log.signature,[v1Hash,v2Hash]);
+  assert.deepEqual(log.signature,[v2Hash,v2Hash]);
   assert.equal(log.submit.length,0);
   assert.match(log.outputs.at(-1)[1],/V2 PREVIEW ONLY/);
   run(["charter","handoff"]); run(["charter","handoff-v2",wrongHash]); await setImmediate();
@@ -107,7 +122,7 @@ test("explicit V2 preview then hash-confirmed handoff selects one unchanged rule
   assert.equal(group.chain.charterHash,v2Hash);
   assert.equal(log.metadata.length,1);
   run(["charter","handoff"]); await setImmediate();
-  assert.equal(log.submit.length,1,"never falls back to the prepared v1 draft");
+  assert.equal(log.submit.length,1,"legacy handoff never submits");
 });
 
 test("a changed poll or room prevents V2 signing/submission after async preflight", async()=>{

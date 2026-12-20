@@ -92,6 +92,7 @@ export const SCOPE: SpecScopeConfig = {
     { pattern: "qos-ideation-*", scope: "per-room", role: "sealed ideation", owners: [APP] },
     { pattern: "qos-consent-*", scope: "per-room", role: "room consent", owners: [APP] },
     { pattern: "qos-evidence-*", scope: "per-room", role: "deliberation evidence", owners: [APP] },
+    { pattern: "qos-journal-v1:*", scope: "per-room", role: "QOS command journal checkpoint", owners: [APP] },
     // Per-browser records
     { pattern: "qos-name", scope: "per-browser", role: "display name", owners: [APP] },
     { pattern: "qos-dyncap-state", scope: "per-browser", role: "dyncap identity seed/seq", owners: [APP, "packages/browser/src/peer.ts"] },

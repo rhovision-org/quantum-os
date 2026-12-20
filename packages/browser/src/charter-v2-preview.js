@@ -1,5 +1,6 @@
-// Parse the explicit preview-only command; no policy is selected by omission.
+// The command resolves its preset before parsing explicit settings.
 export const CHARTER_V2_PREVIEW_USAGE =
+  "/gov chain charter prepare <closed-issue-id> (signed default: simple-majority)\n" +
   "/gov chain charter prepare-v2 <closed-issue-id> --rule simple-majority\n" +
   "or: /gov chain charter prepare-v2 <closed-issue-id> --rule majority-with-quorum --quorum <n>/<d>";
 

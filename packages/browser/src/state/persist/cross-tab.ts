@@ -68,6 +68,26 @@ export async function withTabLease<T>(
   return { value, mode: "lease" };
 }
 
+/**
+ * Run an exclusive read-modify-write under an origin-wide Web Lock, or refuse
+ * when no lock manager is available. Used where a per-tab queue or a
+ * last-writer-wins fallback is unsafe (for example signing authority nonce
+ * reservations and key material).
+ */
+export async function withExclusiveLease<T>(
+  resource: string,
+  fn: () => T | Promise<T>,
+  options: { locks?: LockManagerLike | null } = {},
+): Promise<T> {
+  const locks = options.locks !== undefined ? options.locks : browserLockManager();
+  if (!locks) {
+    throw new Error(
+      `cross-tab lock unavailable for ${resource}; refusing unsafe concurrent mutation`,
+    );
+  }
+  return locks.request(`qos-tab-lease:${resource}`, { mode: "exclusive" }, fn);
+}
+
 export interface PreferenceEnvelope<T> {
   revision: number;
   value: T;

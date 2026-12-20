@@ -1,0 +1,40 @@
+name: QOS agent and signaling recovery (#387)
+on:
+  pull_request:
+    paths:
+      - "scripts/qos-cli/**"
+      - "packages/signaling/**"
+      - "packages/browser/src/room-crypto.js"
+      - ".github/workflows/qos-agent-recovery.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  process-fault-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install existing signaling and agent dependencies
+        run: |
+          npm install --prefix packages/signaling --ignore-scripts --no-audit --no-fund --no-package-lock
+          npm install --prefix scripts/qos-cli --ignore-scripts --no-audit --no-fund --no-package-lock
+      - name: Compile real signaling server
+        run: npm --prefix packages/signaling run build
+      - name: Process fault and durable recovery witness
+        run: |
+          timeout 300 node scripts/qos-cli/recovery.e2e.mjs
+          sha256sum qos387-agent-evidence.json > qos387-agent-evidence.SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        if: success()
+        with:
+          name: qos387-agent-recovery
+          path: |
+            qos387-agent-evidence.json
+            qos387-agent-evidence.SHA256SUMS
+          if-no-files-found: error

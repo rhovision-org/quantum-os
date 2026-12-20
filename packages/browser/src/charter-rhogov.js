@@ -324,6 +324,18 @@ export async function readCharterOpeningReceipt(nodeUrl, groupUri, issueUri, cha
  * automatically: a deploy might already have been accepted at the node.
  */
 export async function submitCharter(nodeUrl, issueUri, charter, submitTerm, preview) {
+  if (!isV2Charter(charter)) throw new Error("Legacy charters are read-only; prepare a signed V2 charter");
+  return submitCheckedCharter(nodeUrl, issueUri, charter, submitTerm, preview);
+}
+
+// Only the historical compatibility tests reconstruct V1 proposals on a disposable node.
+export async function submitLegacyLoopbackFixture(nodeUrl, issueUri, charter, submitTerm, preview) {
+  if (nodeUrl !== "http://127.0.0.1:40403" || isV2Charter(charter))
+    throw new Error("Legacy fixture requires the disposable loopback endpoint and V1");
+  return submitCheckedCharter(nodeUrl, issueUri, charter, submitTerm, preview);
+}
+
+async function submitCheckedCharter(nodeUrl, issueUri, charter, submitTerm, preview) {
   // Refuse malformed/hash-mismatched input before any read or signing callback.
   const v2 = isV2Charter(charter) ? prepareV2Context(charter, preview) : null;
   let previewPlan;

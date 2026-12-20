@@ -16,6 +16,9 @@ for a worked multi-peer walkthrough.
 
 The [voluntary collective intelligence charter](docs/collective-intelligence.md)
 sets the terms for participation, revocation, dissent and exit in groups and rooms.
+[Governance layers](docs/governance-layers.md) separates what stays rigid (integrity)
+from what each group chooses (quorums, deadlines, forecasts), lists the team's working
+norms, and records the open decisions awaiting concurrence.
 
 Membership, delegation, trust, censure, and vote tallying are all **off-chain**
 — a group and its liquid-democracy graph exist entirely as signed state its own

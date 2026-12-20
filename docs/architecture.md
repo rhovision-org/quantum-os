@@ -161,5 +161,6 @@ wasm_spectral_gap(twists: Uint8Array): number
 wasm_div_b(twists: Uint8Array): number
 wasm_charge(twists: Uint8Array): number
 wasm_capability_from_entropy(bytes: Uint8Array, label: string): string
+wasm_capability_generate(label: string): string
 wasm_capability_valid(hex: string): boolean
 ```
