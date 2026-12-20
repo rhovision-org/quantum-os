@@ -68,6 +68,7 @@ import { signCharterAuthorization, verifyCharterAuthorizations, charterProposalI
 import { archiveCharter } from "./charter-policy.js";
 import { readStoredCharterStatus } from "./charter-stored-status.js";
 import { readCharterPublicationIdentity, submitDurableCharter } from "./charter-deploy.js";
+import { prepareTrialFunding, prepareTrialFundingInspection, requestInitialTrialFunding, readTrialFunding, inspectTrialFunding, inspectTrialBalance } from "./trial-funding.js";
 import { readRhoGovGroup, submitCharter } from "./charter-rhogov.js";
 
 import { applyExperienceToDocument,
@@ -82,6 +83,9 @@ import { utcDay } from "./decision-review.js";
 import { missingCards, submitDraft } from "./decide-cards.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
+import { ideationScope } from "./sealed-ideation.js";
+import { openLinkedConsent, hasDecisionLink, readDecisionLink, buildLinkedDecisionEvidence } from "./trial-decision-link.js";
+import { prepareTrialPublication, submitTrialPublication, savedTrialPublication, inspectTrialPublication } from "./trial-publication.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot,
          MEMBERSHIP_RECEIPT, membershipScope, membershipSigner, mergeMembership, mergeMembershipSnapshot,
@@ -101,7 +105,7 @@ import { expandBareMacro, expandMacroProgram, lintRholang, macroMode,
          listMacros as listRholangMacros } from "./rholang-pipeline.js";
 import { loadConfig as loadNodeConfig, saveConfig as saveNodeConfig, describeConfig as describeNodeConfig,
          migrateLegacyConfig, setDeployKey, clearDeployKey,
-         generateKey as generateDeployKey, revAddressOf, nodeStatus, evalTerm, deployTerm,
+         generateKey as generateDeployKey, compressedPublicKeyOf, revAddressOf, nodeStatus, evalTerm, deployTerm,
          readResultsFresh, readName, deployFate, wrapProgram, powerboxNames, powerboxSpec,
          registryUriOf, powerboxUsed, DEFAULT_CONFIG as DEFAULT_NODE_CONFIG,
          readResult, readResultRecord, syncResultNonce, deployAnswer, deployVerdict,
@@ -12186,14 +12190,41 @@ function decideInputRow(cardKey: string, placeholder: string, label: string, onS
  * Open an objection round on a revealed idea, signing exactly its text. Not
  * routed through `/consent open`, whose `|` would split the idea from a window.
  */
-function proposeIdea(idea: string): void {
+function proposeIdea(sourceId: string, idea: string): void {
   if (!dyncapState) { addMessage("", "Room identity is still loading.", "system"); return; }
   const ctx = activeRoom;
-  const { id, message } = ctx.consent.open(idea, 300, dyncapState.seed,
-    record => ctx.qpeer?.broadcast({ kind: "consent-record", record }));
-  if (!id || experience.tier === "expert") addMessage("", message, "system");
-  syncDecideCards();
-  refreshDecideCards();
+  try {
+    const { id, message } = openLinkedConsent(ctx.consent, ideationScope(ctx.roomId),
+      ctx.ideation.records(), sourceId, idea, 300, dyncapState.seed, localStorage,
+      record => ctx.qpeer?.broadcast({ kind: "consent-record", record }));
+    if (!id || experience.tier === "expert") addMessage("", message, "system");
+    syncDecideCards();
+    refreshDecideCards();
+  } catch(e) { addMessage("", "Proposal link unavailable: " + String(e), "system"); }
+}
+
+async function exportLinkedDecision(id: string): Promise<void> {
+  const ctx=activeRoom;
+  try {
+    const link=readDecisionLink(ctx.consent.scope,id,localStorage);
+    if(!link) throw Error("The original proposer browser has the source link");
+    const registration=ctx.ideation.registration(link.records[0].data.id);
+    const include=registration!==null && await confirmDialog("Include the verified prediction?",
+      "The file will contain the question, revealed ideas, signed consent records and objections. Include the private forecast disclosure too?",
+      "Include forecast");
+    if(activeRoom!==ctx || !isUiActive()) return;
+    const evidence=buildLinkedDecisionEvidence(ctx.consent,id,localStorage,
+      include ? JSON.parse(registration!) : null);
+    if(!await confirmDialog("Export decision evidence?",
+      "This file contains the revealed ideas and objection reasons. Share it only with the intended readers.",
+      "Download")) return;
+    if(activeRoom!==ctx || !isUiActive())return;
+    const current=buildLinkedDecisionEvidence(ctx.consent,id,localStorage,evidence.forecast);
+    if(current.recordHash!==evidence.recordHash) throw Error("Decision evidence changed");
+    const url=URL.createObjectURL(new Blob([JSON.stringify(current,null,2)],{type:"application/json"}));
+    const a=document.createElement("a");a.href=url;a.download="decision-"+id+".json";
+    a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  } catch(e) { if(activeRoom===ctx && isUiActive()) addMessage("", "Decision export unavailable: "+String(e),"system"); }
 }
 
 function runDecide(line: string): void {
@@ -12282,7 +12313,7 @@ function buildIdeationCard(id: string): HTMLElement | null {
       span.textContent = idea;
       li.appendChild(span);
       if (v.phase === "closed") {
-        li.appendChild(decideButton("propose", () => proposeIdea(idea)));
+        li.appendChild(decideButton("propose", () => proposeIdea(id, idea)));
       }
       list.appendChild(li);
     }
@@ -12376,6 +12407,112 @@ setInterval(() => {
   }
 }, 30000);
 
+// Funding is browser-local, not a room vote or a signed decision record.
+let trialFundingBusy = false;
+async function openTrialFunding(): Promise<void> {
+  if (trialFundingBusy || !isUiActive() || experience.tier !== "simple") return;
+  const room = activeRoom;
+  const stillHere = () => activeRoom === room && isUiActive() && experience.tier === "simple";
+  const tell = (line: string) => { if (stillHere()) addMessage("", line, "system"); };
+  trialFundingBusy = true;
+  try {
+    let key = loadNodeConfig().key;
+    if (!key) {
+      if (!(await confirmDialog("Create a browser wallet?",
+        "A local deploy key is needed to request test REV. It stays in this browser. No funds or decision will be sent by creating it.",
+        "Create wallet")) || !stillHere()) return;
+      if (!navigator.locks?.request) throw new Error("Web Locks unavailable; no wallet created");
+      key = await navigator.locks.request("qos-trial-wallet-creation/1", async () => {
+        if (!stillHere()) throw new Error("Room changed; wallet creation cancelled");
+        const cfg = loadNodeConfig();
+        if (cfg.key) return cfg.key;
+        const created = generateDeployKey();
+        await setDeployKey(created);
+        saveNodeConfig(loadNodeConfig());
+        if (loadNodeConfig().key !== created) throw new Error("Wallet could not be saved");
+        return created;
+      });
+    }
+    const pub = compressedPublicKeyOf(key);
+    const sameWallet = () => stillHere() && loadNodeConfig().key === key;
+    const target = await prepareTrialFundingInspection(pub);
+    if (!sameWallet()) return;
+    const receipt = readTrialFunding(target);
+    if (receipt) {
+      const observed = await inspectTrialFunding(target,pub);
+      const balance = await inspectTrialBalance(target,pub);
+      if (!sameWallet()) return;
+      tell("Test REV status — " + observed.state + ". " +
+        (receipt.deployId ? "Deploy ID: " + receipt.deployId + ". " : "No deploy ID was recovered. ") +
+        (balance.dust === null ? "Balance unavailable. " : "Node-reported balance: " + balance.dust + " dust. ") +
+        "Neither observation proves faucet delivery or finality. No second request was sent.");
+      return;
+    }
+    const preview = await prepareTrialFunding(pub);
+    if (!sameWallet()) return;
+    const accepted = await confirmDialog("Request Playground test REV?",
+      "Network: " + preview.networkId + "\nShard: " + preview.shardId +
+      "\nGenesis: " + preview.genesis + "\nWallet: " + preview.wallet +
+      "\nOne initial request only. Playground-only test REV, not mainnet funds. A response does not prove delivery.",
+      "Request test REV");
+    if (!accepted || !sameWallet()) return;
+    const result = await requestInitialTrialFunding(preview,pub,() => sameWallet());
+    tell("Test REV request — " + result.state + ". " +
+      "Use the same button to check status. No decision has been published.");
+  } catch (e) {
+    tell("Test REV unavailable: " + String(e) + ". No automatic retry.");
+  } finally {
+    trialFundingBusy = false;
+    if (stillHere()) refreshDecideCards();
+  }
+}
+
+let trialPublicationBusy=false;
+async function publishTrialDecision(id:string):Promise<void>{
+  if(trialPublicationBusy||!isUiActive()||experience.tier!=="simple")return;
+  const room=activeRoom;
+  const here=()=>activeRoom===room&&isUiActive()&&experience.tier==="simple";
+  const tell=(line:string)=>{if(here())addMessage("",line,"system");};
+  trialPublicationBusy=true;
+  try{
+    const saved=savedTrialPublication(room.consent.scope,id);
+    if(saved){
+      const observed=await inspectTrialPublication(saved);
+      tell("Publication recovery: "+observed.state+". Deploy: "+saved.sig+
+        (observed.state==="node-reported-finalized-readback" ? ". Block: "+observed.blockHash+
+          ". Exact public record read back; independent finality and registry binding remain unverified." :
+          ". Execution or finality not established.")+" Do not resend.");
+      return;
+    }
+    const link=readDecisionLink(room.consent.scope,id,localStorage);
+    if(!link)throw Error("Source link missing");
+    const registration=room.ideation.registration(link.records[0].data.id);
+    const include=registration!==null&&await confirmDialog("Include verified forecast?",
+      "Publication is public. Include the private forecast disclosure? Cancel omits it.","Include forecast");
+    if(!here())return;
+    const evidence=buildLinkedDecisionEvidence(room.consent,id,localStorage,include?JSON.parse(registration!):null);
+    const cfg=loadNodeConfig();
+    const preview=await prepareTrialPublication(evidence,cfg);
+    if(!here())return;
+    const ok=await confirmDialog("Publish this public trial record?",
+      "Only proceed if the group agrees to public disclosure. Revealed ideas, objection reasons and room signatures will be public, not just the selected decision.\n"+
+      "Node: "+preview.nodeUrl+"\nGenesis: "+preview.genesis+"\nChannel/2: "+preview.channelUri+
+      "\nPublisher: "+preview.wallet+"\nRecord hash: "+preview.recordHash+
+      "\nMaximum precharge: "+preview.phloLimit*preview.phloPrice+" dust"+
+      "\nExact record:\n"+JSON.stringify(evidence,null,2),"Sign and publish");
+    if(!ok||!here())return;
+    const receipt=await submitTrialPublication(preview,evidence,cfg,()=>{
+      if(!here())return false;
+      const latest=loadNodeConfig();
+      return latest.key===cfg.key&&latest.channels===cfg.channels&&latest.phloLimit===cfg.phloLimit&&
+        latest.phloPrice===cfg.phloPrice&&
+        buildLinkedDecisionEvidence(room.consent,id,localStorage,evidence.forecast).recordHash===evidence.recordHash;
+    });
+    tell("Deploy accepted: "+receipt.sig+". Not yet verified on chain. Do not resend.");
+  }catch(e){tell("Publication unavailable: "+String(e)+". No automatic retry.");}
+  finally{trialPublicationBusy=false;if(here())refreshDecideCards();}
+}
+
 function buildConsentCard(id: string): HTMLElement | null {
   const v = dyncapState ? activeRoom.consent.view(id, dyncapState.seed) : null;
   if (!v) return null;
@@ -12424,11 +12561,30 @@ function buildConsentCard(id: string): HTMLElement | null {
   if (v.canRespond) ctrls.appendChild(decideButton("stand aside", () => runDecide(`/consent abstain ${id}`)));
   if (v.canWithdraw) ctrls.appendChild(decideButton("withdraw my objection", () => runDecide(`/consent withdraw ${id}`)));
   if (v.canClose) ctrls.appendChild(decideButton("close and record", () => runDecide(`/consent close ${id}`), "poll-close"));
+  if (v.status === "safe enough to try" || v.status === "objection outstanding") {
+    // The original proposer holds the persisted source link. Do not infer it
+    // for an old, manually opened or remotely received consent round.
+    try {
+      if (hasDecisionLink(activeRoom.consent.scope,id,localStorage)) {
+        ctrls.appendChild(decideButton("export decision evidence",()=>{void exportLinkedDecision(id);}));
+        if(experience.tier==="simple"){
+          const publish=decideButton("publish / recover decision",()=>{void publishTrialDecision(id);});
+          publish.disabled=trialPublicationBusy;
+          ctrls.appendChild(publish);
+        }
+      }
+    } catch { /* an unreadable link is not a publication candidate */ }
+  }
   if (v.status === "safe enough to try") {
     if (activeRoom.consent.review(id)) card.appendChild(reviewSummary(id, false));
     else {
       if (v.opener) ctrls.appendChild(decideButton("record with prediction", () => void editReview(id, false)));
       ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+    }
+    if (experience.tier === "simple") {
+      const fund = decideButton("Test REV / funding status", () => { void openTrialFunding(); });
+      fund.disabled = trialFundingBusy;
+      ctrls.appendChild(fund);
     }
   }
   if (ctrls.childElementCount) card.appendChild(ctrls);

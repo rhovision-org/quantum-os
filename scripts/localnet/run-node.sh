@@ -47,13 +47,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 usage_error() {
-  printf 'run-node.sh: %s\nUsage: bash run-node.sh [--rhogov] [--fresh]\n' "$1" >&2
+  printf 'run-node.sh: %s\nUsage: bash run-node.sh [--rhogov] [--fresh] [--trial-publication]\n' "$1" >&2
   exit 2
 }
 
 # Validate the complete argument list before building or touching either data dir.
 rhogov=false
 fresh=false
+trial_publication=false
 for arg in "$@"; do
   case "$arg" in
     --rhogov)
@@ -62,9 +63,24 @@ for arg in "$@"; do
     --fresh)
       if $fresh; then usage_error "duplicate --fresh"; fi
       fresh=true ;;
+    --trial-publication)
+      if $trial_publication; then usage_error "duplicate --trial-publication"; fi
+      trial_publication=true ;;
     *) usage_error "unknown argument: $arg" ;;
   esac
 done
+
+# The signed publication fixture must use the real native shard labels,
+# without rewriting signed data or touching an existing chain.
+trial_labels=()
+if $trial_publication; then
+  if ! $rhogov || ! $fresh || [[ "${GITHUB_ACTIONS:-}" != true ||
+      -z "${RUNNER_TEMP:-}" || "${QOS_RNODE_DATA:-}" != "$RUNNER_TEMP/qos-a3-publication-native" ||
+      -e "$QOS_RNODE_DATA" || -L "$QOS_RNODE_DATA" ]]; then
+    usage_error "--trial-publication requires a fresh dedicated Actions fixture"
+  fi
+  trial_labels=(--network-id playground --shard-name playground --parent-shard-id /)
+fi
 
 if $rhogov; then
   if command -v sha256sum >/dev/null 2>&1; then
@@ -125,7 +141,7 @@ fi
 
 exec "$RNODE" run -s \
   --dev-mode "${faucet[@]}" \
-  --autopropose \
+  --autopropose "${trial_labels[@]}" \
   --no-upnp \
   --host 127.0.0.1 \
   --api-host 127.0.0.1 \
