@@ -422,7 +422,7 @@ Whitescarver, in the first person, from his own story. Its persona is grounded i
 a **source** (`persona-source.mjs`) — by default his
 [MyStory.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyStory.md)
 and the pages of his website (jimscarver.com's Current Work, including the
-[Jimbot](https://jimscarver.com/view/jimbot/) page), fetched at startup so a restart picks up new chapters, and cached in `--state` for
+[Jimbot](https://jimscarver.com/view/jimbot/) page), plus the fuller story file `jimbot/story.md` on that site (unlinked), fetched at startup so a restart picks up new chapters, and cached in `--state` for
 when it can't be fetched; `--source <path|url>` (repeatable) points it elsewhere, and `--add-source` adds
 one beside the defaults (an unpublished story kept on the machine as `~/…`, or in a private GitHub
 repo read with the token in `QOS_SOURCE_TOKEN`, which is sent to GitHub hosts only). It says it is
