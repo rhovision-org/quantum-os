@@ -276,7 +276,7 @@ or a changed destination cannot pass this check. V1 receipts remain retained
 and block retries; they are not silently promoted to authenticated intent.
 
 The new separate CI job builds the pinned RhoGov D-1 fixture at
-`2f762a949f612030a23e837ea4627927fe0e5173`. It uses a fresh loopback node and
+`f2806bdd028259135a90d52fc80eda35b7446709`. It uses a fresh loopback node and
 throwaway fixture key, creates contracts and a group, persists the journal,
 drops the real accepted HTTP response, recreates the storage adapter,
 checks finalized inclusion and the exact signed opening, and asserts one
@@ -292,7 +292,7 @@ event. Ratification remains pending.
 
 ### Hash-bound inclusion and installation diagnostics
 
-Rholo source `2f762a949f612030a23e837ea4627927fe0e5173` defines
+Rholo source `f2806bdd028259135a90d52fc80eda35b7446709` defines
 `GET /api/v1/block/{hash}/raw` as the protobuf preimage used by
 `hash_block` (BLAKE2b-256 over `BlockMessageProto` with block hash zeroed
 and block signature cleared). The v2 receipt reader now requires this

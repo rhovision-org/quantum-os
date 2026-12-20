@@ -166,7 +166,7 @@ jobs:
         run: |
           set -euo pipefail
           export RNODE="$(bash scripts/localnet/build-rhogov-node.sh)"
-          export QOS_D1_SOURCE=2f762a949f612030a23e837ea4627927fe0e5173
+          export QOS_D1_SOURCE=f2806bdd028259135a90d52fc80eda35b7446709
           export QOS_D1_BINARY_SHA256="$(sha256sum "$RNODE" | cut -d' ' -f1)"
           bash scripts/localnet/run-node.sh --rhogov --fresh > "$RUNNER_TEMP/qos291-d1-node.private.log" 2>&1 &
           pid=$!

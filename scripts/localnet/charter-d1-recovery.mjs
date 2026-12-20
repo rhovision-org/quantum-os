@@ -15,7 +15,7 @@ import {signCharterDeploy,readCharterSigningIdentity,readCharterPublicationIdent
   submitDurableCharter} from "../../packages/browser/src/charter-deploy.js";
 import {verifyRawDeploy,verifyInstallationAncestry} from "../../packages/browser/src/charter-block-evidence.js";
 import {readCharterOpeningReceipt,readCharterInstallationEvidence,readCharterInstallationAncestry,readRhoGovGroup,decodeRhoExpr,submitCharter} from "../../packages/browser/src/charter-rhogov.js";
-const url="http://127.0.0.1:40403", pin="2f762a949f612030a23e837ea4627927fe0e5173";
+const url="http://127.0.0.1:40403", pin="f2806bdd028259135a90d52fc80eda35b7446709";
 const state=resolve(process.env.QOS_RNODE_DATA||"/nonexistent");
 assert.equal(process.env.GITHUB_ACTIONS,"true");
 assert(state.startsWith("/home/runner/")||state.startsWith("/tmp/"));
@@ -120,6 +120,8 @@ async function main(){
   const issueResult=await bootstrap(rgov.installIssueProgram());
   const uri=r=>{const m=JSON.stringify(r.values).match(/rho:id:[a-z0-9]+/);assert(m);return m[0];};
   const groupUri=uri(groupResult),issueUri=uri(issueResult);
+  const liveVersion = (await get("/api/v1/status")).version.node;
+  assert.ok(liveVersion.endsWith("(" + pin + ")"), "Running Rholo source differs from the charter replay pin");
   const shard=(await get("/api/status")).shardId;
   const installations=[];
   for(const [kind,uri,result] of [["Group",groupUri,groupResult],["Issue",issueUri,issueResult]]) {
