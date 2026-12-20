@@ -4,8 +4,9 @@
 // as its --source, and a stub AI provider that answers from whatever system
 // prompt it was given. Checks that the story reaches the model, that a question
 // the canned FAQ knows still goes to the model in Jim's voice, that a missing
-// source is said out loud rather than guessed around, and that the bot is quiet
-// when nobody addresses it.
+// source is said out loud rather than guessed around, that the bot answers the
+// one person alone with it without being addressed, and that it stays quiet
+// once a second person joins (saying once to use `/jim`).
 // Run: node jim.e2e.mjs
 import { startRelay } from "./mini-relay.mjs";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -37,7 +38,8 @@ writeFileSync(provider, `export default {
     const story = /<jims-story>[\\s\\S]*crystal radio[\\s\\S]*<\\/jims-story>/.test(system);
     const honest = /not Jim himself/.test(system);
     const missing = /could not be loaded/.test(system);
-    return { text: "stub story=" + story + " honest=" + honest + " missing=" + missing + " approved=" + approved };
+    const room = /alone with one person, you answer their messages directly/.test(system);
+    return { text: "stub story=" + story + " honest=" + honest + " missing=" + missing + " approved=" + approved + " room=" + room };
   },
 };`);
 
@@ -68,14 +70,34 @@ async function say(text, ms = 2_500) {
   return heard;
 }
 
+let bob = null;
 try {
   for (let i = 0; i < 80 && nameOf.size < 2; i++) await sleep(250);
   ok(nameOf.size === 2, "both Jim bots announced themselves");
   driver.broadcast({ kind: "name", name: "Alice" });
   await sleep(3_500);   // let the self-introductions pass
 
+  // One person alone in the room: an unaddressed message is for the bot — not only questions.
   let r = await say("Nice weather today.");
-  ok(!r.length, "an unaddressed remark gets no reply");
+  const alone = r.filter((h) => h.who === "jimbot");
+  ok(alone.some((h) => /^stub /.test(h.text)), "alone with one person, an unaddressed message is answered");
+  ok(alone.some((h) => /room=true/.test(h.text)), "the model is told the one-person room rule");
+
+  // A second person joins: the bot says once to use /jim, then stays quiet unless addressed.
+  heard = [];
+  bob = new QOSPeer({
+    signalingUrl: `ws://127.0.0.1:${PORT}`, roomId: ROOM, peerId: generateCapability("peer"),
+    onMessage: () => {}, onError: () => {},
+  });
+  bob.connect();
+  await sleep(1_500);
+  bob.broadcast({ kind: "name", name: "Bob" });
+  await sleep(2_500);
+  ok(heard.some((h) => h.who === "jimbot" && /Others have joined/.test(h.text)),
+    "when a second person joins, the bot says once to use /jim");
+
+  r = await say("Nice weather today.");
+  ok(!r.some((h) => h.who === "jimbot"), "with two people in the room, an unaddressed remark gets no reply");
 
   r = await say("@jimbot what did you build when you were 7?");
   const mine = r.filter((h) => h.who === "jimbot");
@@ -109,6 +131,7 @@ try {
   r = await say("@jimbot anything about bicycles now?");
   ok(r.some((h) => h.who === "jimbot" && /approved=true/.test(h.text)), "once Jim approves it, it reaches the model without a restart");
 } finally {
+  try { bob?.disconnect(); } catch {}
   try { driver.disconnect(); } catch {}
   try { wss.close(); } catch {}
   rmSync(dir, { recursive: true, force: true });

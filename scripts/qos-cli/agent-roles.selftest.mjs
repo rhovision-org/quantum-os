@@ -17,6 +17,10 @@ ok(/REMEMBER:/.test(ann.persona) && ann.visitorMemory, "what visitors say goes t
 ok(!/Jim|QLF|jimscarver/.test(ann.persona), "none of Jim's own details leak into another person's bot");
 ok(ann.sourceLabel === "person-story" && /<person-story>/.test(ann.persona), "the story is fenced as data under its own label");
 ok(Array.isArray(ann.source) && ann.source.length === 0, "no default source: only what --source names");
+ok(/alone with one person, you answer their messages directly/.test(ann.persona) && /\/ann ask <question>/.test(ann.persona) && /@annbot/.test(ann.persona),
+  "the persona states the one-person room rule with its own command and name");
+ok(/alone with one person, you answer their messages directly/.test(ROLES.jim.persona) && /\/jim ask <question>/.test(ROLES.jim.persona),
+  "the jim persona states the one-person room rule");
 const b = personRole({ person: "Ann Smith", cmd: "annie", name: "Annie's bot" });
 ok(b.cmd === "annie" && b.name === "Annie's bot", "--cmd and --name override the defaults");
 ok(throws(() => personRole({}), /--person/), "no person, no bot");
