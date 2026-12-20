@@ -72,9 +72,13 @@ qualification remain open.
 The Simple consent card offers **publish / recover decision** to the proposer
 holding the linked evidence. This candidate uses the existing RhoGov
 Channel/2 contract, not a synthetic Issue/4 vote or charter ratification.
-The browser requires an existing local key and explicitly configured
-Playground Channel/2 URI. It does not install a contract, choose a registry
-URI silently or change the configured node. The fixed target is the
+The browser requires an existing local key. The Channel/2 URI is the one
+configured with `/channel chain use <uri>` when there is one; otherwise it is
+RhoGov's published Playground pin (`playground-decisions.json`, see RhoGov
+`docs/decision-records.md`), used only when its endpoint, network, shard and
+`genesisBlockHash` match what the node itself just reported. A pin from before
+a Playground reset is refused with the reason, never written to. The browser
+does not install a contract or change the configured node. The fixed target is the
 Playground, with D-1 chain identity and deploy admission checks.
 
 One deploy opens a round-specific public channel, posts the exact canonical
@@ -92,7 +96,8 @@ is the consent round, not the wallet, chain or optional forecast variant.
 A lost response is not permission to resend. A submission receipt is not
 proof of execution, content read-back or finality. Native qualification,
 actual contract identity, cost calibration, recovery/read-back, and the
-hosted Playground configuration remain open. The Channel/2 route is a
+hosted Playground configuration remain open (the pin names a contract RhoGov
+installed; it is not a qualification of it). The Channel/2 route is a
 candidate integration choice for review, not an approved change to the
 RhoGov decision/charter policy or an A3 completion claim.
 

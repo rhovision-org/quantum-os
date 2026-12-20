@@ -119,6 +119,13 @@ function publicationFixture(e,store){
   const locks={request:(_key,cb)=>{const next=tail.then(cb);tail=next.catch(()=>{});return next;}};
   globalThis.fetch=async(url,opts={})=>{
     const u=new URL(url);
+    if(u.origin==="https://rhovision-org.github.io"){
+      assert.equal(u.pathname,"/rhogov/playground-decisions.json");
+      assert.equal(opts.redirect,"error");
+      return Response.json({schema:"rhogov.decision-registry/v1",endpoint:"https://playground.rhobot.net",
+        networkId:"playground",shardId:"/playground",genesisBlockHash:mode==="stale-pin"?"cd".repeat(32):genesis,
+        channels:"rho:id:pinned"});
+    }
     assert.equal(u.origin,"https://playground.rhobot.net");
     const current=mode==="reset"?"cd".repeat(32):genesis;
     switch(u.pathname){
@@ -194,6 +201,19 @@ test("target changes, existing channel, absent lock and persistence failure refu
     await assert.rejects(submitTrialPublication(t,e,pubConfig,()=>false,s,f.locks),/changed/);
     await assert.rejects(submitTrialPublication(t,e,pubConfig,()=>true,s,{}),/Web Locks/);
     await assert.rejects(submitTrialPublication(t,e,pubConfig,()=>true,{getItem:()=>null,setItem:()=>{}},f.locks),/not persisted/);
+    assert.equal(f.posts(),0);
+  }finally{f.restore();}
+});
+test("no configured Channel/2 URI uses RhoGov's pin only for the live genesis",async()=>{
+  const s=store(),src=source(s,undefined),{c,id}=closure(s,src),e=buildLinkedDecisionEvidence(c,id,s);
+  const f=publicationFixture(e,s),unpinned={...pubConfig,channels:undefined};
+  try{
+    const t=await prepareTrialPublication(e,unpinned);
+    assert.equal(t.channelUri,"rho:id:pinned");
+    f.mode("stale-pin");
+    await assert.rejects(prepareTrialPublication(e,unpinned),/reset after RhoGov/);
+    f.mode("ok");
+    assert.equal((await prepareTrialPublication(e,pubConfig)).channelUri,"rho:id:fixture");
     assert.equal(f.posts(),0);
   }finally{f.restore();}
 });
