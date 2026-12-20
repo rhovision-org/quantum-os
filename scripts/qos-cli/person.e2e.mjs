@@ -67,8 +67,10 @@ try {
   driver.broadcast({ kind: "name", name: "Bob" });
   await sleep(3_500);
 
+  // One person alone in the room: an unaddressed message is for the bot.
   let r = await say("Nice weather today.");
-  ok(!r.length, "an unaddressed remark gets no reply");
+  ok(r.some((h) => h.who === "annbot" && /^stub /.test(h.text)), "alone with one person, an unaddressed message is answered");
+  await sleep(6_500);   // ask cooldown
 
   r = await say("@annbot what did you do as a child?");
   const mine = r.filter((h) => h.who === "annbot");

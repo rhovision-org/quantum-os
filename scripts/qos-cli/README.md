@@ -429,7 +429,9 @@ repo read with the token in `QOS_SOURCE_TOKEN`, which is sent to GitHub hosts on
 a bot whenever asked, states life facts only from the source, never promises,
 votes or pays on Jim's behalf, and — with no readable source — says it knows
 nothing of his life rather than guessing. It introduces itself once and then speaks
-only when addressed (`/jim ask …`, `@jimbot …`, `/ask`), and with `--ai` every
+only when addressed (`/jim ask …`, `@jimbot …`, `/ask`) — except that while one
+person is alone with it, it answers their messages without being addressed, and says
+so once when a second person joins — and with `--ai` every
 question goes to the model in his voice rather than the canned FAQ. **What visitors
 tell it about Jim** (`/jim remember …`, or a memory shared in conversation, which the
 model marks with a private `REMEMBER:` line) goes onto a review list in

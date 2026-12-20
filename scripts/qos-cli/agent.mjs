@@ -820,7 +820,6 @@ export async function run(args) {
   // server lists but that hasn't announced yet counts as a person, so "alone"
   // errs toward staying quiet.
   const humansHere = () => [...new Set([...present, ...(peer?.roster ?? [])])].filter((id) => !isAgentPeer(id));
-  const QUESTION_RE = /\?|^\s*(who|what|when|where|why|how|which|whose|whom|is|are|am|was|were|do|does|did|can|could|would|will|should|shall|may|might|have|has|had|tell me|explain|describe)\b/i;
   let lastHumanCount = 0;
   // One person chatting alone with the agent → a second one identifies: say
   // once that it now answers only when addressed. Counts only peers that have
@@ -1423,8 +1422,8 @@ export async function run(args) {
         for (const id of mctx.others) if (!isAgentPeer(id)) invitedAt.set(id, Date.now());
         if (mctx.toMe) attendTo(from, mctx);
         else if (role.answerWhenAlone && !muted && !isAgentPeer(from) && !mctx.others.length && !mctx.ambiguous.length
-          && humansHere().length === 1 && QUESTION_RE.test(String(d.text ?? "")))
-          attendTo(from, { ...mctx, rest: String(d.text).trim() });   // alone with me: an unaddressed question is for me
+          && humansHere().length === 1)
+          attendTo(from, { ...mctx, rest: String(d.text).trim() });   // alone with me: an unaddressed message is for me
         // collect normal chat into an active chaired deliberation (skip agents + slash-commands)
         if (chairCurrent() && !isAgentPeer(from)) {
           const txt = String(d.text ?? "");
