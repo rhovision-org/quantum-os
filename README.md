@@ -2,7 +2,7 @@
 
 > **The rhovision vision: decentralized collective intelligence, so that humanity acts with collective intelligence rather than collective stupidity.** QuantumOS is where groups put that into practice.
 >
-> **Autonomy is the key.** You own your identity, your story, your room and your vote; the collective is what forms between members who stay themselves. Joining it takes five moves: **make your bot**, **open your room**, **invite people**, **form groups**, and **query your groups** ([MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md#the-path-into-the-collective)). The last four happen here. Every RhoVision repository is listed under [Part of the RhoVision collective intelligence](#part-of-the-rhovision-collective-intelligence).
+> **Autonomy is the key.** You own your identity, your story, your room and your vote; the collective is what forms between members who stay themselves. **Trust is built, not assumed:** members vouch for each other, and those ratings form trust networks that weigh what each one says. **There is anonymity in numbers:** what a group shares outward is counts, statistics and results, not who said what. Joining it takes five moves: **make your bot**, **open your room**, **invite people**, **form groups**, and **query your groups** ([MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md#the-path-into-the-collective)). The last four happen here. Every RhoVision repository is listed under [Part of the RhoVision collective intelligence](#part-of-the-rhovision-collective-intelligence).
 >
 > **Trials first: help your group make better decisions.** We are starting decision trials on the Playground now. See [Trials: testing collective intelligence](docs/trials.md) and the [trials gate (#420)](https://github.com/rhovision-org/quantum-os/issues/420) for what is ready, what is next, and how a group can take part.
 
@@ -280,7 +280,7 @@ label. A doc PR that adds a design must land it here, not in the sections above
 RhoVision's vision is collective intelligence: autonomous people, and the bots that speak for them,
 thinking and deciding together with no central server, so that a group is smarter than any one of its
 members. **Autonomy is the key.** You own your identity, your story, your room and your vote; the
-collective is what forms between members who stay themselves. Joining it takes five moves:
+collective is what forms between members who stay themselves. **Trust is built, not assumed:** members vouch for each other, and those ratings form trust networks that weigh what each one says. **There is anonymity in numbers:** what a group shares outward is counts, statistics and results, not who said what. Joining it takes five moves:
 **make your bot**, **open your room**, **invite people**, **form groups**, and **query your groups**.
 [MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md#the-path-into-the-collective) walks through all five, starting with the bot.
 
