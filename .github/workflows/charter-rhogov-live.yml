@@ -8,6 +8,8 @@ on:
       - "packages/browser/src/charter-chain.js"
       - "packages/browser/src/charter-rhogov.js"
       - "packages/browser/src/charter-deploy.js"
+      - "packages/browser/src/charter-opening-plan.js"
+      - "packages/browser/src/charter-protocol-v2.js"
       - "packages/browser/src/charter-block-evidence.js"
       - "packages/browser/src/app.ts"
       - "packages/browser/test/charter-deploy.test.mjs"
@@ -26,6 +28,7 @@ on:
       - "contract/check-charter-policy.mjs"
       - "contract/success-charter-1-vector.json"
       - "contract/success-charter-1-negative-vector.json"
+      - "contract/success-charter-2-vector.json"
       - ".github/workflows/charter-rhogov-live.yml"
   workflow_dispatch:
 
@@ -118,12 +121,17 @@ jobs:
 
 
   d1-disposable-recovery:
-    name: "Pinned D-1 charter module: lost response and receipt recovery"
+    name: "${{ matrix.charter == 'v1' && 'Pinned D-1 charter module: lost response and receipt recovery' || 'Pinned D-1 signed V2 charter: lost response and receipt recovery' }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        charter: [v1, v2]
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -135,7 +143,10 @@ jobs:
         with:
           node-version: 22
       - name: Install build and JavaScript prerequisites
+        env:
+          QOS_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
+          test "$(git rev-parse HEAD)" = "$QOS_EXPECTED_HEAD"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
           curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
@@ -150,11 +161,12 @@ jobs:
       - name: Run isolated D-1 recovery qualification
         env:
           QOS_RNODE_DATA: ${{ runner.temp }}/qos291-d1-localnet
+          QOS_D1_CHARTER_VERSION: ${{ matrix.charter }}
           QOS_291_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           export RNODE="$(bash scripts/localnet/build-rhogov-node.sh)"
-          export QOS_D1_SOURCE=2f762a949f612030a23e837ea4627927fe0e5173
+          export QOS_D1_SOURCE=f2806bdd028259135a90d52fc80eda35b7446709
           export QOS_D1_BINARY_SHA256="$(sha256sum "$RNODE" | cut -d' ' -f1)"
           bash scripts/localnet/run-node.sh --rhogov --fresh > "$RUNNER_TEMP/qos291-d1-node.private.log" 2>&1 &
           pid=$!
@@ -177,7 +189,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: qos291-d1-recovery-evidence
+          name: ${{ matrix.charter == 'v1' && 'qos291-d1-recovery-evidence' || 'qos291-v2-d1-recovery-evidence' }}
           path: |
             qos291-d1-recovery.json
             qos291-d1-recovery.SHA256SUMS

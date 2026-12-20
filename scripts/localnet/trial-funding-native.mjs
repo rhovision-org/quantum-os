@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { prepareTrialFunding, prepareTrialFundingInspection, requestInitialTrialFunding,
   readTrialFunding, inspectTrialFunding, inspectTrialBalance, TRIAL_NODE } from "../../packages/browser/src/trial-funding.js";
 
-const pin = "2f762a949f612030a23e837ea4627927fe0e5173";
+const pin = "f2806bdd028259135a90d52fc80eda35b7446709";
 const loop = "http://127.0.0.1:40403";
 assert.equal(process.env.GITHUB_ACTIONS,"true");
 assert.equal(process.env.QOS_D1_SOURCE,pin);

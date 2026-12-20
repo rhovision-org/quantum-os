@@ -45,50 +45,82 @@ export function parseSpec(raw) {
 }
 
 // ---- tallies (ports of packages/browser/src/polls.ts, plus weights) ----
-export function tallyApproval(options, ballots, weights = {}) {
-  const w = (p) => (weights[p] ?? 1);
+// Kept behaviourally identical to polls.ts: clean/dedupe options by id, skip
+// empty/zero-weight ballots, deterministic IRV tie-break by smallest option id.
+// `weights` is null for one-person-one-vote; a map yields weight 0 for a peer
+// not present in it (matching polls.ts's weighted tally).
+const cleanChoices = (choices, valid) => {
+  const seen = new Set();
+  const out = [];
+  for (const id of choices || []) {
+    if (valid.has(id) && !seen.has(id)) { seen.add(id); out.push(id); }
+  }
+  return out;
+};
+
+export function tallyApproval(options, ballots, weights = null) {
+  const valid = new Set(options.map((o) => o.id));
+  const weight = (peer) => (weights ? (weights[peer] ?? 0) : 1);
   const counts = Object.fromEntries(options.map((o) => [o.id, 0]));
   let total = 0;
-  for (const [peer, choices] of Object.entries(ballots)) {
-    total += w(peer);
-    for (const c of choices) if (c in counts) counts[c] += w(peer);
+  for (const [peer, choices] of Object.entries(ballots || {})) {
+    const clean = cleanChoices(choices, valid);
+    if (clean.length === 0) continue;
+    const w = weight(peer);
+    if (w <= 0) continue;
+    for (const id of clean) counts[id] += w;
+    total += w;
   }
-  const max = Math.max(0, ...Object.values(counts));
-  const winners = options.filter((o) => counts[o.id] === max && max > 0).map((o) => o.id);
+  let max = 0;
+  for (const o of options) if (counts[o.id] > max) max = counts[o.id];
+  const winners = max > 0 ? options.filter((o) => counts[o.id] === max).map((o) => o.id) : [];
   return { method: "approval", counts, winners, totalBallots: total };
 }
 
-export function tallyRanked(options, ballots, weights = {}) {
-  const w = (p) => (weights[p] ?? 1);
-  const ids = new Set(options.map((o) => o.id));
-  let live = new Set(ids);
+export function tallyRanked(options, ballots, weights = null) {
+  const valid = new Set(options.map((o) => o.id));
+  const ids = options.map((o) => o.id);
+  const weight = (peer) => (weights ? (weights[peer] ?? 0) : 1);
+  const parsed = Object.entries(ballots || {})
+    .map(([peer, b]) => ({ ranks: cleanChoices(b, valid), w: weight(peer) }))
+    .filter((x) => x.ranks.length > 0 && x.w > 0);
+  const total = parsed.reduce((s, x) => s + x.w, 0);
+  const eliminated = new Set();
   const rounds = [];
-  const total = Object.keys(ballots).reduce((s, p) => s + w(p), 0);
-  for (let r = 0; r < options.length + 1; r++) {
-    const counts = Object.fromEntries([...live].map((id) => [id, 0]));
+  for (let guard = 0; guard <= ids.length; guard++) {
+    const counts = {};
+    for (const id of ids) counts[id] = 0;
     let exhausted = 0;
-    for (const [peer, order] of Object.entries(ballots)) {
-      const first = (order || []).find((c) => live.has(c));
-      if (first === undefined) exhausted += w(peer); else counts[first] += w(peer);
+    for (const b of parsed) {
+      const top = b.ranks.find((id) => !eliminated.has(id));
+      if (top === undefined) exhausted += b.w;
+      else counts[top] += b.w;
     }
-    const active = total - exhausted;
-    const sorted = [...live].sort((x, y) => counts[y] - counts[x]);
-    if (!sorted.length) { rounds.push({ counts, eliminated: null, exhausted }); break; }
-    if (counts[sorted[0]] > active / 2 || live.size === 1) {
-      rounds.push({ counts, eliminated: null, exhausted });
-      return { method: "ranked", rounds, winners: [sorted[0]], totalBallots: total };
+    const continuing = total - exhausted;
+    const display = {};
+    for (const id of ids) display[id] = eliminated.has(id) ? -1 : counts[id];
+    const nonElim = ids.filter((id) => !eliminated.has(id));
+    let leaderCount = -1;
+    for (const id of nonElim) if (counts[id] > leaderCount) leaderCount = counts[id];
+    if (continuing === 0) {
+      rounds.push({ counts: display, eliminated: null, exhausted });
+      return { method: "ranked", rounds, winners: [], totalBallots: total };
     }
-    const min = Math.min(...sorted.map((id) => counts[id]));
-    const losers = sorted.filter((id) => counts[id] === min);
-    if (losers.length === live.size) {                    // all tied
-      rounds.push({ counts, eliminated: null, exhausted });
-      return { method: "ranked", rounds, winners: [...live], totalBallots: total };
+    if (leaderCount * 2 > continuing) {
+      rounds.push({ counts: display, eliminated: null, exhausted });
+      return { method: "ranked", rounds, winners: nonElim.filter((id) => counts[id] === leaderCount), totalBallots: total };
     }
-    const elim = losers[losers.length - 1];
-    rounds.push({ counts, eliminated: elim, exhausted });
-    live.delete(elim);
+    if (nonElim.length <= 1) {
+      rounds.push({ counts: display, eliminated: null, exhausted });
+      return { method: "ranked", rounds, winners: nonElim, totalBallots: total };
+    }
+    let minCount = Infinity;
+    for (const id of nonElim) if (counts[id] < minCount) minCount = counts[id];
+    const victim = nonElim.filter((id) => counts[id] === minCount).sort()[0];
+    eliminated.add(victim);
+    rounds.push({ counts: display, eliminated: victim, exhausted });
   }
-  return { method: "ranked", rounds, winners: [...live], totalBallots: total };
+  return { method: "ranked", rounds, winners: [], totalBallots: total };
 }
 
 /** Trust weights from a persisted groups.json (the memory carrier's), if any group
@@ -168,7 +200,7 @@ export function materialize(eventsPath, header, { nameOf = (p) => p, weights = n
     const raw = p.method === "ranked" ? tallyRanked(p.options, latest) : tallyApproval(p.options, latest);
     const weighted = weights ? (p.method === "ranked" ? tallyRanked(p.options, latest, weights) : tallyApproval(p.options, latest, weights)) : null;
     const optText = (id) => p.options.find((o) => o.id === id)?.text ?? id;
-    return { ...p, finalBallots: latest, tally: { raw, weighted, weights: weights ? Object.fromEntries(Object.keys(latest).map((k) => [k, weights[k] ?? 1])) : null,
+    return { ...p, finalBallots: latest, tally: { raw, weighted, weights: weights ? Object.fromEntries(Object.keys(latest).map((k) => [k, weights[k] ?? 0])) : null,
       winners: raw.winners.map(optText), winnersWeighted: weighted ? weighted.winners.map(optText) : null } };
   });
   const estimateRecords = [...estimates.values()].map((e) => {

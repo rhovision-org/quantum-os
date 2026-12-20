@@ -171,18 +171,37 @@ function validateInput(input: SuccessCharterInput): string[] {
   return errors;
 }
 
+/** Validate and project a canonical v1 body for the versioned charter reader. */
+export function projectLegacySuccessCharterBody(value: unknown) {
+  if (!isRecord(value) || value.schema !== SUCCESS_CHARTER_SCHEMA ||
+      value.version !== SUCCESS_CHARTER_VERSION)
+    throw new Error("expected a canonical success-charter/1 body");
+  const input = value as unknown as SuccessCharterInput;
+  const errors = validateInput(input);
+  if (errors.length) throw new Error("invalid charter content: " + errors.join("; "));
+  const projected = normalize(input);
+  if (canonicalJson(value) !== canonicalJson(projected))
+    throw new Error("charter content is not the canonical schema projection");
+  return projected;
+}
+
 /** Hash the canonical content, excluding the hash itself and signatures. */
 export async function successCharterHash(input: Omit<SuccessCharter, "charterHash" | "signatures">): Promise<string> {
   return sha256Hex(canonicalJson(input));
+}
+
+/** Validate common input without creating a legacy hash or reference. */
+export function projectCharterInput(input: SuccessCharterInput) {
+  const errors = validateInput(input);
+  if (errors.length) throw new Error(`invalid success charter: ${errors.join("; ")}`);
+  return normalize(input);
 }
 
 export async function buildSuccessCharter(
   input: SuccessCharterInput,
   signatures: string[] = [],
 ): Promise<SuccessCharter> {
-  const errors = validateInput(input);
-  if (errors.length) throw new Error(`invalid success charter: ${errors.join("; ")}`);
-  const content = normalize(input);
+  const content = projectCharterInput(input);
   const charterHash = await successCharterHash(content);
   return { ...content, charterHash, signatures: signatures.map((s) => String(s).trim()).filter(Boolean) };
 }

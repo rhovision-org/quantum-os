@@ -5,6 +5,9 @@ pkg/
 packages/zfa-core-wasm/
 *.wasm
 .DS_Store
+# Playwright UX suite artifacts
+test-results/
+playwright-report/
 
 # localnet helper deps (installed with its own npm install, like scripts/qos-cli)
 scripts/localnet/node_modules/

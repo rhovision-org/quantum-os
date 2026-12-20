@@ -6,7 +6,7 @@ import { charterProposalId, charterIssueTitle, parseCharterIssueTitle,
          revAddressFromPublicKey, signCharterAuthorization,
          verifyCharterAuthorizations, inspectCharterIssue, canonicalJson
        } from "../src/charter-chain.js";
-import { readCharterStatus, readCharterStatusByHash, readCharterIssue, submitCharter, decodeRhoExpr, readCharterOpeningReceipt } from "../src/charter-rhogov.js";
+import { submitCharter, readCharterStatus, readCharterStatusByHash, readCharterIssue, submitLegacyLoopbackFixture, decodeRhoExpr, readCharterOpeningReceipt } from "../src/charter-rhogov.js";
 import { revAddressOf } from "../../../scripts/qos-cli/rholang-client.mjs";
 import { sha256 } from "@noble/hashes/sha2.js";
 const fixture=JSON.parse(readFileSync(new URL("../../../contract/success-charter-1-vector.json",import.meta.url),"utf8"));
@@ -26,6 +26,9 @@ assert.equal(charterProposalId(hash),fixture.proposalId);
 const title=charterIssueTitle(charter);
 assert(title.startsWith("qos/success-charter/1:"));
 assert.deepEqual(parseCharterIssueTitle(title),charter);
+const unsupportedPolicy = { ...charter, charterRule: { id: "simple-majority", version: 1, settings: {} } };
+assert.throws(() => charterIssueTitle(unsupportedPolicy), /explicit charterRule requires a versioned charter reference/);
+assert.throws(() => opening(unsupportedPolicy, [members[0].revAddr]), /explicit charterRule requires a versioned charter reference/);
 const plan = opening(charter, [members[0].revAddr]);
 const stored={gid:input.group.id,title:plan.title,mode:"approval",options:plan.options,
   voters:{[members[0].revAddr]:true}, guests:{}, status:"open",ballots:{},results:{}};
@@ -63,6 +66,8 @@ assert.equal(trustBoundary.CHARTER_AUTHORIZATION_TRUST.pollRatification, "not-in
 const originalFetch = globalThis.fetch;
 const fakeNode = "http://127.0.0.1:40403";
 const fakeUri = "rho:id:fixture";
+await assert.rejects(submitCharter(fakeNode, fakeUri, charter, () => assert.fail("V1 write")), /read-only/);
+await assert.rejects(submitLegacyLoopbackFixture("https://example.invalid", fakeUri, charter, () => assert.fail("nonlocal write")), /loopback/);
 const blockA = "a".repeat(64), blockB = "b".repeat(64);
 const calls = [];
 let mode = "moving";
@@ -130,7 +135,7 @@ try {
   globalThis.fetch=async()=>{reads++;throw Error("unexpected network");};
   for(const bad of invalid) {
     assert.throws(()=>charterIssueTitle(bad),/MISMATCH|forbidden|signature/);
-    await assert.rejects(submitCharter(fakeNode,fakeUri,bad,async()=>{writes++;}),/MISMATCH|forbidden|signature/);
+    await assert.rejects(submitLegacyLoopbackFixture(fakeNode,fakeUri,bad,async()=>{writes++;}),/MISMATCH|forbidden|signature/);
   }
   assert.equal(reads,0);assert.equal(writes,0);
   globalThis.fetch=async(url,opts)=>{
@@ -156,7 +161,7 @@ try {
     }]});
     return Response.json({block:{blockHash:blockA},expr:term.includes('"issues"') ? [[]] : []});
   };
-  await assert.rejects(submitCharter(fakeNode,fakeUri,charter,async()=>{ attempts++; },rollPreview),
+  await assert.rejects(submitLegacyLoopbackFixture(fakeNode,fakeUri,charter,async()=>{ attempts++; },rollPreview),
     /electorate or admin changed/);
   assert.equal(attempts,0);
 } finally {globalThis.fetch=originalFetch;}
@@ -229,16 +234,16 @@ try {
   receiptMode="missingBlock";
   await assert.rejects(readCharterIssue(fakeNode,fakeUri,hash),/response block/);
   receiptMode="opened";opened=false;
-  const bound=await submitCharter(fakeNode,fakeUri,charter,async()=>{
+  const bound=await submitLegacyLoopbackFixture(fakeNode,fakeUri,charter,async()=>{
     submittedOnce++;opened=true;return {ok:true,sig:deploySig};
   },{groupUri:refsFixture.group,wallet:opener,voters:plan.voters});
   assert.equal(bound.openingEvidence,"reported-opened");
   assert.equal(bound.status,"pending");
   assert.equal(submittedOnce,1);
-  const existing=await submitCharter(fakeNode,fakeUri,charter,async()=>assert.fail("repeat submitted"));
+  const existing=await submitLegacyLoopbackFixture(fakeNode,fakeUri,charter,async()=>assert.fail("repeat submitted"));
   assert.equal(existing.openingEvidence,"unverified");assert.equal(existing.submitted,false);
   receiptMode="unsupported";opened=false;
-  const legacy=await submitCharter(fakeNode,fakeUri,charter,async()=>{
+  const legacy=await submitLegacyLoopbackFixture(fakeNode,fakeUri,charter,async()=>{
     submittedOnce++;opened=true;return {ok:true,sig:deploySig};
   },{groupUri:refsFixture.group,wallet:opener,voters:plan.voters});
   assert.equal(legacy.status,"pending");assert.equal(legacy.openingEvidence,"unverified");

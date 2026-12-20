@@ -2,8 +2,8 @@
 # Print the path to the pinned D-1 HTTP fixture. Build output goes to stderr.
 set -euo pipefail
 
-# Rholo dev merge of #727, the genesis-bound HTTP deploy fix.
-revision=2f762a949f612030a23e837ea4627927fe0e5173
+# Rholo dev merge of #774 (128 KiB deploy term), including #727's genesis-bound HTTP deploy fix.
+revision=f2806bdd028259135a90d52fc80eda35b7446709
 cache="${QOS_RNODE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/quantum-os/rhogov-rnode}"
 binary="${RNODE:-$cache/$revision/rnode}"
 

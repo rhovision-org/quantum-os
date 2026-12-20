@@ -2,17 +2,15 @@
 
 The [identity boundary](success-charter-identity-boundary.md) describes the relationship between room identity and the chain signer.
 
-`success-charter/1` is the canonical artifact for the **required** handoff from a
-ratified QuantumOS group charter to RhoGov/Rholo. The builder and validator live
-in `packages/browser/src/success-charter.ts` and are pure: no DOM, storage,
-network, or chain write.
+New browser proposals use `success-charter/2`. The signed artifact includes the
+rule identifier, version and settings. The default preset is `simple-majority`
+with no turnout requirement. Read-back uses the signed rule even if the preset
+later changes. The local approval poll and group-admin checks still apply.
+Existing `qos/charter-ref/1:` references remain readable. V1 publication is
+disabled in the browser and public submission API. Historical compatibility
+tests use a separate loopback-only fixture. See [#291](https://github.com/rhovision-org/quantum-os/issues/291).
 
-The chain submission and status query are tracked in
-[#291](https://github.com/rhovision-org/quantum-os/issues/291). This document
-defines the artifact and the lifecycle; it does not claim the on-chain half is
-implemented yet.
-
-## Shape
+## Legacy V1 shape for historical reads
 
 ```json
 {
@@ -59,17 +57,19 @@ implemented yet.
 A draft may be unsigned for preview. A handoff must be signed and authorized by
 the group decision.
 
-## Required lifecycle
+## Handoff lifecycle
 
 1. The group ratifies the charter through `/gov` + `/poll`/`/vote`.
 2. The decision is recorded with `/lemma`; ids/hashes are captured.
-3. The group builds `success-charter/1` and previews the exact payload.
-4. An authorized member triggers the handoff; signing uses the existing dyncap
-   identity.
-5. The handoff submits through the existing RhoGov/Rholo path with the charter
-   hash as the idempotency key.
-6. The group records the proposal id + charter hash.
-7. A read-only status query returns `pending | approved | rejected | unknown`.
+3. The group builds `success-charter/2` and previews the exact payload.
+4. The preview checks the existing admin wallet and binds its secp256k1
+   signature to the charter hash and the claimed room anchor. The anchor is
+   attribution, not a dyncap seed signature.
+5. After separate human confirmation, the handoff submits through the existing
+   RhoGov/Rholo path with the charter hash as the idempotency key.
+6. The group records the proposal id and charter hash after matching read-back.
+7. A read-only status query returns `pending | unknown`. A closed issue is not
+   charter ratification.
 
 Failure leaves the off-chain record intact and reports the error. There is no
 automatic re-handoff and no silent chain write.
@@ -79,8 +79,8 @@ automatic re-handoff and no silent chain write.
 - **Never export `cap:room:…`.** It is a bearer secret; use the group id/hash and
   a display label.
 - Personal goals, habits, and private notes are not part of the artifact.
-- The artifact is signed with the existing dyncap identity; group authorization
-  is the existing group decision, not a new root.
+- The existing REV wallet signs the charter authorization. Room attribution
+  does not prove dyncap seed possession or replace group authorization.
 - AI may draft or summarize a charter, but cannot sign or trigger the handoff.
 
 ## Status
@@ -113,11 +113,15 @@ synonyms) and approval must have a strict majority.
 ```text
 /gov issue list
 /gov chain charter prepare <closed-issue-id>
-/gov chain charter handoff
+/gov chain charter prepare <closed-issue-id> --rule majority-with-quorum --quorum 1/2
+/gov chain charter export-v2 <exact-preview-hash>
+/gov chain charter handoff-v2 <exact-preview-hash>
 /gov chain charter status [64-hex-charter-hash]
 ```
 
-`prepare` is read-only, showing exact signed JSON, its content hash,
+Choose one of the two preparation commands above. The first signs the default
+preset. The second signs an explicit quorum. Use `export-v2` for the exact signed JSON.
+The read-only preview shows the rule, content hash,
 Proposal ID, poll counts, target node and RhoGov Issue URI. It uses the
 signer's existing dyncap anchor and wallet, and validates the **secp256k1**
 wallet signature and its already published group REV address. The
@@ -126,7 +130,7 @@ preparation time; it is not by itself a cryptographic poll-close receipt.
 The current release requires at least one authorized admin wallet signer;
 full multi-party signing/independent council tally are separate promotion gates.
 
-`handoff` requires a separate human confirmation of **exact charter hash,
+`handoff-v2` requires a separate human confirmation of **exact charter hash,
 Proposal ID, node endpoint, Group/4 and Issue/4 contracts, wallet and
 configured phlo parameters**. The transient preview binds these values and
 the configured shard (the node still reports the actual deploy shard).
@@ -151,6 +155,12 @@ whether the observation could come from an unfinalized tip. **Do not**
 interpret an opener's `closed` or `proposed` result as independent
 multi-stakeholder approval/rejection; native tally + council policy
 verification is still required for those labels.
+
+### Reading a version 2 reference
+
+Status recognizes a version 2 reference without treating it as verified policy.
+A hash-only read reports the proposal as pending and the signed charter as
+unverified. It does not publish a version 2 charter or establish ratification.
 
 ### On-chain encoding
 
@@ -269,7 +279,7 @@ or a changed destination cannot pass this check. V1 receipts remain retained
 and block retries; they are not silently promoted to authenticated intent.
 
 The new separate CI job builds the pinned RhoGov D-1 fixture at
-`2f762a949f612030a23e837ea4627927fe0e5173`. It uses a fresh loopback node and
+`f2806bdd028259135a90d52fc80eda35b7446709`. It uses a fresh loopback node and
 throwaway fixture key, creates contracts and a group, persists the journal,
 drops the real accepted HTTP response, recreates the storage adapter,
 checks finalized inclusion and the exact signed opening, and asserts one
@@ -285,7 +295,7 @@ event. Ratification remains pending.
 
 ### Hash-bound inclusion and installation diagnostics
 
-Rholo source `2f762a949f612030a23e837ea4627927fe0e5173` defines
+Rholo source `f2806bdd028259135a90d52fc80eda35b7446709` defines
 `GET /api/v1/block/{hash}/raw` as the protobuf preimage used by
 `hash_block` (BLAKE2b-256 over `BlockMessageProto` with block hash zeroed
 and block signature cleared). The v2 receipt reader now requires this

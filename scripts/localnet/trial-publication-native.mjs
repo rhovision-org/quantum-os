@@ -13,7 +13,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const pin = "2f762a949f612030a23e837ea4627927fe0e5173";
+const pin = "f2806bdd028259135a90d52fc80eda35b7446709";
 const loop = "http://127.0.0.1:40403";
 const cap = /^[a-f0-9]{64}$/;
 const publicationDir = join(process.env.RUNNER_TEMP || "", "qos-a3-publication-native");

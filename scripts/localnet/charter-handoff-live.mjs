@@ -11,7 +11,7 @@ import {
   charterProposalId, canonicalJson
 } from "../../packages/browser/src/charter-chain.js";
 import {
-  readRhoGovGroup, readCharterStatusByHash, submitCharter
+  readRhoGovGroup, readCharterStatusByHash, submitLegacyLoopbackFixture
 } from "../../packages/browser/src/charter-rhogov.js";
 import {
   DEFAULT_CONFIG, nodeStatus, revAddressOf, deployTerm
@@ -137,7 +137,7 @@ async function main() {
   if(absent.status!=="unknown" || absent.reason!=="not found") fail("pre-submission absence check failed");
   stage("read-before-write","PASS",{proposalId:report.proposalId});
 
-  const result=await submitCharter(nodeUrl,issueUri,charter,async(term)=>{
+  const result=await submitLegacyLoopbackFixture(nodeUrl,issueUri,charter,async(term)=>{
     const outcome=await deployTerm(cfg,term,{waitAttempts:0});
     if(!outcome?.ok||!outcome?.sig) return outcome;
     await pollDeploy(outcome.sig,"handoff-signed-open");
@@ -152,7 +152,7 @@ async function main() {
   report.readAt=result.readAt;
   report.proposalState=result.status;
   stage("immutable-onchain-read-back","PASS",{status:result.status,readAt:result.readAt});
-  const again=await submitCharter(nodeUrl,issueUri,charter,async()=>fail("idempotent retry submitted another deploy"));
+  const again=await submitLegacyLoopbackFixture(nodeUrl,issueUri,charter,async()=>fail("idempotent retry submitted another deploy"));
   if(again.submitted!==false || !again.idempotent) fail("repeat was not idempotent");
   stage("idempotency-no-second-deploy","PASS");
   const byHash=await readCharterStatusByHash(nodeUrl,issueUri,charterHash,groupId);
@@ -163,7 +163,7 @@ async function main() {
   const modified={...charter,group:{...charter.group,name:"tampered"}};
   let detected=false;
   try {
-    await submitCharter(nodeUrl,issueUri,modified,async()=>fail("tampered payload attempted a deploy"));
+    await submitLegacyLoopbackFixture(nodeUrl,issueUri,modified,async()=>fail("tampered payload attempted a deploy"));
   } catch(e) { detected=/MISMATCH|collision|noncanonical|invalid/.test(String(e)); }
   if(!detected) fail("tampered artifact did not fail closed");
   stage("tampered-artifact-rejected","PASS");

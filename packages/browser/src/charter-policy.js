@@ -31,7 +31,14 @@ function encode(hash, locator, signers, roll) {
   return title;
 }
 
+// A legacy artifact cannot promise settings that the /1 reference ignores.
+export function assertLegacyCharterPolicy(charter) {
+  if (Object.hasOwn(charter, "charterRule"))
+    throw new Error("explicit charterRule requires a versioned charter reference");
+}
+
 export function opening(charter, voters) {
+  assertLegacyCharterPolicy(charter);
   const {charterHash, signatures, ...body} = charter;
   if (digest(body) !== charterHash) throw new Error("CHAIN_CONTENT_HASH_MISMATCH");
   const roll = frozenRoll(voters);

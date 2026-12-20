@@ -19,7 +19,7 @@ node="$tmp/stub node"
   printf '#!%s\n' "$bash_bin"
   cat <<'STUB'
 if [[ "${1:-}" == --version ]]; then
-  printf '%s\n' "${MOCK_VERSION:-rnode 0.1.0 (2f762a949f612030a23e837ea4627927fe0e5173)}"
+  printf '%s\n' "${MOCK_VERSION:-rnode 0.1.0 (f2806bdd028259135a90d52fc80eda35b7446709)}"
 else
   printf '%s\n' "$@" > "$MOCK_LOG"
 fi

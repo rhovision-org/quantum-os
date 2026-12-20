@@ -61,7 +61,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$QOS_HEAD_SHA"
           export RNODE="$(bash scripts/localnet/build-rhogov-node.sh)"
-          export QOS_D1_SOURCE=2f762a949f612030a23e837ea4627927fe0e5173
+          export QOS_D1_SOURCE=f2806bdd028259135a90d52fc80eda35b7446709
           export QOS_D1_BINARY_SHA256="$(sha256sum "$RNODE" | cut -d' ' -f1)"
           bash scripts/localnet/run-node.sh --rhogov --fresh --trial-publication > a3-publication-node.log 2>&1 &
           pid=$!
@@ -76,6 +76,8 @@ jobs:
             sleep 2
           done
           test "$ready" = yes
+          curl -fsS --max-time 5 http://127.0.0.1:40403/api/v1/status |
+            jq -e --arg sha "$QOS_D1_SOURCE" '.version.node | endswith("(" + $sha + ")")' >/dev/null
           node scripts/localnet/trial-publication-native.mjs
           sha256sum -c a3-publication-native.SHA256SUMS
       - uses: actions/upload-artifact@v6

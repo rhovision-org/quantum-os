@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compile a separate offline example against unmodified, pinned runtime libraries.
 set -euo pipefail
-pin=2f762a949f612030a23e837ea4627927fe0e5173
+pin=f2806bdd028259135a90d52fc80eda35b7446709
 base=$(pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
