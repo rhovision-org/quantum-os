@@ -6,6 +6,7 @@ import { digest } from "./room-signatures.js";
 import { verifyLinkedDecisionEvidence, type LinkedDecisionEvidence } from "./trial-decision-link.js";
 import { charterDeployDigest, signCharterDeploy, readCharterPublicationIdentity, readCharterSigningIdentity } from "./charter-deploy.js";
 import { prepareTrialFunding, TRIAL_NODE } from "./trial-funding.js";
+import { trialChannelUri } from "./trial-channel-pin.js";
 import { revAddressFromPublicKey } from "./charter-chain.js";
 import { verifyRawDeploy } from "./charter-block-evidence.js";
 import { decodeRhoExpr } from "./charter-rhogov.js";
@@ -92,10 +93,12 @@ async function checkEmptyChannel(t:Target){
 }
 export async function prepareTrialPublication(e:LinkedDecisionEvidence,cfg:NodeConfig){
   const text=recordText(e);
-  if(!cfg.key||!HEX.test(cfg.key)||!cfg.channels||!URI.test(cfg.channels))
-    throw Error("Existing browser key and explicitly configured Playground Channel/2 URI required");
+  if(!cfg.key||!HEX.test(cfg.key)||(cfg.channels!==undefined&&cfg.channels!==""&&!URI.test(cfg.channels)))
+    throw Error("Existing browser key required, and a configured Channel/2 URI must be a rho:id: URI");
   const f=await prepareTrialFunding(pubOf(cfg.key));
-  const t:Target={...f,channelUri:cfg.channels,channelName:nameOf(e.consent.scope,e.consent.roundId),
+  // A configured URI wins; otherwise RhoGov's pin, only if it names this genesis.
+  const channelUri=await trialChannelUri(cfg.channels||undefined,f);
+  const t:Target={...f,channelUri,channelName:nameOf(e.consent.scope,e.consent.roundId),
     scope:e.consent.scope,roundId:e.consent.roundId,recordHash:e.recordHash,
     phloLimit:cfg.phloLimit,phloPrice:cfg.phloPrice,postBytes:enc.encode(rgov.channelText.encode(text)).length};
   targetValid(t,e);

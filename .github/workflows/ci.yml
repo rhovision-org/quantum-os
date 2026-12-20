@@ -365,6 +365,9 @@ jobs:
       - name: Simple trial funding boundary
         run: node --test packages/browser/test/trial-funding.test.mjs
 
+      - name: Playground decision registry pin
+        run: node --test packages/browser/test/trial-channel-pin.test.mjs
+
       - name: Success charter v2 known answers
         run: node contract/check-success-charter-v2.mjs ./packages/browser/src/charter-protocol-v2.js
 
