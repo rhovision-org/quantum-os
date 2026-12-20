@@ -206,6 +206,8 @@ node factorial-metrics.selftest.mjs          # accuracy vs tokens/calls, Wilson 
 node factorial-manifest.selftest.mjs         # frozen item bank/verifier manifest validation + digest
 ```
 
+See the [offline factorial pilot](../../docs/factorial-pilot.md) for scoring and coverage checks using synthetic data.
+
 The **listener controller** is a standalone reasoning harness around the existing Claude-backed
 advisor, not a new model client and not yet part of `agent.mjs`. It implements the full 2 × 2 × 2
 design: RAG vs listener-triggered memory, single vs multiple candidates, and model vs verifier-gated
