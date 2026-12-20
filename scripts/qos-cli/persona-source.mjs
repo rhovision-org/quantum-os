@@ -15,6 +15,15 @@ import path from "node:path";
 
 export const SOURCE_MAX_CHARS = 60_000;   // ≈15k tokens; MyStory.md is ~25k chars
 
+// A source in a PRIVATE GitHub repo (an unpublished story, say) is fetched with
+// the token in QOS_SOURCE_TOKEN — sent only to GitHub's own hosts, never to any
+// other URL, so a source list that names some other site cannot collect it.
+const GITHUB_HOSTS = new Set(["raw.githubusercontent.com", "api.github.com", "github.com"]);
+export function authHeaders(spec, token = process.env.QOS_SOURCE_TOKEN) {
+  if (!token) return {};
+  try { return GITHUB_HOSTS.has(new URL(spec).hostname) ? { Authorization: `token ${token}` } : {}; } catch { return {}; }
+}
+
 /**
  * Load a persona source. `spec` is a file path or an http(s) URL.
  * Returns { text, from: "file"|"url"|"cache", truncated } or null.
@@ -27,12 +36,13 @@ export async function loadPersonaSource(spec, { cacheFile = null, fetchImpl = gl
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), timeoutMs);
       try {
-        const r = await fetchImpl(spec, { signal: ctl.signal });
+        const r = await fetchImpl(spec, { signal: ctl.signal, headers: authHeaders(spec) });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         text = await r.text(); from = "url";
       } finally { clearTimeout(t); }
     } else {
-      text = fs.readFileSync(spec, "utf8"); from = "file";
+      const file = spec.startsWith("~/") ? path.join(process.env.HOME ?? "", spec.slice(2)) : spec;
+      text = fs.readFileSync(file, "utf8"); from = "file";
     }
   } catch (e) {
     log(`[persona] could not read ${spec}: ${e?.message ?? e}`);
@@ -99,6 +109,21 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv.includes("--
   });
   await ok("no source leaves the persona alone", async () => {
     assert.equal(personaWithSource("P", null), "P");
+  });
+  await ok("a private-repo token goes to GitHub only", async () => {
+    assert.deepEqual(authHeaders("https://raw.githubusercontent.com/a/b/main/s.md", "T"), { Authorization: "token T" });
+    assert.deepEqual(authHeaders("https://example.org/s.md", "T"), {});
+    assert.deepEqual(authHeaders("https://raw.githubusercontent.com.evil.org/s.md", "T"), {});
+    assert.deepEqual(authHeaders("/a/file.md", "T"), {});
+    assert.deepEqual(authHeaders("https://raw.githubusercontent.com/a/b/main/s.md", ""), {});
+    let seen;
+    await loadPersonaSource("https://example.org/s.md", { fetchImpl: async (_u, o) => { seen = o.headers; return { ok: true, text: async () => "x" }; } });
+    assert.ok(!seen?.Authorization || !process.env.QOS_SOURCE_TOKEN);
+  });
+  await ok("~/ means the home directory", async () => {
+    const home = process.env.HOME; process.env.HOME = dir;
+    try { fs.writeFileSync(path.join(dir, "h.md"), "home story"); assert.equal((await loadPersonaSource("~/h.md")).text, "home story"); }
+    finally { process.env.HOME = home; }
   });
   fs.rmSync(dir, { recursive: true, force: true });
   console.log(`persona-source: ${n} checks passed`);
