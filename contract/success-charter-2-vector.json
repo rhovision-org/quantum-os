@@ -1,0 +1,56 @@
+{
+  "record_type": "success-charter/2-cross-repo-known-answers",
+  "legacyCharterHash": "007425c05ecd576a47648a5400bacfa98cdebab5d610ed544f72e68936cd6f05",
+  "voters": [
+    "b",
+    "c",
+    "a"
+  ],
+  "rollDigest": "fa1844c2988ad15ab7b49e0ece09684500fad94df916859fb9a43ff85f5bb477",
+  "signerPublicKey": "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+  "cases": [
+    {
+      "rule": {
+        "id": "simple-majority",
+        "version": 1,
+        "settings": {}
+      },
+      "charterHash": "b52fc3dc8f8a1f4e631d8f1a0883b4fe83cc82c939c578f5782b4b7ad66401e8",
+      "fixtureSignature": "sc1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f:9e091ce0ee39516f6fc4281dfc6bce16c5c101d445f5b0185e1188559e9308f530282bb06c1261f38e9a717b3b4f6eddd5ead6f36f8ab7ad8dd7a7a9a0d2d7dc",
+      "locator": "urn:sha256:522dc5f24a4ce1aff525b23b37428a6744e94cb986d49998326204a6feedccb9",
+      "titleSha256": "16eb372b2e6e3ee5834531f9a4dedd7bdf08873c85dd549aad60ad5edba9f384"
+    },
+    {
+      "rule": {
+        "id": "majority-with-quorum",
+        "version": 1,
+        "settings": {
+          "quorum": {
+            "numerator": 1,
+            "denominator": 4
+          }
+        }
+      },
+      "charterHash": "369d353abc598257e9183d12479074ef4cd88874e667447df0e95c421d28ee67",
+      "fixtureSignature": "sc1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f:e227146f99ce740649bfbfa2938c467fa27a49c028a559c37135867b347091356fa4d29169e5b47353c90f9a821b168f534d9adbc853013d7313f99a3eee3364",
+      "locator": "urn:sha256:cf6599ace12d6aee59820025714b0016645d6b549d33c2a17b42c7adfdb02add",
+      "titleSha256": "bf914b922b5322bb62519d3c3414d956136f193d39c30651ba7e643c80198d68"
+    },
+    {
+      "rule": {
+        "id": "majority-with-quorum",
+        "version": 1,
+        "settings": {
+          "quorum": {
+            "numerator": 1,
+            "denominator": 2
+          }
+        }
+      },
+      "charterHash": "2c6fb5d0e09a0d7b16cbd51c2cf6120986697e63151b22f8194e794933aa7636",
+      "fixtureSignature": "sc1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f:22787385ba5c1e044a48aadd0bae04c8186e62e78ce3d6a726c6b1bfb6743e505a0865f8b31b640d73c19c628d109d6acd3d5e07c95d33a36045b3a0a0cf18c2",
+      "locator": "urn:sha256:ec26ce9b7419a72d82bec52ab308c32997e9d548309697817124e568ff5aa262",
+      "titleSha256": "0d80b482f5873e39ea2148904a582ad202816ab070201275cfa5f689ec061688"
+    }
+  ]
+}

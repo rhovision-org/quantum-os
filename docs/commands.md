@@ -6,7 +6,39 @@ route readers instead of listing everything (quantum-os#116). The short version 
 `packages/browser/src/app.ts` `handleCommand`, and [CLAUDE.md](../CLAUDE.md#slash-commands-appts-handlecommand)
 maps each command family to its module.
 
+**Charter handoff (#291)**
 
+After a closed approval poll, run `/gov chain charter prepare <closed-issue-id>`.
+The preview shows the signed V2 rule. Omitting `--rule` selects `simple-majority`
+with no turnout threshold. To override it, append
+`--rule majority-with-quorum --quorum 1/2`. The explicit `prepare-v2` form
+below requires a rule. Both commands create a preview without submitting it.
+Use `/gov chain charter status [hash]` for an existing V1 or V2 reference.
+See [success-charter.md](success-charter.md) for the Issue/4 protocol.
+
+**Explicit v2 charter handoff (no policy activation):**
+
+```text
+/gov chain charter prepare-v2 <closed-issue-id> --rule simple-majority
+/gov chain charter prepare-v2 <closed-issue-id> --rule majority-with-quorum --quorum <n>/<d>
+/gov chain charter export-v2 <exact-64-hex-hash-from-preview>
+/gov chain charter handoff-v2 <exact-64-hex-hash-from-preview>
+/gov chain charter status <exact-64-hex-hash-from-preview>
+```
+
+The preview uses the existing closed approval poll, wallet and group-admin
+checks and shows the exact signed rule. That local poll is a publication
+prerequisite, not a test of the selected on-chain rule. Before submitting, use
+`export-v2` to download the exact canonical signed artifact for a compatible
+RhoGov V2 preview. It is an artifact, not a deploy journal, receipt, or
+account backup. This local command does not send, broadcast, or consume the
+draft. Keep the file private unless you intend to share its charter contents.
+Nothing is submitted until the exact hash is explicitly supplied to
+`handoff-v2` and its versioned confirmation is accepted. The charged handoff archives the signed artifact and uses the
+existing durable journal, with no automatic retry or legacy fallback.
+Legacy references are read-only. The old `handoff` command cannot submit.
+Inspect `status` on an unknown outcome. Do not resubmit.
+A pending proposal does not activate policy, prove finality, or ratify itself.
 
 **Rholo integration (#601):** To install and use the browser, Signaling, and
 facilitator with a Rholo node, follow the

@@ -356,6 +356,27 @@ jobs:
       - name: Success charter test
         run: node packages/browser/test/success-charter.test.mjs
 
+      - name: Success charter v2 known answers
+        run: node contract/check-success-charter-v2.mjs ./packages/browser/src/charter-protocol-v2.js
+
+      - name: Success charter v2 wallet consumer
+        run: node packages/browser/test/charter-v2-consumer.test.mjs
+
+      - name: Versioned charter opening plan
+        run: node packages/browser/test/charter-opening-plan.test.mjs
+
+      - name: Explicit charter policy preview
+        run: node packages/browser/test/charter-v2-preview.test.mjs
+
+      - name: Explicit signed charter v2 handoff UI
+        run: node --test packages/browser/test/charter-v2-app-handoff.test.mjs
+
+      - name: Signed charter v2 backend and receipt recovery
+        run: node packages/browser/test/charter-v2-backend.test.mjs
+
+      - name: Closed charter v2 audit uses the verified rule
+        run: node packages/browser/test/charter-vote-audit.test.mjs
+
       # The success recipes use only the shipped RhoQu subset. This also pins the
       # honest limits: parallel is sequential, $LAST_ID is not bound, and a raw
       # pipe ends a command.
