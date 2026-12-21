@@ -153,6 +153,9 @@ jobs:
       - name: Visitor memory selftest
         run: node scripts/qos-cli/visitor-memory.mjs --selftest
 
+      - name: Jimbot review selftest
+        run: node scripts/qos-cli/jimbot-review.mjs --selftest
+
       - name: Person bot role selftest
         run: node scripts/qos-cli/agent-roles.selftest.mjs
 
