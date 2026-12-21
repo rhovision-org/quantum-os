@@ -7556,7 +7556,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         });
         break;
       }
-      if (sub === "grant" || sub === "grants" || sub === "revoke") {
+      if (sub === "grant" || sub === "grants" || sub === "revoke" || sub === "update" || sub === "restart") {
         // Owner commands go to the agent as a DIRECT envelope carrying this
         // browser's owner capability — never as chat, which every peer sees.
         const owner = agentOwnerCap(false);
