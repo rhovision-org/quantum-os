@@ -9793,7 +9793,8 @@ async function connect(): Promise<void> {
         if (d.kind === "file-start") { attachments.fileStart(d); return; }
         if (d.kind === "file-chunk") { attachments.fileChunk(from, d); return; }
         if (d.kind === "call-start") {
-          addMessage("", `📞 ${peerLabel(from)} started a call — click Call to join`, "system");
+          if (isUiActive()) calls.peerStarted(from);
+          addMessage("", `📞 ${peerLabel(from)} started a call — click Join Call to join`, "system");
           return;
         }
         if (d.kind === "call-end") {
@@ -10655,6 +10656,7 @@ function initUx(): void {
             && (stuck.has(r.connection) || r.ice === "failed"))
           .map((r) => r.peerId);
       },
+      changed: () => paintCallButton(),
     },
     {
       bar:   document.getElementById("call-bar"),
@@ -13419,6 +13421,21 @@ function renderGroups(): void {
 
 /** Live calls. Built in init, once the toolbar elements exist. */
 let calls: Calls;
+
+/**
+ * The toolbar's Call button reads "Join Call" while someone else is in a call
+ * and you are not (including after you left one that is still going), and
+ * "Call" otherwise. The button is found by its data-action, which is fixed at
+ * mount ("call"), so relabelling it does not lose it.
+ */
+function paintCallButton(): void {
+  const btn = document.querySelector<HTMLButtonElement>('#actions-row [data-action="call"]');
+  const label = btn?.querySelector(".act-label");
+  if (!btn || !label) return;
+  const join = calls?.joinable() ?? false;
+  label.textContent = join ? "Join Call" : "Call";
+  btn.title = join ? "join the call that is already running" : "start or leave a call";
+}
 
 /** Screen recording. Built in init, once the toolbar button exists. */
 let recorder: Recorder;
