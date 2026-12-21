@@ -113,6 +113,7 @@ Options:
                      be. A source in a private GitHub repo is read with the
                      token in QOS_SOURCE_TOKEN (sent to GitHub hosts only).
   --add-source <s>   Like --source, but added to the role's default sources
+  --addressed-only   For a role that answers everyone (jim), answer only when addressed
                      instead of replacing them; repeatable.
   --fork-of <id>     Set by a fork grant when this agent is a copy started for
                      another room (fork-host.mjs). A copy gives no grants itself.
@@ -173,6 +174,7 @@ export function parseArgs(argv) {
     else if (x === "--about") a.about = argv[++i];
     else if (x === "--source") (a.sources ??= []).push(argv[++i]);
     else if (x === "--add-source") (a.addSources ??= []).push(argv[++i]);
+    else if (x === "--addressed-only") a.addressedOnly = true;
     else if (x === "--person") a.person = argv[++i];
     else if (x === "--cmd") a.cmd = argv[++i];
     else if (x === "--turn") a.turn = true;
@@ -243,6 +245,8 @@ export async function run(args) {
   } else role = resolveRole(roleKey);
   if (!role) { console.error(`[agent] unknown --role "${args.role}". Known: ${[...Object.keys(ROLES), PERSON_ROLE].join(", ")}`); process.exit(1); return; }
   const CMD = role.cmd;                                   // command prefix, e.g. "facil"
+  // Answer every visitor's message, not only when addressed (role.answerAll; --addressed-only turns it off).
+  const answerAll = !!role.answerAll && !args.addressedOnly;
   const ABOUT_URL = args.about ?? "https://github.com/rhovision-org/quantum-os/blob/main/MyRoom.md";
   const TAG = `[${CMD}]`;                                 // log tag
   const aliases = [...new Set([CMD, role.name])];         // command spellings, e.g. facil|facilitator
@@ -825,7 +829,7 @@ export async function run(args) {
   // once that it now answers only when addressed. Counts only peers that have
   // announced, so an agent still connecting isn't mistaken for a person.
   function checkCrowd() {
-    if (!role.answerWhenAlone) return;
+    if (!role.answerWhenAlone || answerAll) return;
     const n = humansHere().filter((id) => peerNames.has(id)).length;
     if (lastHumanCount === 1 && n >= 2 && !muted)
       reply(`Others have joined, so from here on use \`/${CMD}\` to address me — \`/${CMD} ask <question>\` (or @${myName}).`, "crowd", 120_000);
@@ -864,8 +868,10 @@ export async function run(args) {
     // Basic QuantumOS / decision-process questions are answered from the
     // built-in knowledge base, so an AI outage or a Claude session limit does
     // not turn "what is /poll?" into "I don't have a good answer."
-    if (!cooled("ask", 6_000)) return;
-    cooldown.set("ask", Date.now());
+    // Per asker, so one visitor's question never swallows another's.
+    const askKey = fromId ? `ask:${fromId}` : "ask";
+    if (!cooled(askKey, answerAll ? 2_000 : 6_000)) return;
+    cooldown.set(askKey, Date.now());
     // A role that speaks for a person (faqFirst: false) answers in that person's
     // voice whenever the model is up; the canned basics are only its fallback.
     const known = role.faqFirst === false && advisor.enabled ? null : answerFromKnowledge(q, { cmd: CMD });
@@ -880,6 +886,9 @@ export async function run(args) {
       const queued = remember.map((t) => queueMemory(t, fromId)).filter((r) => r.ok);
       text = said || (queued.length ? `Thank you — I've put that on ${personName()}'s review list. I won't treat it as true until ${approves} it.` : "");
     }
+    // With several people here, say whom the answer is for (the voice page reads
+    // only answers that start with its own name).
+    if (text && answerAll && fromId && humansHere().length > 1 && hasName(fromId)) text = `@${nameOf(fromId)} ${text}`;
     if (text) { reply(text, null, 0); return; }
     // Never degrade to "I don't have a good answer" with no reason: every null
     // from the advisor is a backend/no-answer event, and aiFailure() names it
@@ -1422,7 +1431,7 @@ export async function run(args) {
         for (const id of mctx.others) if (!isAgentPeer(id)) invitedAt.set(id, Date.now());
         if (mctx.toMe) attendTo(from, mctx);
         else if (role.answerWhenAlone && !muted && !isAgentPeer(from) && !mctx.others.length && !mctx.ambiguous.length
-          && humansHere().length === 1)
+          && (humansHere().length === 1 || (answerAll && isLead("intro", true))))   // a crowd: one same-role bot answers
           attendTo(from, { ...mctx, rest: String(d.text).trim() });   // alone with me: an unaddressed message is for me
         // collect normal chat into an active chaired deliberation (skip agents + slash-commands)
         if (chairCurrent() && !isAgentPeer(from)) {

@@ -38,7 +38,7 @@ writeFileSync(provider, `export default {
     const story = /<jims-story>[\\s\\S]*crystal radio[\\s\\S]*<\\/jims-story>/.test(system);
     const honest = /not Jim himself/.test(system);
     const missing = /could not be loaded/.test(system);
-    const room = /alone with one person, you answer their messages directly/.test(system);
+    const room = /lone with one person, you answer their messages directly/.test(system);
     return { text: "stub story=" + story + " honest=" + honest + " missing=" + missing + " approved=" + approved + " room=" + room };
   },
 };`);
@@ -83,7 +83,7 @@ try {
   ok(alone.some((h) => /^stub /.test(h.text)), "alone with one person, an unaddressed message is answered");
   ok(alone.some((h) => /room=true/.test(h.text)), "the model is told the one-person room rule");
 
-  // A second person joins: the bot says once to use /jim, then stays quiet unless addressed.
+  // A second person joins: Jim's bot keeps answering everyone (answerAll), labelling whom each answer is for.
   heard = [];
   bob = new QOSPeer({
     signalingUrl: `ws://127.0.0.1:${PORT}`, roomId: ROOM, peerId: generateCapability("peer"),
@@ -93,11 +93,14 @@ try {
   await sleep(1_500);
   bob.broadcast({ kind: "name", name: "Bob" });
   await sleep(2_500);
-  ok(heard.some((h) => h.who === "jimbot" && /Others have joined/.test(h.text)),
-    "when a second person joins, the bot says once to use /jim");
+  ok(!heard.some((h) => h.who === "jimbot" && /Others have joined/.test(h.text)),
+    "when a second person joins, the bot does not tell people to address it");
 
+  await sleep(2_500);   // per-asker cooldown
   r = await say("Nice weather today.");
-  ok(!r.some((h) => h.who === "jimbot"), "with two people in the room, an unaddressed remark gets no reply");
+  const crowd = r.filter((h) => (h.who === "jimbot" || h.who === "lostbot") && /^@Alice stub /.test(h.text));
+  ok(crowd.length === 1, "with two people in the room, an unaddressed remark is answered once, labelled for its asker");
+  await sleep(2_500);   // per-asker cooldown
 
   r = await say("@jimbot what did you build when you were 7?");
   const mine = r.filter((h) => h.who === "jimbot");
@@ -107,7 +110,7 @@ try {
 
   await sleep(6_500);   // ask cooldown
   r = await say("@jimbot what is /poll?");
-  ok(r.some((h) => h.who === "jimbot" && /^stub /.test(h.text)), "a question the FAQ knows still goes to the model, in Jim's voice");
+  ok(r.some((h) => h.who === "jimbot" && /^(@Alice )?stub /.test(h.text)), "a question the FAQ knows still goes to the model, in Jim's voice");
 
   r = await say("@lostbot where did you go to college?");
   ok(r.some((h) => h.who === "lostbot" && /missing=true/.test(h.text) && /story=false/.test(h.text)),

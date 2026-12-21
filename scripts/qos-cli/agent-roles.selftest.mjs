@@ -19,7 +19,7 @@ ok(ann.sourceLabel === "person-story" && /<person-story>/.test(ann.persona), "th
 ok(Array.isArray(ann.source) && ann.source.length === 0, "no default source: only what --source names");
 ok(/alone with one person, you answer their messages directly/.test(ann.persona) && /\/ann ask <question>/.test(ann.persona) && /@annbot/.test(ann.persona),
   "the persona states the one-person room rule with its own command and name");
-ok(/alone with one person, you answer their messages directly/.test(ROLES.jim.persona) && /\/jim ask <question>/.test(ROLES.jim.persona),
+ok(/Alone with one person, you answer their messages directly/.test(ROLES.jim.persona) && /\/jim ask <question>/.test(ROLES.jim.persona),
   "the jim persona states the one-person room rule");
 const b = personRole({ person: "Ann Smith", cmd: "annie", name: "Annie's bot" });
 ok(b.cmd === "annie" && b.name === "Annie's bot", "--cmd and --name override the defaults");
