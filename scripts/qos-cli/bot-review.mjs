@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// jimbot-review.mjs — one command for the Jimbot review: the review list, and
+// bot-review.mjs — one command for a person-bot review: the review list, and
 // the room-log lines that read as suggestions for improving a RhoVision project.
+// Works for Jimbot (--state ./.qos-jim) and for any --role person bot.
 //
 // A review has two parts:
 //   1. the review list (<state>/visitor-memories.json) — what people told the
-//      bot about Jim or asked it to change, held for Jim to approve or reject;
+//      bot about the person it speaks for, or asked it to change, held for the
+//      person to approve or reject;
 //   2. a scan of the room transcript (<state>/rooms/<room>/transcript.jsonl)
 //      for lines that read as suggestions — a "should", a "would be good", a
 //      "could you", a "please" — with the sender and time.
@@ -12,8 +14,8 @@
 // The scan finds a suggestion whether or not the bot queued it with a
 // REMEMBER: line, so nothing said in the room is lost between reviews.
 //
-//   node jimbot-review.mjs --state ./.qos-jim [--since <iso|YYYY-MM-DD>] [--all] [--room <id>]
-//   node jimbot-review.mjs --selftest
+//   node bot-review.mjs --state ./.qos-jim [--since <iso|YYYY-MM-DD>] [--all] [--room <id>]
+//   node bot-review.mjs --selftest
 //
 // Read-only: it never edits the review list or the log. Approve or reject with
 // visitor-memory.mjs --state <state> approve|reject <id> …
@@ -124,7 +126,7 @@ const stamp = (t) => String(t).slice(0, 16).replace("T", " ") + (String(t).inclu
 export function formatReview({ state, items, sinceMs, suggestions }) {
   const count = (s) => items.filter((x) => x.status === s).length;
   const out = [];
-  out.push(`Jimbot review — state ${state}`);
+  out.push(`Bot review — state ${state}`);
   out.push("");
   out.push(`Review list — ${items.length} item(s): ${count("pending")} pending, ${count("approved")} approved, ${count("rejected")} rejected`);
   const order = { pending: 0, approved: 1, rejected: 2 };
