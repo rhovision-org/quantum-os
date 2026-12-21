@@ -466,6 +466,10 @@
     html[data-style="standard"] header { --accent: #7fdbca; --accent-border: #2f6a63; }
     html[data-style="ide"] header      { --accent: #60a5fa; --accent-border: #2e5280; }
 
+    /* Buttons under "Your account" in Settings: one border colour on every
+       scheme, so the account actions read the same everywhere. */
+    :root { --account-btn-border: #656a73; }
+
     /* Scheme swatches are literals on purpose: all three schemes must be
        visible at once in Settings. The token audit exempts this region. */
     :root {
@@ -713,7 +717,7 @@
     .app-version a { color: var(--faint); text-decoration: none; }
     .app-version a:hover { color: var(--accent); }
     .app-version span { display: block; }
-    .sidebar h2 { font-size: var(--fs-sm); color: var(--faint); text-transform: var(--label-transform); letter-spacing: var(--ls-label); }
+    .sidebar h2 { font-size: var(--fs-sm); color: var(--faint); text-transform: var(--label-transform); letter-spacing: var(--ls-label); padding-bottom: 5px; }
 
     .id-box {
       background: var(--surface);
@@ -1138,6 +1142,8 @@
     .settings-chip { border:1px solid var(--accent-border); border-radius: var(--radius-sm); background:var(--accent-soft); color:var(--accent); padding:0.15rem 0.45rem; font-size: var(--fs-xs); }
     .settings-btn-sm { background:var(--panel); border:1px solid var(--border); border-radius: var(--radius-sm); color:var(--muted); font-family:inherit; font-size: var(--fs-xs); padding:0.2rem 0.5rem; cursor:pointer; }
     .settings-btn-sm:hover { border-color:var(--accent-border); color:var(--accent); }
+    .settings-account .settings-btn-sm { border-color: var(--account-btn-border); }
+    .settings-account .settings-btn-sm:hover { border-color: var(--accent-border); }
     .settings-actions { display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.75rem; }
     .settings-save {
       background:var(--accent-soft); border:1px solid var(--accent-border); border-radius:var(--radius-md);
@@ -1372,9 +1378,9 @@
           <span class="stun-label">STUN:</span>
           <input id="stun-url" type="text" value="stun:stun.l.google.com:19302" />
         </div>
-        <div style="margin-top:0.3rem; font-size: var(--fs-xs);">
+        <div style="margin-top:0.6rem; font-size: var(--fs-xs);">
           <span class="status-dot" id="status-dot"></span>
-          <span id="status-text">disconnected</span>
+          <span id="status-text">Not connected</span>
         </div>
       </div>
 
