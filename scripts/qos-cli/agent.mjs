@@ -48,7 +48,7 @@ import { createFaucetServer } from "./faucet-http.mjs";
 import { createForkHost } from "./fork-host.mjs";
 import { createAgentRoleGrants } from "./agent-role-grants.mjs";
 import { ROLE_OPERATIONS } from "../../packages/browser/src/agent-role-wire.mjs";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const DEFAULT_SIGNAL = "wss://quantum-os-signaling.onrender.com";
 // "name" is always signed. When this agent carries the room's memory
@@ -1488,6 +1488,10 @@ export async function run(args) {
         break;
       }
       case "agent-ctl": {
+        // The owner can update and restart the agent from any browser holding
+        // the owner capability: `/agent update` (git pull --ff-only, then
+        // restart) or `/agent restart` (restart only: reloads the story).
+        if (d.op === "update" || d.op === "restart") { peer.send(from, ownerRestart(d)); break; }
         // Private fork-owner commands and room-scoped role control proofs
         // have separate handlers and stores.
         const out = ROLE_OPERATIONS.includes(d.op)
@@ -1614,9 +1618,40 @@ export async function run(args) {
     faucetHttp.listen(args.faucetHttp, () => console.log(`${TAG} faucet HTTP on :${args.faucetHttp} — POST /faucet {"address"} · GET /health`));
     faucetHttp.on("error", (e) => { console.error(`${TAG} faucet HTTP failed: ${e?.message ?? e}`); process.exit(1); });
   }
-  const shutdown = () => { console.log(`\n${TAG} shutting down…`); try { faucetHttp?.close(); } catch {} try { if (games?.current) games.stop(); } catch {} try { clearInterval(timer); saveIdentity(); saveKnown(); mem?.flush(); } catch {} try { forkHost?.stop(); } catch {} try { peer.disconnect(); } catch {} setTimeout(() => process.exit(0), 200); };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  // ---- owner update / restart -------------------------------------------------
+  const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  let restarting = false;
+  function ownerRestart(d) {
+    const reply = (ok, text) => ({ kind: "agent-ctl-reply", op: d.op, ok, text });
+    if (!forkHost?.hasOwner) return reply(false, "this agent was started without an owner, so nobody can update it remotely. Start it with /agent add (or QOS_AGENT_OWNER set) to be its owner.");
+    if (!forkHost.isOwner(d.owner)) return reply(false, "only this agent's owner can do that");
+    if (restarting) return reply(false, "already restarting");
+    let note = "restarting now; back in about half a minute";
+    if (d.op === "update") {
+      const r = spawnSync("git", ["-C", REPO_DIR, "pull", "--ff-only"], { encoding: "utf8", timeout: 120_000 });
+      if (r.status !== 0) return reply(false, `git pull failed, so I kept running as I am: ${String(r.stderr || r.stdout || r.error?.message || "").trim().slice(-400)}`);
+      const head = spawnSync("git", ["-C", REPO_DIR, "log", "-1", "--format=%h %s"], { encoding: "utf8" }).stdout.trim();
+      note = `updated to ${head}; ${note}`;
+    }
+    console.log(`${TAG} owner asked to ${d.op}: ${note}`);
+    restarting = true;
+    setTimeout(() => shutdown(respawn), 1_500);   // let the reply leave first
+    return reply(true, note);
+  }
+  // Start a fresh copy with the same command line, environment and log, then
+  // exit; a pidfile from add-agent.sh / run-agents.sh follows the new process.
+  function respawn() {
+    const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { cwd: process.cwd(), env: process.env, detached: true, stdio: "inherit" });
+    child.unref();
+    try {
+      const pidf = path.join(process.cwd(), ".agents", `${args.role ?? roleKey}.pid`);
+      if (fs.readFileSync(pidf, "utf8").trim() === String(process.pid)) fs.writeFileSync(pidf, `${child.pid}\n`);
+    } catch { /* no pidfile */ }
+    console.log(`${TAG} restarted as pid ${child.pid}`);
+  }
+  const shutdown = (then) => { console.log(`\n${TAG} shutting down…`); try { faucetHttp?.close(); } catch {} try { if (games?.current) games.stop(); } catch {} try { clearInterval(timer); saveIdentity(); saveKnown(); mem?.flush(); } catch {} try { forkHost?.stop(); } catch {} try { peer.disconnect(); } catch {} setTimeout(() => { if (typeof then === "function") try { then(); } catch (e) { console.error(`${TAG} restart failed: ${e.message}`); } process.exit(0); }, 200); };
+  process.on("SIGINT", () => shutdown());
+  process.on("SIGTERM", () => shutdown());
 }
 
 // CLI entry — only when invoked directly (not when imported by facilitator.mjs).

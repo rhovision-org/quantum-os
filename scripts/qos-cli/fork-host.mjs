@@ -221,6 +221,8 @@ export function createForkHost({ stateDir, ownerToken = null, signal, makePeer, 
     // Role grants use the same local owner identity and a separate store.
     roleSponsor: { id: () => ownerHash },
     get hasOwner() { return !!ownerHash; },
+    /** Is this the owner capability this agent was started with? */
+    isOwner,
     /** Reopen the inbox of every grant that can still make forks. */
     start() { for (const g of Object.values(state.grants)) openInbox(g); },
     stop() { for (const id of [...inboxes.keys()]) closeInbox(id); },

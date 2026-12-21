@@ -7556,7 +7556,26 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         });
         break;
       }
-      if (sub === "grant" || sub === "grants" || sub === "revoke") {
+      if (sub === "owner") {
+        // Carry ownership to another device (a phone): `/agent owner` copies this
+        // browser's owner capability; `/agent owner <cap>` there adopts it. The
+        // capability is a bearer secret, so it is never printed on screen.
+        const given = restWords[0];
+        if (given) {
+          if (!OWNER_TOKEN_RE.test(given)) { sys("✗ that isn't an owner capability (cap:owner:…). Copy it with /agent owner on the browser that added the agent."); break; }
+          try { localStorage.setItem(AGENT_OWNER_KEY, given); } catch { sys("✗ this browser won't store it"); break; }
+          sys("✓ this browser is now the owner of the agents that capability added: /agent update, /agent restart and fork grants work from here.");
+          break;
+        }
+        const owner = agentOwnerCap(false);
+        if (!owner) { sys("✗ this browser isn't the owner of an agent. The browser that ran /agent add is."); break; }
+        const line = `/agent owner ${owner}`;
+        navigator.clipboard?.writeText(line).then(
+          () => sys("✓ copied. Paste it into the room on your other device (send it to yourself privately, never in a shared room) and that browser becomes the owner too."),
+          () => sys("✗ couldn't copy to the clipboard here."));
+        break;
+      }
+      if (sub === "grant" || sub === "grants" || sub === "revoke" || sub === "update" || sub === "restart") {
         // Owner commands go to the agent as a DIRECT envelope carrying this
         // browser's owner capability — never as chat, which every peer sees.
         const owner = agentOwnerCap(false);
