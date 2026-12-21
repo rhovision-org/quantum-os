@@ -848,6 +848,22 @@
       display: flex;
       gap: 0.75rem;
     }
+    /* `display:flex` above overrides the [hidden] attribute, so name it here.
+       Disconnected, the send line is replaced by a Connect button. */
+    .input-row[hidden] { display: none; }
+    #connect-line-btn {
+      flex: 1;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      border-radius: var(--radius-sm);
+      color: var(--accent);
+      font-family: inherit;
+      font-size: var(--fs-base);
+      padding: var(--control-pad-y) var(--control-pad-x);
+      cursor: pointer;
+    }
+    #connect-line-btn:hover { border-color: var(--accent); }
+    #connect-line-btn:disabled { opacity: 0.45; cursor: default; }
 
     #msg-input {
       flex: 1;
@@ -1515,12 +1531,15 @@
 
       <div class="input-wrap">
         <div id="cmd-menu" class="cmd-menu" hidden></div>
-        <div class="input-row">
+        <div class="input-row" id="chat-row" hidden>
           <button id="attach-btn" title="Attach an image or file">📎</button>
           <input id="file-input" type="file" multiple hidden
                  accept="image/*,audio/*,video/*,application/pdf,text/*" />
           <input id="msg-input" type="text" placeholder="message · type / for commands · **markdown** ok · 📎 or drop/paste to attach" disabled />
           <button id="send-btn" disabled>Send</button>
+        </div>
+        <div class="input-row" id="connect-row">
+          <button id="connect-line-btn" type="button">Connect</button>
         </div>
       </div>
     </div>

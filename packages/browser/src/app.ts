@@ -443,6 +443,9 @@ const roomProcessEl   = document.getElementById("room-process")!;
 const messagesEl      = document.getElementById("messages")!;
 const msgInput        = document.getElementById("msg-input") as HTMLInputElement;
 const sendBtn         = document.getElementById("send-btn") as HTMLButtonElement;
+const chatRow         = document.getElementById("chat-row") as HTMLDivElement;
+const connectRow      = document.getElementById("connect-row") as HTMLDivElement;
+const connectLineBtn  = document.getElementById("connect-line-btn") as HTMLButtonElement;
 const shareLink       = document.getElementById("share-link") as HTMLAnchorElement;
 const copyBtn         = document.getElementById("copy-btn") as HTMLButtonElement;
 const hideBtn         = document.getElementById("hide-btn") as HTMLButtonElement;
@@ -2150,6 +2153,18 @@ function repaintChat(): void {
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
+/**
+ * Show the composer only when connected. Disconnected, the send line is
+ * replaced by a Connect button (the same action as the sidebar's), so the
+ * bottom of the room never shows a dead message box.
+ */
+function paintComposer(connected: boolean): void {
+  chatRow.hidden = !connected;
+  connectRow.hidden = connected;
+  msgInput.disabled = !connected;
+  sendBtn.disabled = !connected;
+}
+
 function applyActiveRoomToUI(): void {
   // Sidebar identity / room display
   // Signaling URL field reflects this room's last-used URL.
@@ -2158,13 +2173,11 @@ function applyActiveRoomToUI(): void {
   if (qpeer) {
     connectBtn.textContent = "Disconnect";
     setStatus("connected", `connected · ${activeRoom.signalingUrl}`);
-    msgInput.disabled = false;
-    sendBtn.disabled  = false;
+    paintComposer(true);
   } else {
     connectBtn.textContent = "Connect";
     setStatus("disconnected", "disconnected");
-    msgInput.disabled = true;
-    sendBtn.disabled  = true;
+    paintComposer(false);
   }
   repaintChat();
   // Sidebar lists
@@ -7451,6 +7464,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         break;
       }
       const text = agentAskText(agent, question);
+      continueInOwnTab();
       qpeer.broadcast({ kind: "chat", text });
       const role = agent.role === "facilitator" ? "facilitator" : agent.role;
       sys(`→ asked the ${role} (${peerLabel(agent.peerId)}) — ${text}`);
@@ -8183,7 +8197,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         relayArg = relayArg.replace(/"(1111[1-9A-HJ-NP-Za-km-z]{20,60})"/g, "$1");
       }
       const out = "/" + cmd + (relayArg ? " " + relayArg : "");
-      if (qpeer) qpeer.broadcast({ kind: "chat", text: out });
+      if (qpeer) { continueInOwnTab(); qpeer.broadcast({ kind: "chat", text: out }); }
       sys(`→ relayed to the room's ${cmd} agent(s) — each answers for itself (there may be several, or none). The browser doesn't vouch for any.`);
       break;
     }
@@ -9175,6 +9189,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       if (target) {
         if (!qpeer) { sys("not connected — connect first"); break; }
         const out = `/${target.command}${arg.trim() ? " " + arg.trim() : ""}`;
+        continueInOwnTab();
         qpeer.broadcast({ kind: "chat", text: out });
         const who = target.name && target.name.toLowerCase() !== target.role
           ? `${target.name} (${target.role})`
@@ -9227,8 +9242,7 @@ async function connect(): Promise<void> {
     peerNames.clear();
     renderPeers();
     if (isUiActive()) {
-      msgInput.disabled = true;
-      sendBtn.disabled = true;
+      paintComposer(false);
       connectBtn.textContent = "Connect";
     }
     setStatus("disconnected", "disconnected");
@@ -9254,8 +9268,10 @@ async function connect(): Promise<void> {
   // until setQpeer(newPeer) at the very end of this function — a second click
   // during that window would pass the guard and start a duplicate connection.
   connectBtn.disabled = true;
+  connectLineBtn.disabled = true;
   const autoTurn = await fetchAutoTurn(signalingUrl);
   connectBtn.disabled = false;
+  connectLineBtn.disabled = false;
 
   // Forward-declared: the QOSPeer config below references `net` from its
   // onSocketChannelOpen/onSocketMessage callbacks, but those only ever fire
@@ -9303,8 +9319,7 @@ async function connect(): Promise<void> {
       try {
         setStatus("connected", connectedLabel());
         if (isUiActive()) {
-          msgInput.disabled = false;
-          sendBtn.disabled = false;
+          paintComposer(true);
           toggleSidebar(false);
         }
         renderPeers();
@@ -11001,6 +11016,20 @@ function holdLine(dropTrailingBackslash: boolean): void {
   paintPending();
 }
 
+/**
+ * A page that embeds this room (jimscarver.com/talk/) puts its own header above
+ * the iframe, and on a phone that squeezes the transcript. After the visitor's
+ * first prompt, continue in the room's own tab. Nothing happens when the app is
+ * already the top-level page, or if the browser blocks the pop-up.
+ */
+let ownTabOpened = false;
+function continueInOwnTab(): void {
+  if (ownTabOpened) return;
+  ownTabOpened = true;
+  if (window.self === window.top) return;
+  try { window.open(window.location.href, "_blank", "noopener"); } catch { /* pop-up blocked: stay here */ }
+}
+
 function send(): void {
   const line = msgInput.value;
   if (/\\$/.test(line.trimEnd())) { holdLine(true); return; }
@@ -11077,6 +11106,7 @@ function send(): void {
     }
     return;
   }
+  continueInOwnTab();
   qpeer.broadcast({ kind: "chat", text });
   addChat("", text, "self");
 }
@@ -14746,6 +14776,7 @@ async function init(): Promise<void> {
   myIdEl.textContent = cap;
 
   connectBtn.addEventListener("click", connect);
+  connectLineBtn.addEventListener("click", connect);
   sendBtn.addEventListener("click", send);
   msgInput.addEventListener("keydown", (e) => {
     // A quick action collecting its arguments owns Enter and Esc: the box holds
