@@ -439,10 +439,12 @@ model marks with a private `REMEMBER:` line) goes onto a review list in
 fact while pending. Jim reviews it on the machine that runs the bot —
 `node visitor-memory.mjs --state <state> list | approve <id> | reject <id>` — and an
 approved item joins the bot's grounding on its next answer, no restart.
-`node jimbot-review.mjs --state <state>` is the whole review in one read-only command:
+`node bot-review.mjs --state <state>` is the whole review in one read-only command
+(it works for any `--role person` bot as well as Jimbot):
 the list, plus the room transcript scanned for lines that read as suggestions for
 improving a RhoVision project (a `should`, a `would be good`, a `could you`, …) with
 their sender and time — whether or not the bot queued them — since the last review.
+The log scan needs the room transcript, which is kept when the bot runs with `--persist`.
 There is no
 in-room approve: a display name is self-chosen, so nothing said in a room proves it
 is Jim. Needs `--ai`
