@@ -523,7 +523,7 @@ const OTHER_ACTIONS: QuickAction[] = [
 ];
 
 const QUICK_ACTIONS: QuickAction[] = [
-  { label: "Call", ico: "📞", kind: "call", feature: "calls", hint: "start or leave a call" },
+  { label: "Call", ico: "📹", kind: "call", feature: "calls", hint: "start or leave a call" },
   // The trial flow (quantum-os#420 A2): ideas sealed before anyone sees
   // another's, then a proposal tested for reasoned objections (Other ▸ Propose,
   // or the card's own propose button). Both are click-through cards, so nothing

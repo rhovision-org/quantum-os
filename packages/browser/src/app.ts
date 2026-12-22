@@ -2184,7 +2184,7 @@ function applyActiveRoomToUI(): void {
     paintComposer(true);
   } else {
     connectBtn.textContent = "Connect";
-    setStatus("disconnected", "disconnected");
+    setStatus("disconnected", "Not connected");
     paintComposer(false);
   }
   repaintChat();
@@ -2522,7 +2522,7 @@ async function newRoomTab(): Promise<void> {
   const name = await roomNameDialog("New room", "Create room");
   if (!name) return;
   createNamedRoom(name);
-  addMessage("", `created room “${name}” — use Copy invite link to bring someone in`, "system");
+  addMessage("", `created room “${name}” — use Copy invite link to share.`, "system");
 }
 
 /** Rename a joined room (the active one by default). */
@@ -9277,7 +9277,7 @@ async function connect(): Promise<void> {
       paintComposer(false);
       connectBtn.textContent = "Connect";
     }
-    setStatus("disconnected", "disconnected");
+    setStatus("disconnected", "Not connected");
     return;
   }
 
@@ -11469,11 +11469,11 @@ function showWelcome(): void {
   if (experience.tier === "simple") {
     div.innerHTML =
       icon + "Welcome</h3>" +
-      "<p>This is a private room. Nothing is stored on a server — it lives with the people in it.</p>" +
+      "<p>This is a private room – nothing is stored on a server.</p>" +
       "<ol>" +
       "<li>Type <strong>your name</strong> on the left.</li>" +
       "<li>Press <strong>Connect</strong>.</li>" +
-      "<li>Press <strong>Copy invite link</strong> above and send it to whoever you want here.</li>" +
+      "<li>Click <strong>Copy invite link</strong> above to share your room access.</li>" +
       "<li>Chat below, or press <strong>Call</strong> to talk face to face.</li>" +
       "<li>To decide something together, use <strong>Poll</strong>, <strong>Estimate</strong> or <strong>Decision</strong> above.</li>" +
       "</ol>" +
