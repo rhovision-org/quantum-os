@@ -2112,13 +2112,13 @@ function joinRoomDialog(): Promise<void> {
     title.textContent = "Join a room";
     const label = document.createElement("label");
     label.className = "room-name-label";
-    label.textContent = "Room link or capability";
+    label.textContent = "Invite link or room code";
     label.htmlFor = "join-room-input";
     const input = document.createElement("input");
     input.type = "text";
     input.id = "join-room-input";
     input.className = "room-name-input";
-    input.placeholder = "paste an invite link or cap:room:… token";
+    input.placeholder = "paste an invite link or a cap:room:… code";
     input.autocomplete = "off";
     input.spellcheck = false;
     const err = document.createElement("div");
@@ -2143,7 +2143,7 @@ function joinRoomDialog(): Promise<void> {
       const roomId = extractRoomCap(input.value);
       ok.disabled = !roomId;
       err.textContent = forceError && !roomId
-        ? "Paste an invite link that contains room=cap:room:…, or the cap:room:… token itself."
+        ? "Paste an invite link that contains room=cap:room:…, or the cap:room:… code itself."
         : "";
       return !!roomId;
     };
