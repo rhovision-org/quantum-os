@@ -129,7 +129,10 @@ export const FEATURES: ReadonlyMap<FeatureId, FeatureDef> = new Map<FeatureId, F
   ["calls", { minTier: "simple", dom: ["#call-bar"] }],
   ["tabs", { minTier: "simple", dom: ["#tab-bar"] }],
   ["connect", { minTier: "simple", dom: ["#connect-btn", "#status-text"] }],
-  ["invite", { minTier: "simple", dom: ["#invite-btn"] }],
+  // The reveal/hide toggle is next to the invite button at every tier: the
+  // capability is hidden from the address bar by default, and the control that
+  // puts it back (or takes it out again) is never a tier away.
+  ["invite", { minTier: "simple", dom: ["#invite-btn", "#hide-btn"] }],
   ["polls", { minTier: "simple", dom: ["#poll-list"] }],
   ["estimates", { minTier: "simple" }],
   ["decisions", { minTier: "simple", dom: ["#lemma-list"] }],
@@ -171,7 +174,7 @@ export const FEATURES: ReadonlyMap<FeatureId, FeatureDef> = new Map<FeatureId, F
   ["peer-id", { minTier: "expert", dom: ["#my-id"] }],
   ["room-id", { minTier: "expert", dom: ["#room-id"] }],
   ["signaling", { minTier: "expert", dom: ["#signal-url", "#stun-url"] }],
-  ["share-cap", { minTier: "expert", dom: ["#share-link", "#copy-btn", "#hide-btn"] }],
+  ["share-cap", { minTier: "expert", dom: ["#share-link", "#copy-btn"] }],
   ["room-process", { minTier: "expert", dom: ["#room-process"] }],
   ["app-version", { minTier: "expert", dom: ["#app-version"] }],
   ["capabilities", { minTier: "expert" }],

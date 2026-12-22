@@ -80,6 +80,8 @@ never depends on the UI tier.
 | Custom commands | — | Automation pack | ✓ |
 | AI agents (`/agent`, `/facil`) | — | AI agents pack | ✓ |
 | Chain / rholang | — | Chain pack | ✓ |
+| Copy invite link, and the 👁 reveal/hide toggle for the room capability | ✓ | ✓ | ✓ |
+| Raw room URL in the share row + copy button | — | — | ✓ |
 | Your ID, room id, signaling URL/STUN, room process | — | — | ✓ |
 | QLF/kernel (`/qucalc`, `/search`, `/solve`, `/coupling`, …), `/probe`, `/dump` | — | — | ✓ |
 | Diagnostics (`/conn`, `/ice`, `/version`, `/reset`), QOS processes | — | — | ✓ |

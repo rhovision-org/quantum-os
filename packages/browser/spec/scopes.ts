@@ -102,7 +102,6 @@ export const SCOPE: SpecScopeConfig = {
     { pattern: "qos-room-names", scope: "per-browser", role: "room tab names", owners: [APP] },
     { pattern: "qos-room-tiers", scope: "per-browser", role: "room tier suggestions", owners: [APP] },
     { pattern: "qos-room-presets", scope: "per-browser", role: "room appearance presets", owners: [APP] },
-    { pattern: "qos-hide-room", scope: "per-browser", role: "hide room capability UI", owners: [APP] },
     { pattern: "qos-active-room", scope: "per-browser", role: "last active room", owners: [APP] },
     { pattern: "qos-vault", scope: "per-browser", role: "encrypted identity vault cache", owners: [APP] },
     { pattern: "qos-chain-cursors", scope: "per-browser", role: "chain read cursors", owners: [APP] },

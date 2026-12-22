@@ -138,10 +138,16 @@ import { checkRoomName, slugify, findRoomBySlug, parseRoomHash, buildRoomHash,
 // `qos-joined-rooms` and come back as tabs, and `/room ref` prints the URL.
 // ---------------------------------------------------------------------------
 
-const HIDE_ROOM_KEY = "qos-hide-room";
 const ACTIVE_ROOM_KEY = "qos-active-room";
-/** Keep the room cap out of the address bar. On unless explicitly turned off. */
-let hideRoom = localStorage.getItem(HIDE_ROOM_KEY) !== "no";
+/**
+ * Keep the room cap out of the address bar — on every load, not only the first.
+ * Hidden is the default: the address bar is in every screen share, so the
+ * capability only goes back by an explicit reveal (👁 or `/room show`) and only
+ * for this page. A remembered reveal would leave the cap in the address bar
+ * for good — and before the reveal button was on screen at every Experience,
+ * a stale "no" had no visible way back.
+ */
+let hideRoom = true;
 
 // ---------------------------------------------------------------------------
 // Room names — what a tab is called (room-names.ts)
@@ -406,7 +412,6 @@ function syncRoomHash(): void {
 
 function setHideRoom(on: boolean): void {
   hideRoom = on;
-  localStorage.setItem(HIDE_ROOM_KEY, on ? "yes" : "no");
   syncRoomHash();
   updateShareLink();
 }
