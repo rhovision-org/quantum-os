@@ -426,7 +426,9 @@ const myNameEl        = document.getElementById("my-name") as HTMLInputElement;
 const myIdEl          = document.getElementById("my-id")!;
 const roomIdEl        = document.getElementById("room-id")!;
 const appVersionEl    = document.getElementById("app-version");
-const DEFAULT_SIGNAL  = "wss://quantum-os-signaling.onrender.com";
+// Build-time (vite.config.ts, QOS_SIGNAL_URL); the Render service when unset.
+declare const __DEFAULT_SIGNAL__: string;
+const DEFAULT_SIGNAL  = __DEFAULT_SIGNAL__;
 /** `?signal=` configures the relay for this visit, including rooms created later. */
 const BOOT_SIGNAL: string | null = (() => {
   try { return new URLSearchParams(window.location.search).get("signal")?.trim() || null; }
@@ -1779,17 +1781,23 @@ function connectedLabel(): string {
 /**
  * How many people a room actually holds.
  *
- * Not a configured cap — a fact about a full mesh: every browser opens a
- * connection to every other, so the cost per person is the room's size and a
- * browser gives out somewhere past ten. Five is where a group thinks together
- * at all (the collective-intelligence number), so ten is already generous and
- * the interesting limit is the human one.
+ * Not a configured cap. It was 10 when every browser dialled every other; now
+ * the room's chat and state ride the signaling socket (one connection per
+ * person, whatever the room's size) and direct WebRTC links form a
+ * bounded-degree overlay past five (peer.ts ringSkipNeighbors), so what a
+ * browser carries no longer grows with the room. Measured with
+ * scripts/qos-cli/room-scale.mjs: 15 and 25 peers joining at once all get
+ * every chat line, every join frame and every overlay link. 25 is the largest
+ * room measured, so past it the warning below says "full".
+ *
+ * A CALL is still a full mesh of media and is not covered by this: past about
+ * six people on video, a call needs an SFU.
  *
  * Nothing is refused at the door. The room simply cannot connect everyone past
  * this, and what matters is that it SAYS so rather than looking like chat is
  * broken.
  */
-const ROOM_HOLDS = 10;
+const ROOM_HOLDS = 25;
 /**
  * How long a handshake gets before we call it failed rather than slow.
  *
@@ -1851,7 +1859,7 @@ function reportUnreachable(id: string): void {
   const row = qpeer.connectionReport().find((r) => r.peerId === id);
   const size = peers.size + 1;
   addMessage("", size > ROOM_HOLDS
-    ? `⚠ the room is full — ${size} here, and a browser mesh holds about ${ROOM_HOLDS}. `
+    ? `⚠ the room is full — ${size} here, and a room has been measured to hold ${ROOM_HOLDS}. `
       + `${peerLabel(id)} is in the room but not connected to you: neither of you sees what the other types. `
       + `Split the group (five is where a room actually thinks together) or run your own signaling server.`
     : `⚠ ${peerLabel(id)} is listed here but the signaling server no longer lists them, `
