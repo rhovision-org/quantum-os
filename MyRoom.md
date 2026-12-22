@@ -37,6 +37,11 @@ and writing, pulls no punches, and puts it in your terms. Click **Connect**, the
 while I have it running. Tell it something about me and it goes on a list I review before it
 treats it as true.
 
+**→ [Make your own bot](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md)** —
+the guide (written for you and your AI) to building a bot that speaks for you from your own
+story, the way Jimbot was built from mine. It is the first step into the collective: then
+[open your own room](#run-your-own-room-recommended-for-any-real-group) below.
+
 ## Run your own room (recommended for any real group)
 
 Because **holding a room link _is_ your membership**, the private, sane way to collaborate
@@ -85,5 +90,7 @@ point `--key` at anything holding real value.
 
 - **What it is & how to use it:** [README](https://github.com/rhovision-org/quantum-os) ·
   [User Guide](User_Guide.md) · [Room Best Practices](Room_Best_Practices.md)
+- **Make your own bot:** [MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md) —
+  build a bot that speaks for you from your own story
 - **Build your own agent:** [Developer Guide](Developer_Guide.md)
 - **Found a bug or have an idea?** [Submit an issue](https://github.com/rhovision-org/quantum-os/issues/new)
