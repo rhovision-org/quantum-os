@@ -10,6 +10,157 @@
 does and does not give us, which of our tools a trial can test, and how to take part. Nothing here is
 evidence yet. No trial has produced a result we would act on.
 
+## A3 funding candidate (Simple tier)
+
+On a completed consent card, **Test REV / funding status** opens the initial funding
+path. If no deploy key is saved, the browser asks to create one locally and
+checks that it persisted. The browser reuses an existing deploy key without
+replacing it or changing the configured node. It previews the fixed Playground
+destination, shard, genesis and recipient before an explicit confirmation.
+A request is journaled before the faucet POST; another click recovers the
+existing attempt for that browser, wallet and genesis rather than resending.
+Recovery checks identity even if deploy admission is closed and reports
+node-observed processing and balance separately; unavailable is not zero.
+Neither observation proves attribution of funds to the faucet or finality.
+
+This is a candidate funding control, not A3 publication. It requires consistent
+D-1 genesis metadata and explicit admission for a new request. If those are
+missing, the UI refuses rather than using a legacy fallback. No automatic public
+faucet request or decision deploy takes place. Native faucet delivery, hosted
+browser verification, actual decision publication and finality remain open.
+
+## A3 decision evidence boundary
+
+The consent engine can export a versioned, hashed signed closure for a
+non-contested local view. It preserves the original signed opening, closing,
+all objection reasons (including withdrawn ones) and explicit abstentions.
+A reader replays the existing consent acceptance rules using the public hashed
+scope, without the private room capability. It recomputes the outcome and
+record hash and refuses altered records. A newly observed conflicting view
+blocks a new export; a historical export cannot establish that no other
+signed evidence existed. Silence is not a signature or personal commitment.
+
+This is the consent component of a decision-publication record, not the full
+A3 artifact. The current consent opening has no signed reference to an ideation
+question or a forecast. Neither is inferred from nearby chat or round order.
+Question/prediction linkage and the RhoGov publication/read-back adapter remain
+separate work; a charter vote is not substituted for an ordinary room closure.
+
+## A3 linked decision evidence candidate
+
+Proposing an exact revealed idea from a closed ideation card now binds the
+signed opening, lock and closing snapshot into the consent opening nonce.
+The link is saved before broadcasting. The existing 128-bit nonce format
+and consent message schema are unchanged. Manual or old proposals remain
+valid consent records but cannot masquerade as linked decisions. The proposer
+can export the linked closure and question as a JSON file after confirmation.
+A forecast is optional: an available A4 registration can be disclosed by
+explicit choice and is verified against the exact signed ideation opening.
+Null means no disclosure, not proof that a prediction was never made.
+
+The link is the consent opener's commitment to a particular source view.
+It does not independently establish equivalence of the domain-separated
+room scopes, common human identity, group membership or universal agreement.
+The source link is browser-local; a recipient needs the exported artifact
+for portable verification. The A4 registration engine is reused from #432;
+its forecast selection UI and branch integration remain separate. On-chain
+publication, native read-back, independent finality and hosted trial
+qualification remain open.
+
+## A3 signed publication candidate
+
+The Simple consent card offers **publish / recover decision** to the proposer
+holding the linked evidence. This candidate uses the existing RhoGov
+Channel/2 contract, not a synthetic Issue/4 vote or charter ratification.
+The browser requires an existing local key. The Channel/2 URI is the one
+configured with `/channel chain use <uri>` when there is one; otherwise it is
+RhoGov's published Playground pin (`playground-decisions.json`, see RhoGov
+`docs/decision-records.md`), used only when its endpoint, network, shard and
+`genesisBlockHash` match what the node itself just reported. A pin from before
+a Playground reset is refused with the reason, never written to. The browser
+does not install a contract or change the configured node. The fixed target is the
+Playground, with D-1 chain identity and deploy admission checks.
+
+One deploy opens a round-specific public channel, posts the exact canonical
+evidence once, then closes the channel. An existing channel refuses a new
+attempt; intermediate failure may leave partial state and requires inspection.
+The proposed trial post bound is 12,000 encoded UTF-8 bytes; larger records
+must be exported, never silently truncated. The maximum precharge uses the
+configured phlo limit/price and is shown before the user confirms public
+disclosure of revealed ideas, objections and signatures. Forecast disclosure
+remains optional. No UI action implies group permission for public disclosure.
+
+The browser signs the full term and destination context using D-1, and
+persists the signed attempt before the sole deploy POST. The journal scope
+is the consent round, not the wallet, chain or optional forecast variant.
+A lost response is not permission to resend. A submission receipt is not
+proof of execution, content read-back or finality. Native qualification,
+actual contract identity, cost calibration, recovery/read-back, and the
+hosted Playground configuration remain open (the pin names a contract RhoGov
+installed; it is not a qualification of it). The Channel/2 route is a
+candidate integration choice for review, not an approved change to the
+RhoGov decision/charter policy or an A3 completion claim.
+
+## A3 read-only publication recovery candidate
+
+The browser recovery action now checks the saved signed attempt without
+requesting admission, creating another signature or resending a deploy.
+It requires matching chain identity, the exact node-reported finalized
+settlement and execution result, raw signed-deploy inclusion, and a
+post-state read pinned to that same block. The public channel must contain
+exactly one post by the expected publisher, be closed, and decode to the
+exact canonical decision artifact. Missing or inconsistent evidence does
+not establish publication. No latest-state fallback is used.
+
+This client-side check does not independently verify consensus finality,
+registry identity, or execution replay. Native Channel/2 publication,
+measured phlo cost and hosted configuration remain to be qualified.
+
+## Keep a Decide together pre-registration
+
+Ordinary **Decide together** rounds open without a forecast prompt. For a
+trial, use Other → Group → Forecast preference, or
+`/ideate forecast off|ask|required`. The explicit choice is remembered locally
+with this room's preset. Explicitly setting a forecast mode in a room without
+a preset also enables its local Decide together preset, even when choosing
+`off`. Accepting a suggested forecast in an invite uses that same preset.
+In ask mode, leaving the prediction blank or cancelling opens without a forecast. In required mode, cancelling or leaving it blank
+stops the opening. A supplied prediction must still pass the original validation
+(up to 512 UTF-8 bytes) and private persistence checks.
+
+An invite may carry a forecast suggestion for its room. The recipient must
+accept it before it changes their local preference. Neither an invite nor this
+preference is a signed, group-binding rule: it affects only rounds that this
+browser opens. The signed opening format is unchanged, and peers do not reject
+an opening merely because their preferences differ. A group-wide requirement
+would need a separately authorized and versioned shared-policy mechanism.
+
+After opening with a prediction, choose **export pre-registration** on the
+opener's card. Keep the JSON before clearing site data or starting many more
+rounds. The room retains at most 16 rounds. Share the file after independent
+answers, since it discloses the prediction and a room-specific public key.
+
+Participants receive the normal signed question with a random-looking nonce.
+The nonce commits to a salted prediction and the local start time. Keep the
+original signed opening to compare with the later disclosure. In
+`packages/browser/src/trial-registration.ts`, call
+`verifyTrial(parsedFile, ideationScope(roomId), originalOpening.signature)`
+using the signature received at the start. Leading and trailing whitespace
+in a new prediction is removed before commitment; internal whitespace is
+preserved. The original pre-registration command already trimmed the prediction
+before preparing the commitment. The optional prompt now does so earlier to
+recognize blank answers. This does not change the commitment format or the
+bytes committed by that earlier command for the same nonblank input.
+For an existing export, verify the exact stored disclosure, including its
+prediction, salt and start time: do not trim or otherwise normalize the file
+before verification. The verifier uses those stored bytes and the original
+opening signature. A file alone cannot establish when other people saw it
+or authenticate wall-clock time.
+
+This browser record covers the opening only. The observer commands below
+remain available for game logs. Later decisions and outcomes are separate.
+No file is published automatically.
+
 ## The mission
 
 > *"The aim is humanity acting with collective intelligence rather than collective stupidity."*
@@ -66,7 +217,7 @@ What that means in practice:
   minutes, one question, a single session — those are figures from sittings that went well, not
   conditions of entry. Two people is a group. An hour is enough. A group that meets for ten minutes a
   week for a month is running a trial, not failing to run one. The one requirement that is genuinely
-  technical rather than procedural is the signaling server's peer limit (below); everything else
+  technical rather than procedural is the signaling server's peer limit (below, now about 25); everything else
   bends.
 - **Either/or is fine.** Same room or remote. Synchronous or not. One decision or a dozen. A group of
   like-minded people or one that argues. A trial designed for "this" can be run as "that", if the
@@ -373,11 +524,14 @@ report.
 [scripts/qos-cli](../scripts/qos-cli/README.md)), or in the browser `/agent add` with the `observer`
 role. It runs on your own key and provider, like any agent.
 
-**The constraint you have to design around.** An observer joining to watch **counts as a peer**, and
-the public signaling server rate-limits the handshake. Measured there, same room, same code: **7 peers
-→ 0 of 6 channels open**, 5 → 1 of 4, 4 → 3 of 3. Four is the most seen to work. So three humans plus
-an observer is the practical maximum on the free server; beyond that, run your own signaling server or
-stagger the joins.
+**The constraint you had to design around, and what changed.** An observer joining to watch **counts
+as a peer**. On the hosted signaling server the handshake was rate-limited and over-limit frames were
+dropped; measured there: **7 peers → 0 of 6 channels open**, 5 → 1 of 4, 4 → 3 of 3. Since build
+`2026-12-20-paced-relay` the server paces those frames instead of dropping them, and a room has been
+measured to hold **25 peers joining at once** (chat, join state and overlay links all complete —
+[connection.md](connection.md#how-many-people-a-room-holds)). For a trial group of 8–15, use a server
+running that build: the [self-hosted relay](connection.md#self-hosting-the-signaling-server), or the
+hosted one once it is redeployed. Video calls are still a full mesh and stay small (about six).
 
 A session with no observer is not a trial. It is a rehearsal, and it is worth running as one — but it
 cannot settle anything, because there is no record of what was predicted before the room spoke.
@@ -386,6 +540,39 @@ cannot settle anything, because there is no record of what was predicted before 
 watches several Rholo nodes and reports which finalized block an application should trust. Both are
 called observer; one records a group, the other checks a chain. Do not cite one when you mean the
 other.
+
+### Rehearsing a nine-peer room
+
+From `packages/browser` with workspace dependencies installed, Node 22 or newer and Chromium,
+run the [transport check](../packages/browser/test/nine-peer-trial.mjs) against a server you
+have permission to test. For example, for a local server on port 4444 run
+
+```sh
+CHROMIUM=chromium-browser node test/nine-peer-trial.mjs ws://127.0.0.1:4444 10
+```
+
+To isolate simultaneous first offers locally, run
+`CHROMIUM=chromium-browser node test/nine-peer-trial.mjs --glare 3`.
+This holds both offers until both peers have dialled, then checks direct delivery both ways.
+
+Supply the hosted WSS URL to test hosted signaling. Each attempt starts a fresh browser
+profile and a fresh room. Nine QOSPeer instances join 500 ms apart. The harness stops at
+the first failure. Keep the complete output, including a failed attempt, with the browser
+version and source revision. A complete series has ten consecutive passing rows.
+
+- `roster` and `sealed` each count up to 72 directed pairs. Every participant sees eight
+  others and receives a directed encrypted message from each.
+- `overlay` checks both ends of the 18 links required by the final ring. Extra links may
+  survive earlier joins. `defaultDirections` counts all ready directions before pinning.
+- The harness then pins missing connections. `open` requires all three data channels
+  (qos, stream, dgram) for each direction. `direct` counts messages delivered on qos with
+  the bulk flag, which prevents fallback to signaling. Both must reach 72.
+- Times are cumulative milliseconds from the first join. They include the deliberate
+  stagger and exclude Chromium startup.
+
+This is a single-device rehearsal with host ICE candidates only. The extra pins exercise
+full connectivity beyond the default topology. Check actual devices, networks, TURN,
+invite flow and observer participation separately before counting a team trial.
 
 ## Use cases a trial can carry
 

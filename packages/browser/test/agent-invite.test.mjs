@@ -46,7 +46,7 @@ ok("a name with shell metacharacters is refused", () => {
   }
 });
 ok("every role add-agent.sh accepts is offered, and no other", () => {
-  const sh = execFileSync("grep", ["-o", "facilitator|skeptic|scribe|greeter|observer) ;;",
+  const sh = execFileSync("grep", ["-oE", "facilitator[|a-z]*\\) ;;",
     join(root, "../../scripts/qos-cli/add-agent.sh")]).toString().trim();
   assert.equal(sh, AGENT_ROLES.map((r) => r.role).join("|") + ") ;;");
 });

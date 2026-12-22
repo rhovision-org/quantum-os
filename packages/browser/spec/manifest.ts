@@ -100,7 +100,7 @@ export const MANIFEST: SpecManifest = {
     {
       kind: "qos.signing-authority",
       keyPattern: "qos-signing-authority",
-      version: 1,
+      version: 2,
       atomicUnit: "signing authority: key material and durable nonce reservations for one browser",
       ownerFile: "packages/browser/src/chain/authority.ts",
       locator: {

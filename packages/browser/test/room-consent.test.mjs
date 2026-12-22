@@ -8,7 +8,7 @@ const bundle = await build({
     resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts" },
   bundle: true, format: "esm", platform: "node", write: false,
 });
-const { RoomConsent, roomSigner } = await import(
+const { RoomConsent, roomSigner, digest } = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64")
 );
 const room = "consent fixtures";
@@ -122,4 +122,93 @@ test("the card view keeps reasons, withdrawn ones too, and offers only what this
   assert.equal(v.canClose, false);
   assert.deepEqual(v.withdrawn.map(o => o.reason), ["Too far for two of us"], "the reason outlives the decision");
   assert.equal(host.view("0".repeat(24), alice, clock), null);
+});
+
+test("publication evidence is a portable signed closure, including withdrawn objections",()=>{
+  const host=new RoomConsent(room,storage());
+  const open=run(host,alice,"open Preserve the record | 10",clock).records[0];
+  const id=open.data.id;
+  assert.equal(host.publicationEvidence(id,clock),null);
+  run(host,bob,"object "+id+" Need recovery evidence",clock+1);
+  run(host,bob,"withdraw "+id,clock+2);
+  run(host,carol,"abstain "+id,clock+3);
+  run(host,alice,"close "+id,clock+10000);
+  const e=host.publicationEvidence(id,clock+10000);
+  assert.equal(e.outcome,"safe enough to try");
+  assert.deepEqual(e.closing.data.responses.map(r=>r.data.kind),["object","abstain","withdraw"]);
+  assert.ok(RoomConsent.verifyPublicationEvidence(JSON.parse(JSON.stringify(e)),clock+10000));
+  assert.equal(JSON.stringify(e).includes(room),false);
+  assert.equal("question" in e,false);
+  assert.equal("prediction" in e,false);
+  const copy=structuredClone(e);copy.closing.data.responses[0].data.reason="changed";
+  assert.equal(RoomConsent.verifyPublicationEvidence(copy),false);
+  const rehash=x=>{const {recordHash,...rest}=x;return {...rest,recordHash:digest(rest)}};
+  assert.equal(RoomConsent.verifyPublicationEvidence(rehash({...e,outcome:"objection outstanding"})),false);
+  assert.equal(RoomConsent.verifyPublicationEvidence(rehash({...e,scope:"ab".repeat(32)})),false);
+  const fake=structuredClone(e);fake.closing.data.responses=[];
+  assert.equal(RoomConsent.verifyPublicationEvidence(rehash(fake)),false);
+  assert.equal(RoomConsent.verifyPublicationEvidence(rehash({...e,extra:"unbound"})),false);
+  const swapped=structuredClone(e);swapped.closing=roomSigner(bob,e.scope).sign(e.closing.data);
+  assert.equal(RoomConsent.verifyPublicationEvidence(rehash(swapped)),false);
+  assert.equal(RoomConsent.verifyPublicationEvidence(e,clock+9999),false);
+  assert.equal(host.publicationEvidence(id).recordHash,e.recordHash);
+});
+test("outstanding objections export truthfully; contradictory local views refuse new export",()=>{
+  const host=new RoomConsent(room,storage());
+  const witness=new RoomConsent(room,storage());
+  const open=run(host,alice,"open Trial decision | 10",clock).records[0];
+  const id=open.data.id;
+  assert.ok(send(witness,open,clock));
+  run(host,bob,"object "+id+" Not ready",clock+1);
+  const late=run(witness,carol,"object "+id+" Other concern",clock+2).records[0];
+  run(host,alice,"close "+id,clock+10000);
+  const e=host.publicationEvidence(id);
+  assert.equal(e.outcome,"objection outstanding");
+  assert.ok(RoomConsent.verifyPublicationEvidence(e));
+  assert.ok(send(host,late,clock+10000,true));
+  assert.equal(host.publicationEvidence(id),null);
+  // Historical evidence remains a valid signed view, not a universal claim.
+  assert.ok(RoomConsent.verifyPublicationEvidence(e));
+});
+
+test("prediction and outcome bind to the signed close and survive replay and reload", () => {
+  const due = Date.parse("2025-04-01T00:00:00Z");
+  const at = due - 86400000;
+  const db = storage();
+  const host = new RoomConsent(room, db);
+  const { id } = run(host, alice, "open Finish the review | 10", at).records[0].data;
+  const predict = (actor, date) => host.predict(id, actor, "Three reviews", date, at + 11000);
+  assert.equal(predict(alice, "2025-04-01"), false);
+  run(host, alice, "close " + id, at + 10000);
+  assert.equal(predict(bob, "2025-04-01"), false);
+  for (const bad of ["2025-03-31", "2025-04-31", "bad"]) assert.equal(predict(alice, bad), false);
+  assert.ok(predict(alice, "2025-04-01"));
+  assert.equal(predict(alice, "2025-04-02"), false);
+  const initial = host.review(id);
+  assert.equal(host.report(id, alice, "Too early", due - 1), false);
+  assert.equal(host.report(id, bob, "Wrong person", due), false);
+  assert.ok(host.report(id, alice, "Two reviews", due));
+  assert.equal(host.report(id, alice, "Revised", due + 1), false);
+  const guest = new RoomConsent(room, storage());
+  for (const rec of host.records()) assert.ok(guest.receive(rec, true, due));
+  const changed = structuredClone(host.review(id));
+  changed.plan.data.prediction = "Two reviews";
+  assert.equal(guest.acceptReview(id, changed, due), false);
+  assert.ok(guest.acceptReview(id, host.review(id), due));
+  assert.equal(guest.acceptReview(id, initial, due), false);
+  assert.deepEqual(new RoomConsent(room, db).review(id), guest.review(id));
+  assert.equal(guest.review(id).result.data.outcome, "Two reviews");
+});
+
+test("outstanding dissent or refused storage prevents recording a prediction", () => {
+  for (const dissent of [true, false]) {
+    const db = storage();
+    const host = new RoomConsent(room, db);
+    const { id } = run(host, alice, "open Ship | 10", clock).records[0].data;
+    if (dissent) run(host, bob, "object " + id + " rollback missing", clock + 1);
+    run(host, alice, "close " + id, clock + 10000);
+    if (!dissent) db.setItem = () => { throw Error("full"); };
+    assert.equal(host.predict(id, alice, "Ready", "2099-01-01", clock + 11000), false);
+    assert.equal(host.review(id), undefined);
+  }
 });

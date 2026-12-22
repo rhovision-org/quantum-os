@@ -1,0 +1,41 @@
+# Self-hosted signaling relay: the server in ../ behind Caddy, which gets and
+# renews a Let's Encrypt certificate on its own. Browsers need wss://, so TLS
+# is not optional. See README.md in this directory for the steps.
+#
+#   SIGNAL_DOMAIN=signal.example.org docker compose up -d --build
+services:
+  signaling:
+    build: ..
+    restart: unless-stopped
+    environment:
+      PORT: "4444"
+      # Set explicitly so the limits are what this file says, not whatever a
+      # future code default becomes. Over the limit, frames are paced, not
+      # dropped (server.ts `pace`); these bound how much a socket may queue.
+      SIGNAL_RATE_LIMIT: "${SIGNAL_RATE_LIMIT:-200}"
+      SIGNAL_GRACE_MS: "${SIGNAL_GRACE_MS:-60000}"
+      # Optional Cloudflare Realtime TURN credentials for GET /turn (calls
+      # across strict NATs). Put them in a .env file beside this one, never in
+      # the repo. Unset, /turn answers with no relay.
+      TURN_KEY_ID: "${TURN_KEY_ID:-}"
+      TURN_KEY_API_TOKEN: "${TURN_KEY_API_TOKEN:-}"
+    expose:
+      - "4444"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [signaling]
+    environment:
+      SIGNAL_DOMAIN: "${SIGNAL_DOMAIN:?set SIGNAL_DOMAIN to the DNS name pointing at this droplet}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

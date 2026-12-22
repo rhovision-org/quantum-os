@@ -1,3 +1,4 @@
+import { signPlan, signResult, validReview, type Review } from "./decision-review.js";
 import { digest, randomHex, roomSigner, verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 
 type Opening = { kind: "open"; id: string; nonce: string; proposal: string; at: number; deadline: number };
@@ -51,6 +52,20 @@ export interface ConsentView {
   canClose: boolean;
 }
 
+/** A closed local view, not a membership, unanimity or ratification proof.
+ * Question and forecast linkage are deliberately not inferred from room history.
+ * The scope is already a domain-separated digest; never export a room cap.
+ */
+export interface ConsentPublicationEvidence {
+  schema: "qos-consent-publication-evidence/1";
+  scope: string;
+  roundId: string;
+  opening: RoomRecord<Opening>;
+  closing: RoomRecord<Closing>;
+  outcome: "safe enough to try" | "objection outstanding";
+  recordHash: string;
+}
+
 export const CONSENT_HELP = [
   "/consent open <proposal> [| seconds, default 300]",
   "/consent object <id> <reason> · withdraw <id> · abstain <id>",
@@ -60,15 +75,57 @@ export const CONSENT_HELP = [
 export class RoomConsent {
   readonly scope: string;
   private readonly rounds = new Map<string, Round>();
+  private readonly reviews = new Map<string, Review>();
   private readonly storageKey: string;
 
-  constructor(roomId: string, private readonly storage: Pick<Storage, "getItem" | "setItem">) {
-    this.scope = consentScope(roomId);
+  constructor(roomId: string, private readonly storage: Pick<Storage, "getItem" | "setItem">,
+    /** Only for replaying a public evidence scope without the original room capability. */
+    evidenceScope?: string) {
+    if (evidenceScope !== undefined && !/^[a-f0-9]{64}$/.test(evidenceScope))
+      throw new Error("Invalid consent evidence scope");
+    this.scope = evidenceScope ?? consentScope(roomId);
     this.storageKey = "qos-room-consent-" + this.scope;
     try {
       const records: unknown = JSON.parse(storage.getItem(this.storageKey) ?? "[]");
       if (Array.isArray(records)) for (const record of records) this.ingest(record, Date.now(), true);
     } catch { /* Continue with whichever verifiable receipts were loaded. */ }
+    for (const id of this.rounds.keys()) {
+      try {
+        const raw = storage.getItem(this.storageKey + "-review-" + id);
+        if (raw) this.acceptReview(id, JSON.parse(raw), Date.now(), true);
+      } catch { /* A broken review must not hide other decisions. */ }
+    }
+  }
+
+  review(id: string) { return this.reviews.get(id); }
+  reviewEntries() { return this.reviews.entries(); }
+
+  acceptReview(id: string, value: unknown, now = Date.now(), restore = false): boolean {
+    const round = this.rounds.get(id);
+    if (!round?.close || (!restore && this.status(round, now) !== "safe enough to try")) return false;
+    const old = this.reviews.get(id);
+    if (old?.result || !validReview(this.scope, value, round.opening.author,
+      round.close.signature, round.close.data.at, now)) return false;
+    if (old && (old.plan.signature !== value.plan.signature || !value.result)) return false;
+    const review = { plan: value.plan, result: value.result };
+    if (!restore) {
+      try {
+        this.storage.setItem(this.storageKey, JSON.stringify([...this.records()]));
+        this.storage.setItem(this.storageKey + "-review-" + id, JSON.stringify(review));
+      } catch { return false; }
+    }
+    this.reviews.set(id, review);
+    return true;
+  }
+
+  predict(id: string, seed: Uint8Array, prediction: string, date: string, now = Date.now()): boolean {
+    const close = this.rounds.get(id)?.close;
+    return !!close && this.acceptReview(id, signPlan(this.scope, seed, close.signature, prediction, date, now), now);
+  }
+
+  report(id: string, seed: Uint8Array, outcome: string, now = Date.now()): boolean {
+    const plan = this.review(id)?.plan;
+    return !!plan && this.acceptReview(id, signResult(this.scope, seed, plan, outcome, now), now);
   }
 
   *records(): Iterable<RoomRecord<ConsentEvent>> {
@@ -175,6 +232,47 @@ export class RoomConsent {
       ? "objection outstanding" : "safe enough to try";
   }
 
+  /** Export only a non-contested signed closure, with every objection in its
+   * snapshot (including withdrawn ones). A later conflicting view must block a
+   * new export, not be silently discarded. An old export cannot prove absence
+   * of evidence that was not known at the time.
+   */
+  publicationEvidence(id: string, now = Date.now()): ConsentPublicationEvidence | null {
+    const round = this.rounds.get(id);
+    if (!round?.close) return null;
+    const outcome = this.status(round, now);
+    if (outcome !== "safe enough to try" && outcome !== "objection outstanding") return null;
+    const evidence = { schema:"qos-consent-publication-evidence/1" as const,
+      scope:this.scope, roundId:id, opening:round.opening, closing:round.close, outcome };
+    return structuredClone({...evidence, recordHash:digest(evidence)});
+  }
+
+  /** Replay the same acceptance rules without trusting projected outcome,
+   * publisher wallet, room capability, or a separately supplied timestamp.
+   * Verifies the presented closure only, not all peers' historical views.
+   */
+  static verifyPublicationEvidence(value: unknown, now = Date.now()): value is ConsentPublicationEvidence {
+    try {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+      const e = value as ConsentPublicationEvidence;
+      if (Object.keys(e).length !== 7 || e.schema !== "qos-consent-publication-evidence/1" ||
+          typeof e.scope !== "string" || !/^[a-f0-9]{64}$/.test(e.scope) ||
+          typeof e.roundId !== "string" || !ID.test(e.roundId) ||
+          typeof e.recordHash !== "string" || !/^[a-f0-9]{64}$/.test(e.recordHash) ||
+          e.opening?.data?.kind !== "open" || e.closing?.data?.kind !== "close" ||
+          e.opening.data.id !== e.roundId || e.closing.data.id !== e.roundId) return false;
+      // Bound the presented bytes before replay; the signed-room record limit
+      // remains authoritative for each individual record.
+      if (bytes.encode(JSON.stringify(e)).length > 250_000) return false;
+      const replay = new RoomConsent("", {getItem:()=>null,setItem:()=>{}}, e.scope);
+      if (!replay.receive(e.opening,true,now) || !replay.receive(e.closing,true,now)) return false;
+      const actual = replay.publicationEvidence(e.roundId,now);
+      if (!actual || actual.recordHash !== e.recordHash || actual.outcome !== e.outcome) return false;
+      const {recordHash,...content} = e;
+      return digest(content) === recordHash;
+    } catch { return false; }
+  }
+
   /** What the click-through card shows for one round, from this identity's view. */
   view(id: string, seed: Uint8Array, now = Date.now()): ConsentView | null {
     const round = this.rounds.get(id);
@@ -210,12 +308,14 @@ export class RoomConsent {
    * this; the idea card's propose button calls it with the revealed idea.
    */
   open(proposal: string, seconds: number, seed: Uint8Array, publish: (r: RoomRecord<ConsentEvent>) => void,
-    now = Date.now()): { id: string | null; message: string } {
+    now = Date.now(), linkedNonce?: string): { id: string | null; message: string } {
     if (!text(proposal, 768) || !Number.isInteger(seconds) || seconds < 10 || seconds > 86_400) {
       return { id: null, message: "Enter a proposal and a window from 10 to 86,400 seconds." };
     }
     const signer = roomSigner(seed, this.scope);
-    const nonce = randomHex(16);
+    if (linkedNonce !== undefined && !NONCE.test(linkedNonce))
+      return { id: null, message: "Invalid decision-link commitment." };
+    const nonce = linkedNonce ?? randomHex(16);
     const id = consentId(this.scope, signer.author, nonce);
     const record = signer.sign({ kind: "open", id, nonce, proposal, at: now, deadline: now + seconds * 1000 } as ConsentEvent);
     if (!this.receive(record, false, now)) return { id: null, message: "This room has reached its active consent round limit." };

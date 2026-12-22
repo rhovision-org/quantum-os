@@ -82,10 +82,23 @@ const RATE_WINDOW_MS = parseInt(process.env.SIGNAL_RATE_WINDOW_MS ?? "1000", 10)
 // enough to absorb one join. The sustained rate is what protects the server;
 // the burst is what makes a legitimate join land.
 const RATE_BURST = parseInt(process.env.SIGNAL_RATE_BURST ?? String(RATE_LIMIT * 4), 10);
+// Past the bucket, frames wait rather than drop (see `pace`). This bounds the
+// wait per socket: at the default rate 2000 frames is ten seconds of backlog,
+// several 15-peer joins' worth, and 4 MB is sixteen full-size frames.
+const PACE_MAX_FRAMES = parseInt(process.env.SIGNAL_PACE_MAX_FRAMES ?? "2000", 10);
+const PACE_MAX_BYTES = parseInt(process.env.SIGNAL_PACE_MAX_BYTES ?? String(4 * 1024 * 1024), 10);
+
+interface RateState {
+  tokens: number;
+  last: number;
+  backlog: string[];
+  backlogBytes: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
 
 // Build marker — surfaced at GET / so a deploy can be confirmed from outside
 // (`curl https://…/` shows the live build). Bump this string on each meaningful deploy.
-const BUILD = "2026-09-18-resume-relay";
+const BUILD = "2026-12-20-paced-relay";
 
 /**
  * How long a peer whose socket died stays in the room, waiting to come back.
@@ -126,7 +139,9 @@ export class SignalingServer {
   // ws → peerId for relay authentication
   private wsIndex = new Map<WebSocket, string>();
   // ws → rate-limit state
-  private rateMap = new Map<WebSocket, { tokens: number; last: number }>();
+  private rateMap = new Map<WebSocket, RateState>();
+  private refused = 0;
+  private paced = 0;
 
   constructor(private port: number) {
     // HTTP server handles health checks (GET /), TURN credential minting
@@ -164,6 +179,7 @@ export class SignalingServer {
       res.end(JSON.stringify({
         status: "ok", build: BUILD, rooms: this.rooms.size,
         limit: RATE_LIMIT, burst: RATE_BURST, windowMs: RATE_WINDOW_MS,
+        paceMaxFrames: PACE_MAX_FRAMES, refused: this.refused, paced: this.paced,
         maxPayload: MAX_PAYLOAD, graceMs: GRACE_MS,
         queueMaxMsgs: QUEUE_MAX_MSGS, queueMaxBytes: QUEUE_MAX_BYTES,
         queued, queuedBytes, queueDropped, heldSeats: held,
@@ -178,8 +194,8 @@ export class SignalingServer {
 
   start(): void {
     this.wss.on("connection", (ws) => this.onConnect(ws));
-    this._http.listen(this.port, () => {
-      console.log(`[quantum-os signaling] listening on ws://0.0.0.0:${this.port}`);
+    this._http.listen(this.port, process.env.SIGNAL_HOST || undefined, () => {
+      console.log(`[quantum-os signaling] listening on ws://${process.env.SIGNAL_HOST || "0.0.0.0"}:${this.port}`);
     });
 
     // Ping every 30s to keep the proxy from closing idle WebSocket connections.
@@ -204,6 +220,7 @@ export class SignalingServer {
   /// Close every socket and the listener; grace timers are cleared with the rooms.
   stop(): void {
     if (this._heartbeat) clearInterval(this._heartbeat);
+    for (const rs of this.rateMap.values()) if (rs.timer) clearTimeout(rs.timer);
     for (const room of this.rooms.values()) for (const id of room.peerIds()) room.remove(id);
     this.rooms.clear();
     for (const ws of this.wss.clients) { try { ws.terminate(); } catch { /* ignore */ } }
@@ -217,18 +234,19 @@ export class SignalingServer {
     w._missed = 0;
     w.on("pong", () => { w._missed = 0; });
 
-    this.rateMap.set(ws, { tokens: RATE_BURST, last: Date.now() });
+    this.rateMap.set(ws, { tokens: RATE_BURST, last: Date.now(), backlog: [], backlogBytes: 0, timer: null });
 
     ws.on("message", (data) => {
-      if (!this.checkRate(ws)) {
-        this.send(ws, { type: "error", message: "rate limit exceeded" });
+      const text = data.toString();
+      const state = this.rateMap.get(ws);
+      // Frames already waiting go first, so a paced socket keeps its order.
+      if (state && state.backlog.length === 0 && this.checkRate(ws)) {
+        this.dispatch(ws, text);
         return;
       }
-      try {
-        const msg = JSON.parse(data.toString()) as SignalMsg;
-        this.handle(ws, msg);
-      } catch {
-        this.send(ws, { type: "error", message: "invalid JSON" });
+      if (!state || !this.pace(ws, state, text)) {
+        this.refused++;
+        this.send(ws, { type: "error", message: "rate limit exceeded" });
       }
     });
 
@@ -241,6 +259,58 @@ export class SignalingServer {
         console.error("[disconnect] cleanup failed:", err);
       }
     });
+  }
+
+  private dispatch(ws: WebSocket, text: string): void {
+    try {
+      const msg = JSON.parse(text) as SignalMsg;
+      this.handle(ws, msg);
+    } catch {
+      this.send(ws, { type: "error", message: "invalid JSON" });
+    }
+  }
+
+  /**
+   * Over the limit: hold the frame and relay it when the bucket refills,
+   * rather than drop it.
+   *
+   * Dropping was the room-size ceiling. A join is a burst — offers, ICE, and
+   * the ~10 sealed sync frames every peer sends every arrival — and a frame
+   * dropped from the middle of it is a handshake that never completes or a
+   * peer that never receives the room's state, with nothing on screen to say
+   * so. Measured with scripts/qos-cli/room-scale.mjs at the old 20/s: 15 peers
+   * joining together lost the join state on 94 of 210 pairs. Paced, the same
+   * join arrives a little late and complete. The backlog is bounded per
+   * socket (PACE_MAX_FRAMES / PACE_MAX_BYTES); only past it is a frame
+   * refused, which is the abuse case the limit exists for.
+   */
+  private pace(ws: WebSocket, state: RateState, text: string): boolean {
+    if (state.backlog.length >= PACE_MAX_FRAMES || state.backlogBytes + text.length > PACE_MAX_BYTES) return false;
+    state.backlog.push(text);
+    state.backlogBytes += text.length;
+    this.paced++;
+    if (!state.timer) this.drainLater(ws, state);
+    return true;
+  }
+
+  private drainLater(ws: WebSocket, state: RateState): void {
+    // Time until one token is back, at least a tick.
+    const wait = Math.max(5, Math.ceil(((1 - state.tokens) / RATE_LIMIT) * RATE_WINDOW_MS));
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      if (this.rateMap.get(ws) !== state) return;   // socket closed meanwhile
+      while (state.backlog.length && this.checkRate(ws)) {
+        const text = state.backlog.shift()!;
+        state.backlogBytes -= text.length;
+        this.dispatch(ws, text);
+      }
+      if (state.backlog.length) this.drainLater(ws, state);
+    }, wait);
+  }
+
+  /// Counters for tests and GET /: frames refused outright, frames delayed.
+  rateStats(): { refused: number; paced: number } {
+    return { refused: this.refused, paced: this.paced };
   }
 
   private checkRate(ws: WebSocket): boolean {
@@ -371,6 +441,8 @@ export class SignalingServer {
   }
 
   private onDisconnect(ws: WebSocket): void {
+    const rs = this.rateMap.get(ws);
+    if (rs?.timer) clearTimeout(rs.timer);
     this.rateMap.delete(ws);
     // Find the single peer on this socket and hold its seat (a resume within
     // GRACE_MS is silent; only the grace timer's expiry is a departure).
