@@ -109,6 +109,11 @@ prompt. Copy failure must degrade visibly (a selectable fallback), never silentl
   `prompt()`/`alert()`. Invalid input keeps the dialog open with an error.
 - `PART-JOIN-4` — Joining/opening a link carries its tier hint and works at all three
   levels.
+- `PART-JOIN-5` — The capability stays out of the address bar on every load: a stored
+  reveal (`qos-hide-room=no` from older builds) is ignored, a reveal (👁 or `/room show`)
+  lasts for the page only, the reveal/hide toggle is on screen at every tier next to
+  *Copy invite link*, and a room continued in its own tab from an embed opens the
+  capability-free URL. Only an explicit copy action carries the capability.
 
 **State/spec mapping.** `roomUrl`, `roomHash`, `syncRoomHash`, `adoptInviteName`,
 `joinRoomFromInput`, invite/join dialogs; `room-names.ts` parsing (`parseRoomHash`,

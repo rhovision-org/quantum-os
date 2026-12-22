@@ -263,6 +263,13 @@ if (!isWellFormed(msg)) {
 
 **Room ID as capability:** the signaling server does not enforce authentication. Knowing the room token IS the capability to join — consistent with the ZFA model. The room URL hash (`#room=cap:room:…`) is the bearer token, and it is also the key material: a peer without it can reach the relay's room by its hashed name and read nothing there.
 
+**Room capability on screen (screen-share safety).** The room token is a bearer secret, so the surfaces guaranteed to be in every screen share, screenshot and recording are part of the threat model: the address bar, the share row and the sidebar's room line. The browser keeps the capability off them:
+
+- **Hidden on every load.** The capability is taken out of the address bar once the app has read it. An explicit reveal (👁 or `/room show`) lasts for that page only and is never persisted — an old `qos-hide-room=no` in `localStorage` is ignored.
+- **The reveal/hide toggle is on screen at every Experience tier**, next to *Copy invite link*. No tier may hide it (Simple and Advanced show the short room id and the invite button, not the raw link).
+- **Automatic URL producers never carry the capability.** `syncRoomHash` (`history.replaceState`) writes the capability-free URL, and a room continued in its own tab from an embed opens the capability-free URL (`roomHash(…, false)`), never `window.location.href`. Only an explicit copy/invite action (`Copy invite link`, `/room ref`) hands out the link with the capability.
+- **Tests hold the line:** `packages/browser/test/ux/invitation-join.spec.mjs` — the Simple story (toggle → address bar → hide → reload hides), the stale `qos-hide-room=no` case, the toggle visible at Simple/Advanced/Expert, and the embed's own-tab continuation carrying no `cap:room:`.
+
 ### WebRTC transport security
 
 All peer-to-peer data channel traffic is protected by the WebRTC security stack:

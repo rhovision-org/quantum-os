@@ -52,11 +52,12 @@ export const PARTICIPATION: ParticipationModuleSpec[] = [
       { id: "PART-JOIN-2", text: "Opening an invite URL in a fresh browser joins that exact room, adopts the name, hides the cap, and allows connection/chat with the creator." },
       { id: "PART-JOIN-3", text: "Join room is a styled dialog accepting invite URLs or raw room caps with validation and keyboard/backdrop/cancel close." },
       { id: "PART-JOIN-4", text: "Pasting/opening an invite carries its tier hint and works at Simple, Advanced, and Expert." },
+      { id: "PART-JOIN-5", text: "The capability stays out of the address bar on every load: a stored reveal is ignored, a reveal lasts for the page only, the reveal/hide toggle is on screen at every tier, and a tab opened from an embed carries no capability." },
     ],
     surfaces: ["tabs", "chat"],
     stories: [
       {
-        id: "PART-JOIN-S", level: "simple", requirementIds: ["PART-JOIN-1", "PART-JOIN-2", "PART-JOIN-3"],
+        id: "PART-JOIN-S", level: "simple", requirementIds: ["PART-JOIN-1", "PART-JOIN-2", "PART-JOIN-3", "PART-JOIN-5"],
         statement: "As a Simple user I copy an invite link and a second Simple user opens it to join my room under its name; or I paste a link into Join a room.",
         test: { file: `${UX}/invitation-join.spec.mjs`, contains: "PART-JOIN simple:" },
       },

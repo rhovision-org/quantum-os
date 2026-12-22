@@ -89,6 +89,7 @@ cap:peer:024602460246024602460246…
 - `validateCapability(token)` — checks format, count balance, AND Pauli closure.
 - `tokenTwists(token)` — extracts `Uint8Array` of twist values from hex.
 - Knowing a room token IS the capability to join (bearer token in URL hash).
+- **The room capability on screen is a secret from the camera**, not from its holder: it stays out of the address bar on every load (a reveal — 👁 or `/room show` — lasts for the page only and is never persisted), the reveal/hide toggle is on screen at every tier next to *Copy invite link* (no tier may hide it), and anything that writes a URL or opens a window automatically (`syncRoomHash`, the embed's own-tab continuation) builds the capability-free URL. Only an explicit copy/invite action carries the cap; the raw share row stays Expert-only. Rules and tests: `SECURITY.md` "Room capability on screen", `docs/participation.md` `PART-JOIN-5`, `packages/browser/test/ux/invitation-join.spec.mjs` (`PART-JOIN simple:` + `CAPABILITY screen:`).
 
 ### Twist alphabet (8 symbols)
 
