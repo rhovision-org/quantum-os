@@ -24,10 +24,18 @@ or ` ask <question>`).
 **→ [Open the Jimbot room](https://rhovision-org.github.io/quantum-os/#/ask-jimbot?name=Ask+Jimbot&room=cap:room:65276741614125054565676145634767&tier=simple)**
 (also embedded at [jimscarver.com/talk](https://jimscarver.com/talk/))
 
+**→ [Talk to Jimbot, out loud](https://jimscarver.com/talk/voice/)** — press **Connect**, then
+**🎙 Press to talk**, ask your question, and it answers aloud. Tick **Keep listening after each
+answer** to talk back and forth without pressing again, untick **Speak answers** to read quietly,
+or type a question into the same page; pick the language you speak from the list. Your browser
+does the speech recognition and speech synthesis (Chrome, Chromium or Edge — Firefox has none),
+and the page joins the same room over the same relay, so there is nothing to install.
+
 Jimbot is an AI that speaks for me from [my story](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyStory.md)
 and writing, pulls no punches, and puts it in your terms. Click **Connect**, then ask
-`@jimbot …`. It's a bot and says so; it answers only while I have it running. Tell it
-something about me and it goes on a list I review before it treats it as true.
+`@jimbot …` — or just talk to it on the voice page. It's a bot and says so; it answers only
+while I have it running. Tell it something about me and it goes on a list I review before it
+treats it as true.
 
 ## Run your own room (recommended for any real group)
 
