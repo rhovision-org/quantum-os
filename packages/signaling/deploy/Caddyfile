@@ -1,0 +1,6 @@
+# TLS for the signaling relay. Caddy proxies WebSocket upgrades as-is, and
+# GET / (health) and GET /turn pass through to the server unchanged.
+{$SIGNAL_DOMAIN} {
+	encode gzip
+	reverse_proxy signaling:4444
+}

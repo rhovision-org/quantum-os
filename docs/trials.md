@@ -217,7 +217,7 @@ What that means in practice:
   minutes, one question, a single session — those are figures from sittings that went well, not
   conditions of entry. Two people is a group. An hour is enough. A group that meets for ten minutes a
   week for a month is running a trial, not failing to run one. The one requirement that is genuinely
-  technical rather than procedural is the signaling server's peer limit (below); everything else
+  technical rather than procedural is the signaling server's peer limit (below, now about 25); everything else
   bends.
 - **Either/or is fine.** Same room or remote. Synchronous or not. One decision or a dozen. A group of
   like-minded people or one that argues. A trial designed for "this" can be run as "that", if the
@@ -524,10 +524,14 @@ report.
 [scripts/qos-cli](../scripts/qos-cli/README.md)), or in the browser `/agent add` with the `observer`
 role. It runs on your own key and provider, like any agent.
 
-**Count the observer as a peer.** A group of eight people plus one observer needs nine seats.
-Earlier public-server tests saw 0 of 6 channels open at seven peers and 3 of 3 at four.
-The current [connection design](connection.md) uses a sealed signaling relay for ordinary
-messages and a ring with skip links for direct WebRTC. Check both paths before scheduling a trial.
+**The constraint you had to design around, and what changed.** An observer joining to watch **counts
+as a peer**. On the hosted signaling server the handshake was rate-limited and over-limit frames were
+dropped; measured there: **7 peers → 0 of 6 channels open**, 5 → 1 of 4, 4 → 3 of 3. Since build
+`2026-12-20-paced-relay` the server paces those frames instead of dropping them, and a room has been
+measured to hold **25 peers joining at once** (chat, join state and overlay links all complete —
+[connection.md](connection.md#how-many-people-a-room-holds)). For a trial group of 8–15, use a server
+running that build: the [self-hosted relay](connection.md#self-hosting-the-signaling-server), or the
+hosted one once it is redeployed. Video calls are still a full mesh and stay small (about six).
 
 A session with no observer is not a trial. It is a rehearsal, and it is worth running as one — but it
 cannot settle anything, because there is no record of what was predicted before the room spoke.
