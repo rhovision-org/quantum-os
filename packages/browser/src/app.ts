@@ -7634,7 +7634,12 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         sys(prov?.key ? `  **You need your own ${prov.key}**, set in that session's environment — not in the room.`
           : "  **It runs on your own Claude plan** (the session's Claude).");
         sys("```\n" + show(prompt) + "\n```");
-        sys("  Its cloud environment must allow quantum-os-signaling.onrender.com, and an agent there lasts only minutes after the chat goes quiet — "
+        // Name the signaling host this room actually uses (the default is
+        // build-time: Render when SIGNAL_URL is unset, the self-hosted relay
+        // when it is not).
+        let sigHost = sig;
+        try { sigHost = new URL(sig).host; } catch { /* keep the URL as given */ }
+        sys(`  Its cloud environment must allow ${sigHost}, and an agent there lasts only minutes after the chat goes quiet — `
           + `for one that stays, use /agent add on a computer that stays on. Guide: ${AGENT_DOCS_URL}`);
       } else {
         sys(`To add a ${who} to this room, paste this into a terminal on any computer with git and Node 18+:`);
