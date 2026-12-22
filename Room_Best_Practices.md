@@ -134,6 +134,11 @@ rules above operationalize ([Whitescarver, *Collective Intelligence Best Practic
 - **Including the absent matters.** Roughly 25% of members use such a system effectively, 25% under
   group pressure, 25% over-adopt it, 25% never use it — so reaching the silent quarter is where most
   of the unrealized closure lives (rule 12).
+- **One leader, and no manufactured agreement.** Groups with an elected leader or a computer leader
+  reached consensus; groups with both split. A tool that suggested minimal compromises reached perfect
+  consensus and did *worse* than the best individual
+  ([the account](EIES_Legacy.md#the-computer-leader-and-the-compromise-tool)). Measure a decision against
+  the best individual answer, not against how much people agree.
 - **Process practices that help:** seek **win-win-win consent** (from love, not fear — John Kellden);
   **experimentation over planning** (test alternatives against objective criteria); **equal
   participation** by soliciting everyone's concerns and objections; **working out loud**; **delayed
