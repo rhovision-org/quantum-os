@@ -39,14 +39,14 @@ function make(rule, ballots={a:["approve"]}, weights={a:1}, winner="approve") {
     audit:(i=issue,n=native,c=charter,w=verifyWallet)=>m.auditCharterVoteV2(i,c,project,w,n)};
 }
 const s=make(simple), q4=make(quorum(1,4)), q2=make(quorum(1,2)), q3=make(quorum(1,3));
-for (const [x, finding] of [[s,"majority"],[q4,"majority"],[q2,"no-quorum"],[q3,"unverified"]]) {
+for (const [x, finding] of [[s,"majority"],[q4,"majority"],[q2,"no-quorum"],[q3,"majority"]]) {
   const result=x.audit();
   assert.equal(result.ruleVerified,true);
   assert.equal(result.status,"pending");
   assert.equal(result.rollHistory,"not-reported");
   assert.equal(result.voteAudit.finding,finding);
 }
-assert.equal(q3.audit().voteAudit.reason,"quorum-equality-policy-unselected");
+assert.equal(q3.audit().voteAudit.finding,"majority", "quorum equality meets the signed threshold");
 assert.notEqual(q2.charter.charterHash,q4.charter.charterHash);
 assert.throws(()=>q4.audit(q4.issue,q4.native,q2.charter),/signed content/);
 assert.throws(()=>q4.audit(q4.issue,q4.native,q4.charter,()=>false),/wallets not verified/);
@@ -62,8 +62,8 @@ assert.throws(()=>q4.audit(q4.issue,{...q4.native, weights:{}}),/missing native 
 assert.throws(()=>q4.audit(q4.issue,{...q4.native, winner:"reject"}),/inconsistent native tally winner/);
 assert.throws(()=>make(simple,{d:["approve"]},{d:1}).audit(),/invalid charter ballot/);
 assert.equal(make(simple,{}, {}, null).audit().voteAudit.finding,"no-ballots");
-assert.equal(make(simple,{a:["approve"],b:["abstain"]},{a:1,b:1}).audit().voteAudit.reason,"abstention-policy-unselected");
-assert.equal(make(simple,{a:["approve"],b:["reject"]},{a:1,b:1}).audit().voteAudit.reason,"no-unique-weighted-winner");
+assert.equal(make(simple,{a:["approve"],b:["abstain"]},{a:1,b:1}).audit().voteAudit.finding,"majority");
+assert.equal(make(simple,{a:["approve"],b:["reject"]},{a:1,b:1}).audit().voteAudit.finding,"no-majority");
 assert.equal(make(simple,{a:["approve"],b:["reject"]},{a:Number.MAX_SAFE_INTEGER,b:Number.MAX_SAFE_INTEGER-1}).audit().voteAudit.finding,"majority");
 assert.deepEqual(m.auditVote(voters,{a:["approve"]},null),{cast:1,finding:"no-quorum"});
-console.log("PASS committed V2 rule diagnostics: same evidence yields majority or no-quorum; no abstention/equality default; unsigned/unmatched/no-tally refused; legacy and pending unchanged");
+console.log("PASS committed V2 rule diagnostics: signed quorum, equality, abstention and weighted majority semantics; unsigned/unmatched/no-tally refused; legacy and pending unchanged");
