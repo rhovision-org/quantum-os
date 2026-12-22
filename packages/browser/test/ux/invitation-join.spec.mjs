@@ -31,6 +31,19 @@ test("PART-JOIN simple: Simple user copies an invite link and another Simple use
     await a.page.press("#msg-input", "Enter");
     await expect(b.page.locator("#messages")).toContainText("welcome to the huddle");
 
+    // Simple shows the reveal/hide toggle too: 👁 puts the cap in the address
+    // bar, a second press takes it out, and a reload hides it again.
+    await expect(b.page.locator("#hide-btn")).toBeVisible();
+    await b.page.click("#hide-btn");
+    expect(b.page.url()).toContain("room=cap:room:");
+    await b.page.click("#hide-btn");
+    expect(b.page.url()).not.toContain("cap:room:");
+    await b.page.click("#hide-btn");
+    expect(b.page.url()).toContain("room=cap:room:");
+    await b.page.reload();
+    await waitForApp(b.page);
+    expect(b.page.url()).not.toContain("cap:room:");
+
     // Join room is a styled dialog (no native prompt), validates, and enters the same room.
     const c = await openTier(browser, "simple");
     contexts.push(c.context);
