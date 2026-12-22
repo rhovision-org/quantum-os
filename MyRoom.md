@@ -50,7 +50,7 @@ is to make your **own** room and share its URL only with people you trust:
 1. **[Open the app](https://rhovision-org.github.io/quantum-os/)** with no room in the URL — it
    mints a fresh, unguessable room for you.
 2. **Click Connect.**
-3. Click "Copy Invite Link" and send it to your trusted people.
+3. **Click Copy invite link** and send it to your trusted people.
 4. Tell them to **click Connect** when they arrive, and point them at the
    **[repo / README](https://github.com/rhovision-org/quantum-os)** so they know what they're
    joining.
