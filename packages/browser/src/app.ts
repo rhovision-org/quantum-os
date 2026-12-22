@@ -57,6 +57,7 @@ import { QosCommand } from "./qos-command.js";
 import { pickAskAgent, agentAskText, liveAgentTarget, agentCommand } from "./agent-ask.js";
 import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAgentRequest, providerOf, agentShellCommand, agentClaudePrompt, maskCap,
          parseGrantArgs, parseRevokeArgs, parseForkArgs, OWNER_TOKEN_RE, FORK_TOKEN_RE } from "./agent-invite.js";
+import { personalCommitmentControls } from "./issue-commitment.js";
 import { successSnapshot, renderSuccessPanel } from "./success-panel.js";
 import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
@@ -14556,6 +14557,15 @@ function buildIssueCard(g: Group, issue: Issue): HTMLElement {
     ctrls.appendChild(o);
   }
   if (ctrls.childElementCount) card.appendChild(ctrls);
+  const anchor = dyncapState?.anchor;
+  if (anchor) {
+    const room = activeRoom;
+    card.append(personalCommitmentControls(
+      [room.roomId, g.id, issue.id, anchor], issue.title,
+      () => uiActiveRoom === room && dyncapState?.anchor === anchor,
+      () => room.groupStore.get(g.id) === g && isMember(g, room.qpeer?.peerId ?? "self", anchor),
+    ));
+  }
   return card;
 }
 
