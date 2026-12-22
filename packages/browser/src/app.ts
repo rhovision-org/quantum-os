@@ -11059,13 +11059,19 @@ function holdLine(dropTrailingBackslash: boolean): void {
  * the iframe, and on a phone that squeezes the transcript. After the visitor's
  * first prompt, continue in the room's own tab. Nothing happens when the app is
  * already the top-level page, or if the browser blocks the pop-up.
+ *
+ * The tab is opened at the capability-free URL — what the address bar itself
+ * shows while hidden — never `window.location.href`, which carries
+ * `room=cap:room:…` whenever the visitor had revealed it. `qos-active-room`
+ * brings the room back in the new tab.
  */
 let ownTabOpened = false;
 function continueInOwnTab(): void {
   if (ownTabOpened) return;
   ownTabOpened = true;
   if (window.self === window.top) return;
-  try { window.open(window.location.href, "_blank", "noopener"); } catch { /* pop-up blocked: stay here */ }
+  const here = window.location.pathname + window.location.search + roomHash(activeRoom.roomId, false);
+  try { window.open(here, "_blank", "noopener"); } catch { /* pop-up blocked: stay here */ }
 }
 
 function send(): void {
