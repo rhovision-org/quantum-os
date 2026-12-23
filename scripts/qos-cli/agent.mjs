@@ -120,6 +120,9 @@ Options:
                      another room (fork-host.mjs). A copy gives no grants itself.
                      The owner capability comes from QOS_AGENT_OWNER (env), set by
                      the line /agent add copies — never on the command line.
+                     Under a supervisor (systemd) also set QOS_AGENT_SUPERVISED=1:
+                     /agent update and /agent restart then exit non-zero so the
+                     unit restarts the agent with the new code.
   --ai-model <m>     Model. Defaults: anthropic claude-haiku-4-5-20251001;
                      claude-code the CLI's configured model; deepseek deepseek-chat.
   --key <hex>        TEST-SYSTEM ONLY: a secp256k1 REV deploy key (64 hex
@@ -1636,6 +1639,12 @@ export async function run(args) {
   }
   // ---- owner update / restart -------------------------------------------------
   const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  // Under a supervisor (systemd) the unit owns the restart: with
+  // QOS_AGENT_SUPERVISED=1 the process exits non-zero and Restart=on-failure
+  // brings it back with the new code. A detached child would fight the unit —
+  // systemd tears down the unit's cgroup when the main process exits 0, taking
+  // the child with it.
+  const SUPERVISED = process.env.QOS_AGENT_SUPERVISED === "1";
   let restarting = false;
   function ownerRestart(d) {
     const reply = (ok, text) => ({ kind: "agent-ctl-reply", op: d.op, ok, text });
@@ -1656,7 +1665,12 @@ export async function run(args) {
   }
   // Start a fresh copy with the same command line, environment and log, then
   // exit; a pidfile from add-agent.sh / run-agents.sh follows the new process.
+  // Supervised (systemd): exit non-zero and let the unit do it instead.
   function respawn() {
+    if (SUPERVISED) {
+      console.log(`${TAG} supervised — exiting non-zero so the unit restarts the agent with the new code`);
+      process.exit(1);
+    }
     const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { cwd: process.cwd(), env: process.env, detached: true, stdio: "inherit" });
     child.unref();
     try {
