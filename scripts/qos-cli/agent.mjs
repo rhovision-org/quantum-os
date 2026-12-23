@@ -48,6 +48,7 @@ import { createFaucetServer } from "./faucet-http.mjs";
 import { createForkHost } from "./fork-host.mjs";
 import { createAgentRoleGrants } from "./agent-role-grants.mjs";
 import { ROLE_OPERATIONS } from "../../packages/browser/src/agent-role-wire.mjs";
+import { createOwnerTasks } from "./owner-tasks.mjs";
 import { spawn, spawnSync } from "node:child_process";
 
 const DEFAULT_SIGNAL = "wss://quantum-os-signaling.onrender.com";
@@ -1268,7 +1269,9 @@ export async function run(args) {
     onPeerLeft: (id) => { present.delete(id); introduced.delete(id); agents.delete(id); nameAnnouncedAt.delete(id); mem?.forgetPeer?.(id); checkCrowd(); },
     onError: (e) => noteError("peer", e),
     onChannelOpen: (id) => { onChannelOpen(id); mem?.serveStateTo(id); },
-    onMessage: (from, d) => { onMessage(from, d); void mem?.ingest(from, d); },
+    // Owner control (and its proofs, private questions and notes) is direct and
+    // private: it never goes into the room's memory or transcript.
+    onMessage: (from, d) => { onMessage(from, d); if (d?.kind !== "agent-ctl") void mem?.ingest(from, d); },
   });
 
   // ---- fork grants (fork-host.mjs): the owner lets another room have a copy ----
@@ -1492,6 +1495,7 @@ export async function run(args) {
         // the owner capability: `/agent update` (git pull --ff-only, then
         // restart) or `/agent restart` (restart only: reloads the story).
         if (d.op === "update" || d.op === "restart") { peer.send(from, ownerRestart(d)); break; }
+        if (d.op === "owner-task") { void ownerTasks.handle(d).then((out) => peer.send(from, out)); break; }
         // Private fork-owner commands and room-scoped role control proofs
         // have separate handlers and stores.
         const out = ROLE_OPERATIONS.includes(d.op)
@@ -1608,6 +1612,18 @@ export async function run(args) {
   }
 
   const roleGrants = createAgentRoleGrants({ stateDir, roomId, agentId: identity.peerId, owner: forkHost?.roleSponsor });
+  // Tasks for the owner alone (owner-tasks.mjs): proven per request, answered
+  // only to the owner, and kept out of the room and the visitors' persona.
+  const ownerTasks = createOwnerTasks({
+    stateDir, roomId, agentId: identity.peerId, owner: forkHost?.roleSponsor,
+    transcriptFile: memDir ? path.join(memDir, "rooms", roomHex, "transcript.jsonl") : null,
+    ask: advisor.enabled ? (q, context) => advisor.advise("ask", {
+      question: "[This is your owner, asking privately; the request is verified by the owner key. Here you are their helper, "
+        + "not their voice: help them with their work and projects and their life, using the saved conversation and their notes. "
+        + "Nothing you say here goes to the room.] " + q,
+      transcript: context,
+    }) : null,
+  });
   peer.connect();
   forkHost?.start();
   console.log(`${TAG} running as "${myName}" [role=${role.name}]  budget=${MAX_POSTS}/5min  min-gap=${Math.round(MIN_GAP_MS / 1000)}s  silent=${Math.round(SILENT_MS / 60000)}min  AI=${advisor.enabled ? advisor.model : "off"}  ask=faq+diagnostics. Ctrl-C to stop.`);

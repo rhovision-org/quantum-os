@@ -59,7 +59,7 @@ import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAge
          parseGrantArgs, parseRevokeArgs, parseForkArgs, OWNER_TOKEN_RE, FORK_TOKEN_RE } from "./agent-invite.js";
 import { personalCommitmentControls } from "./issue-commitment.js";
 import { successSnapshot, renderSuccessPanel } from "./success-panel.js";
-import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
+import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes, OWNER_TASK_MAX_TEXT, ownerTaskBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { projectCharterInput, projectLegacySuccessCharterBody, type SuccessCharter } from "./success-charter.js";
 import { buildQosCharterV2, encodeQosCharterReferenceV2 } from "./charter-v2-consumer.js";
@@ -4540,7 +4540,7 @@ function onAgentCtlReply(from: string, d: Record<string, unknown>): void {
   if (!until || until < Date.now()) return;
   pendingAgentCtl.delete(from);
   const who = peerLabel(from);
-  const text = String(d.text ?? "").slice(0, 2000);
+  const text = String(d.text ?? "").slice(0, d.op === "owner-task" ? 8000 : 2000);
   if (!d.ok) { sys(`✗ ${who}: ${text}`); return; }
   const token = typeof d.token === "string" && FORK_TOKEN_RE.test(d.token) ? d.token : null;
   if (d.op === "grant" && token) {
@@ -4566,6 +4566,27 @@ async function sendRoleControl(ctx: RoomContext, peer: string, owner: string,
   const mac = await crypto.subtle.sign("HMAC", key, roleControlBytes(ctx.roomId, peer, request) as BufferSource);
   const proof = Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, "0")).join("");
   pendingAgentCtl.set(peer, Date.now() + 30_000);
+  if (!ctx.qpeer?.send(peer, { ...request, proof })) {
+    pendingAgentCtl.delete(peer);
+    throw new Error("The agent could not be reached. Try again when it reconnects.");
+  }
+}
+
+let lastOwnerTaskAt = 0;
+/**
+ * A task for your own agent (owner-tasks.mjs): sent direct, never as chat, with
+ * an HMAC proof keyed by the SHA-256 of this browser's owner capability over
+ * the room, the agent and the request, so the capability itself never travels
+ * and nobody else in the room can make or replay one.
+ */
+async function sendOwnerTask(ctx: RoomContext, peer: string, owner: string, task: string, text?: string): Promise<void> {
+  const at = lastOwnerTaskAt = Math.max(Date.now(), lastOwnerTaskAt + 1);
+  const request = { kind: "agent-ctl", op: "owner-task", task, at, ...(text ? { text } : {}) };
+  const ownerKey = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(owner));
+  const key = await crypto.subtle.importKey("raw", ownerKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, ownerTaskBytes(ctx.roomId, peer, request) as BufferSource);
+  const proof = Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, "0")).join("");
+  pendingAgentCtl.set(peer, Date.now() + (task === "ask" ? 180_000 : 30_000));
   if (!ctx.qpeer?.send(peer, { ...request, proof })) {
     pendingAgentCtl.delete(peer);
     throw new Error("The agent could not be reached. Try again when it reconnects.");
@@ -7568,6 +7589,25 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
           setActiveRoom(ctx);
           try { sys(String(error?.message ?? error)); } finally { setActiveRoom(previous); }
         });
+        break;
+      }
+      if (sub === "ask" || sub === "note" || sub === "notes" || sub === "review") {
+        // Your own agent working for you: answered to you alone, never posted.
+        // `/agent ask @jimbot …` names the agent when more than one is here.
+        const owner = agentOwnerCap(false);
+        if (!owner) { sys("✗ this browser isn't the owner of an agent. /agent owner on the browser that added it carries ownership here."); break; }
+        let words = restWords;
+        let which: string | undefined;
+        if (words[0]?.startsWith("@")) { which = words[0].slice(1); words = words.slice(1); }
+        const text = words.join(" ").trim();
+        if ((sub === "ask" || sub === "note") && !text) { sys(`usage: /agent ${sub} [@agent] <${sub === "ask" ? "question" : "text"}>`); break; }
+        if (text.length > OWNER_TASK_MAX_TEXT) { sys(`✗ keep it under ${OWNER_TASK_MAX_TEXT} characters`); break; }
+        const target = pickAgentFor(which);
+        if ("error" in target) { sys(`✗ ${target.error}`); break; }
+        const ctx = activeRoom;
+        void sendOwnerTask(ctx, target.peerId, owner, sub, text || undefined).then(
+          () => { const prev = activeRoom; setActiveRoom(ctx); try { sys(`asking ${peerLabel(target.peerId)} privately…`); } finally { setActiveRoom(prev); } },
+          (error) => { const prev = activeRoom; setActiveRoom(ctx); try { sys(String(error?.message ?? error)); } finally { setActiveRoom(prev); } });
         break;
       }
       if (sub === "owner") {
