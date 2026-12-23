@@ -446,6 +446,16 @@ the list, plus the room transcript scanned for lines that read as suggestions fo
 improving a RhoVision project (a `should`, a `would be good`, a `could you`, …) with
 their sender and time — whether or not the bot queued them — since the last review.
 The log scan needs the room transcript, which is kept when the bot runs with `--persist`.
+**Owner tasks** (`owner-tasks.mjs`) let the owner use the bot for themselves, from any browser holding the owner
+capability (`/agent owner` carries it to a phone): `/agent ask [@agent] <question>` answers from the whole saved
+conversation of the room plus the owner's notes, `/agent note <text>` keeps a private note in `<state>/owner-notes.jsonl`
+(mode 0600), `/agent notes` reads them back, and `/agent review` returns the bot-review report. Each request is a direct
+`agent-ctl` envelope with an HMAC proof keyed by the SHA-256 of the owner capability over the room, the agent, the task
+and a timestamp, so the capability never travels, the proof is good for one room and one agent, it must be within a
+minute of the agent's clock, and the agent refuses any `at` not newer than the last one it accepted (no replay).
+Answers go to the owner alone; neither requests nor notes enter the room's memory, its transcript or the persona
+visitors are answered with. The tasks touch nothing outside the agent's state folder. `node owner-tasks.mjs --selftest`
+and `node owner-tasks.e2e.mjs` test it.
 There is no
 in-room approve: a display name is self-chosen, so nothing said in a room proves it
 is Jim. Needs `--ai`
