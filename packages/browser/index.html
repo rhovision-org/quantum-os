@@ -574,6 +574,18 @@
     .tab.unread { color: var(--warning); font-weight: 600; }
     /* A tab shows its whole name — the tab list scrolls rather than cutting one off. */
     .tab .tab-label { white-space: nowrap; }
+    /* Double-click a tab's name to edit it in place. */
+    .tab .tab-rename {
+      font: inherit;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--accent-border);
+      border-radius: var(--radius-sm, 3px);
+      padding: 0 0.3rem;
+      min-width: 6ch;
+      outline: none;
+    }
+    .tab .tab-rename[aria-invalid="true"] { border-color: var(--warning); }
     .tab .tab-close {
       background: none;
       border: none;
@@ -1413,7 +1425,8 @@
       <button id="tab-add" class="tab-add" title="Add a room tab" aria-haspopup="menu" aria-expanded="false">+<span class="tab-add-word">ROOM</span></button>
       <div id="tab-menu" class="tab-menu" role="menu" hidden>
         <button id="tab-new" class="tab-menu-item" role="menuitem">New room…<span>name it and open a fresh room tab</span></button>
-        <button id="tab-join" class="tab-menu-item" role="menuitem">Join room…<span>paste a room link or capability</span></button>
+        <button id="tab-join" class="tab-menu-item" role="menuitem">Join room…<span>paste an invite link or room code</span></button>
+        <button id="tab-edit" class="tab-menu-item" role="menuitem">Edit room…<span>change the room name</span></button>
       </div>
     </div>
   </div>

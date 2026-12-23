@@ -473,6 +473,7 @@ const tabAddBtn       = document.getElementById("tab-add") as HTMLButtonElement;
 const tabMenuEl       = document.getElementById("tab-menu") as HTMLDivElement;
 const tabNewBtn       = document.getElementById("tab-new") as HTMLButtonElement;
 const tabJoinBtn      = document.getElementById("tab-join") as HTMLButtonElement;
+const tabEditBtn      = document.getElementById("tab-edit") as HTMLButtonElement;
 
 // ---------------------------------------------------------------------------
 // State
@@ -2117,16 +2118,25 @@ function findPeerByName(name: string): string | null {
 // Tabs — multi-room substrate
 // ---------------------------------------------------------------------------
 
+/** A tab name is being edited in place: renderTabs waits until it ends. */
+let tabRenaming = false;
+let tabRenderPending = false;
+
 function renderTabs(): void {
+  // A repaint (an unread mark, a peer joining) would throw away a name being
+  // typed into a tab; hold it until the edit ends.
+  if (tabRenaming) { tabRenderPending = true; return; }
   tabListEl.innerHTML = "";
   for (const ctx of rooms.values()) {
     const tab = document.createElement("div");
+    tab.dataset.roomId = ctx.roomId;
     const isActive = ctx.roomId === uiActiveRoom.roomId;
     tab.className = "tab"
       + (isActive ? " active" : "")
       + (ctx.hasUnread && !isActive ? " unread" : "");
     const named = roomNames.get(ctx.roomId);
-    tab.title = (named ?? ctx.roomId) + (ctx.hasUnread && !isActive ? " (unread)" : "");
+    tab.title = (named ?? ctx.roomId) + (ctx.hasUnread && !isActive ? " (unread)" : "")
+      + " — double-click to rename";
     const label = document.createElement("span");
     label.className = "tab-label";
     label.textContent = (ctx.hasUnread && !isActive ? "● " : "") + roomDisplayName(ctx.roomId);
@@ -2343,13 +2353,13 @@ function joinRoomDialog(): Promise<void> {
     title.textContent = "Join a room";
     const label = document.createElement("label");
     label.className = "room-name-label";
-    label.textContent = "Room link or capability";
+    label.textContent = "Invite link or room code";
     label.htmlFor = "join-room-input";
     const input = document.createElement("input");
     input.type = "text";
     input.id = "join-room-input";
     input.className = "room-name-input";
-    input.placeholder = "paste an invite link or cap:room:… token";
+    input.placeholder = "paste an invite link or a cap:room:… code";
     input.autocomplete = "off";
     input.spellcheck = false;
     const err = document.createElement("div");
@@ -2374,7 +2384,7 @@ function joinRoomDialog(): Promise<void> {
       const roomId = extractRoomCap(input.value);
       ok.disabled = !roomId;
       err.textContent = forceError && !roomId
-        ? "Paste an invite link that contains room=cap:room:…, or the cap:room:… token itself."
+        ? "Paste an invite link that contains room=cap:room:…, or the cap:room:… code itself."
         : "";
       return !!roomId;
     };
@@ -2536,6 +2546,82 @@ function renameRoom(roomId: string, name: string): void {
   setRoomName(roomId, name);
   renderTabs();
   if (roomId === activeRoom.roomId) { syncRoomHash(); updateShareLink(); }
+}
+
+/** Rename a room and say so — the one message for every way of renaming. */
+function renameRoomAndSay(roomId: string, name: string): void {
+  renameRoom(roomId, name);
+  addMessage("", `this room is now called “${name}” here — invite links carry the new name`, "system");
+}
+
+/** The rename dialog for one room (Edit room… and a bare `/room rename`). */
+function editRoomNameDialog(roomId: string): void {
+  const current = roomNames.get(roomId) ?? "";
+  void roomNameDialog(current ? "Rename room" : "Name this room", "Save", current, roomId)
+    .then((name) => { if (name && name !== current) renameRoomAndSay(roomId, name); });
+}
+
+/**
+ * Edit a tab's name where it is. Enter saves, Escape cancels, and clicking
+ * away saves if the name is valid (otherwise it reverts). The same checks as
+ * the dialog apply — non-empty, not too long, unique among joined rooms — and
+ * a problem is shown on the field rather than saved.
+ */
+function startTabRename(roomId: string): void {
+  if (tabRenaming || !rooms.has(roomId)) return;
+  const tab = [...tabListEl.querySelectorAll<HTMLElement>(".tab")].find((t) => t.dataset.roomId === roomId);
+  const label = tab?.querySelector<HTMLElement>(".tab-label");
+  if (!tab || !label) return;
+  const current = roomNames.get(roomId) ?? roomDisplayName(roomId);
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "tab-rename";
+  input.value = current;
+  input.maxLength = ROOM_NAME_MAX + 20;
+  input.spellcheck = false;
+  input.autocomplete = "off";
+  input.setAttribute("aria-label", "Room name");
+  const fit = (): void => { input.style.width = `${Math.max(6, input.value.length + 1)}ch`; };
+  fit();
+  label.replaceWith(input);
+  tabRenaming = true;
+  input.focus();
+  input.select();
+
+  let done = false;
+  const finish = (name: string | null): void => {
+    if (done) return;
+    done = true;
+    tabRenaming = false;
+    tabRenderPending = false;
+    if (name && name !== current) renameRoomAndSay(roomId, name);
+    else renderTabs();
+  };
+  const check = () => checkRoomName(input.value, roomNames, roomId);
+  const showCheck = (): void => {
+    const c = check();
+    input.setAttribute("aria-invalid", String(!c.ok));
+    input.title = c.ok ? "Enter to save · Esc to cancel"
+      : c.error + (c.suggestion ? ` Try “${c.suggestion}”.` : "");
+  };
+  showCheck();
+  input.addEventListener("input", () => { fit(); showCheck(); });
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") { e.preventDefault(); finish(null); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      const c = check();
+      if (c.ok) finish(c.name);
+      else { showCheck(); addMessage("", `⚠ ${input.title} — name unchanged`, "system"); }
+    }
+  });
+  input.addEventListener("blur", () => {
+    const c = check();
+    finish(c.ok ? c.name : null);
+  });
+  // Typing in the field must not switch tabs or start another edit.
+  for (const ev of ["click", "mousedown", "dblclick"]) input.addEventListener(ev, (e) => e.stopPropagation());
 }
 
 /**
@@ -8202,18 +8288,12 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       } else if (sub === "name" || sub === "rename") {
         const wanted = arg.trim().slice(rParts[0].length).trim();
         const roomId = activeRoom.roomId;
-        const current = roomNames.get(roomId) ?? "";
-        const renamed = (name: string): void => {
-          renameRoom(roomId, name);
-          sys(`this room is now called “${name}” here — invite links carry the new name`);
-        };
         if (wanted) {
           const check = checkRoomName(wanted, roomNames, roomId);
-          if (check.ok) renamed(check.name);
+          if (check.ok) renameRoomAndSay(roomId, check.name);
           else sys(`⚠ ${check.error}${check.suggestion ? ` Try “${check.suggestion}”.` : ""} — name unchanged`);
         } else {
-          void roomNameDialog(current ? "Rename room" : "Name this room", "Save", current, roomId)
-            .then((name) => { if (name) renamed(name); });
+          editRoomNameDialog(roomId);
         }
       } else if (sub === "leave") {
         if (rooms.size <= 1) { sys("cannot leave the last room"); break; }
@@ -14873,6 +14953,16 @@ async function init(): Promise<void> {
   if (inviteNote) addMessage("", inviteNote, "system");
   if (pendingRoomNotice) { addMessage("", pendingRoomNotice, "system"); pendingRoomNotice = null; }
   tabJoinBtn.addEventListener("click", () => { setTabMenuOpen(false); void joinRoomDialog(); });
+  tabEditBtn.addEventListener("click", () => { setTabMenuOpen(false); editRoomNameDialog(uiActiveRoom.roomId); });
+  // Double-click a tab to rename it. Listened for on the list, not each tab:
+  // the first click of a double-click on another tab switches to it, which
+  // repaints the tabs, so the element first clicked is gone by the second.
+  tabListEl.addEventListener("dblclick", (e) => {
+    const tab = (e.target as Element | null)?.closest?.<HTMLElement>(".tab");
+    if (!tab?.dataset.roomId || (e.target as Element).closest(".tab-close")) return;
+    e.preventDefault();
+    startTabRename(tab.dataset.roomId);
+  });
   document.addEventListener("click", (e) => {
     if (tabMenuEl.hidden) return;
     const target = e.target as Element | null;
