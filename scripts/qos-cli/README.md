@@ -330,6 +330,18 @@ skills and AI; its own state under `<state>/forks/`; no room memory, no key, no 
 Keys are read from the agent machine's environment, never from the room. `bash stop-agents.sh <role>` stops
 it. Unlike `run-agents.sh` it has no default room and never turns on the faucet.
 
+**Owner update / restart.** An agent started with `QOS_AGENT_OWNER` can be updated or
+restarted from its owner's browser: `/agent update` runs `git pull --ff-only` in the agent's
+checkout and restarts it with the new code; `/agent restart` restarts it as it is (which
+re-reads the story sources). Without an owner the agent refuses — start it from `/agent add`
+or set `QOS_AGENT_OWNER` (the browser's owner capability, kept in `localStorage` under
+`qos-agent-owner`; `/agent owner` in the room copies it to carry it to another device).
+Normally the agent spawns a detached copy of itself to restart. Under a supervisor
+(systemd) set **`QOS_AGENT_SUPERVISED=1`** in the unit's environment instead: the agent
+then exits non-zero on update/restart and the unit (`Restart=on-failure`) starts the new
+process — a detached copy would be killed with the unit's cgroup when the main process
+exits.
+
 
 `agent.mjs` is a sibling daemon that joins a room as a **full member** (stable
 `cap:peer` + dyncap identity) and posts **measured** nudges according to its
