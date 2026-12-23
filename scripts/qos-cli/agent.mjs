@@ -176,6 +176,7 @@ export function parseArgs(argv) {
     else if (x === "--source") (a.sources ??= []).push(argv[++i]);
     else if (x === "--add-source") (a.addSources ??= []).push(argv[++i]);
     else if (x === "--addressed-only") a.addressedOnly = true;
+    else if (x === "--workdir") a.workdir = argv[++i];
     else if (x === "--person") a.person = argv[++i];
     else if (x === "--cmd") a.cmd = argv[++i];
     else if (x === "--turn") a.turn = true;
@@ -1623,6 +1624,28 @@ export async function run(args) {
         + "Nothing you say here goes to the room.] " + q,
       transcript: context,
     }) : null,
+    // `/agent do` drafts; only `/agent confirm <id>` runs a draft's commands,
+    // with no shell, inside the work folder (--workdir, else QOS_OWNER_WORKDIR,
+    // else the home folder).
+    workdir: path.resolve(args.workdir ?? process.env.QOS_OWNER_WORKDIR ?? (process.env.HOME || ".")),
+    draft: advisor.enabled ? (task, workdir) => advisor.advise("ask", {
+      question: "[This is your owner, asking privately; verified by the owner key. Draft, do not do: propose the exact commands "
+        + `that would carry out this task on their computer, in folders inside ${workdir}. Your owner will read them and run them only by confirming. `
+        + "Reply with ONE fenced json block and nothing else: {\"summary\": \"<one sentence>\", \"steps\": [{\"cwd\": \"<folder relative to the work folder>\", "
+        + "\"argv\": [\"program\", \"arg\", …]}]}. No shell: each step is one program and its arguments, so no pipes, redirects, globs or &&. "
+        + "At most 8 steps. Prefer reversible steps (a branch, a draft issue, a new file) to destructive ones. If it can't be done with commands, give a summary and no steps.] Task: " + task,
+      transcript: [],
+    }) : null,
+    run: (argv, cwd, timeout) => new Promise((resolve) => {
+      let output = "";
+      let child;
+      try { child = spawn(argv[0], argv.slice(1), { cwd, shell: false, timeout, stdio: ["ignore", "pipe", "pipe"] }); }
+      catch (e) { resolve({ code: -1, output: String(e?.message ?? e) }); return; }
+      const keep = (b) => { output = (output + b).slice(-4000); };
+      child.stdout.on("data", keep); child.stderr.on("data", keep);
+      child.on("error", (e) => resolve({ code: -1, output: String(e?.message ?? e) }));
+      child.on("close", (code) => resolve({ code: code ?? -1, output }));
+    }),
   });
   peer.connect();
   forkHost?.start();

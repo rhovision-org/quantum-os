@@ -4586,7 +4586,7 @@ async function sendOwnerTask(ctx: RoomContext, peer: string, owner: string, task
   const key = await crypto.subtle.importKey("raw", ownerKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = await crypto.subtle.sign("HMAC", key, ownerTaskBytes(ctx.roomId, peer, request) as BufferSource);
   const proof = Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, "0")).join("");
-  pendingAgentCtl.set(peer, Date.now() + (task === "ask" ? 180_000 : 30_000));
+  pendingAgentCtl.set(peer, Date.now() + (task === "ask" || task === "do" || task === "confirm" ? 600_000 : 30_000));
   if (!ctx.qpeer?.send(peer, { ...request, proof })) {
     pendingAgentCtl.delete(peer);
     throw new Error("The agent could not be reached. Try again when it reconnects.");
@@ -7591,7 +7591,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         });
         break;
       }
-      if (sub === "ask" || sub === "note" || sub === "notes" || sub === "review") {
+      if (["ask", "note", "notes", "review", "do", "drafts", "confirm", "cancel"].includes(sub)) {
         // Your own agent working for you: answered to you alone, never posted.
         // `/agent ask @jimbot …` names the agent when more than one is here.
         const owner = agentOwnerCap(false);
@@ -7600,7 +7600,8 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         let which: string | undefined;
         if (words[0]?.startsWith("@")) { which = words[0].slice(1); words = words.slice(1); }
         const text = words.join(" ").trim();
-        if ((sub === "ask" || sub === "note") && !text) { sys(`usage: /agent ${sub} [@agent] <${sub === "ask" ? "question" : "text"}>`); break; }
+        const need: Record<string, string> = { ask: "question", note: "text", do: "task", confirm: "draft number", cancel: "draft number" };
+        if (need[sub] && !text) { sys(`usage: /agent ${sub} [@agent] <${need[sub]}>`); break; }
         if (text.length > OWNER_TASK_MAX_TEXT) { sys(`✗ keep it under ${OWNER_TASK_MAX_TEXT} characters`); break; }
         const target = pickAgentFor(which);
         if ("error" in target) { sys(`✗ ${target.error}`); break; }
