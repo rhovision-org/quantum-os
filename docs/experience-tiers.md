@@ -14,6 +14,8 @@ on screen, never what you are allowed to do.
 The three are cumulative: a pack only adds surfaces. It never removes something
 Simple already shows.
 
+How this relates to the trust a group gives you: **[Levels and trust](levels-and-trust.md)**.
+
 ## Switching
 
 - **Settings → Experience** changes the tier immediately. No reload.
