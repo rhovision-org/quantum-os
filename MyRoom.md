@@ -19,6 +19,29 @@ or ` ask <question>`).
 > does, I rotate to a fresh room and update this page. If the room above is noisy, empty,
 > or gone, come back here for the current one.
 
+## Talk to Jimbot
+
+**→ [Open the Jimbot room](https://rhovision-org.github.io/quantum-os/#/ask-jimbot?name=Ask+Jimbot&room=cap:room:65276741614125054565676145634767&tier=simple)**
+(also embedded at [jimscarver.com/talk](https://jimscarver.com/talk/))
+
+**→ [Talk to Jimbot, out loud](https://jimscarver.com/talk/voice/)** — press **Connect**, then
+**🎙 Press to talk**, ask your question, and it answers aloud. Tick **Keep listening after each
+answer** to talk back and forth without pressing again, untick **Speak answers** to read quietly,
+or type a question into the same page; pick the language you speak from the list. Your browser
+does the speech recognition and speech synthesis (Chrome, Chromium or Edge — Firefox has none),
+and the page joins the same room over the same relay, so there is nothing to install.
+
+Jimbot is an AI that speaks for me from [my story](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyStory.md)
+and writing, pulls no punches, and puts it in your terms. Click **Connect**, then ask
+`@jimbot …` — or just talk to it on the voice page. It's a bot and says so; it answers only
+while I have it running. Tell it something about me and it goes on a list I review before it
+treats it as true.
+
+**→ [Make your own bot](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md)** —
+the guide (written for you and your AI) to building a bot that speaks for you from your own
+story, the way Jimbot was built from mine. It is the first step into the collective: then
+[open your own room](#run-your-own-room-recommended-for-any-real-group) below.
+
 ## Run your own room (recommended for any real group)
 
 Because **holding a room link _is_ your membership**, the private, sane way to collaborate
@@ -27,7 +50,7 @@ is to make your **own** room and share its URL only with people you trust:
 1. **[Open the app](https://rhovision-org.github.io/quantum-os/)** with no room in the URL — it
    mints a fresh, unguessable room for you.
 2. **Click Connect.**
-3. Copy your room URL from the address bar and send it to your trusted people.
+3. **Click Copy invite link** and send it to your trusted people.
 4. Tell them to **click Connect** when they arrive, and point them at the
    **[repo / README](https://github.com/rhovision-org/quantum-os)** so they know what they're
    joining.
@@ -67,5 +90,7 @@ point `--key` at anything holding real value.
 
 - **What it is & how to use it:** [README](https://github.com/rhovision-org/quantum-os) ·
   [User Guide](User_Guide.md) · [Room Best Practices](Room_Best_Practices.md)
+- **Make your own bot:** [MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md) —
+  build a bot that speaks for you from your own story
 - **Build your own agent:** [Developer Guide](Developer_Guide.md)
 - **Found a bug or have an idea?** [Submit an issue](https://github.com/rhovision-org/quantum-os/issues/new)

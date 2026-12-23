@@ -198,10 +198,29 @@ node dyncap.selftest.mjs # dyncap: sign→verify chain, canonicalization, fork d
 node facilitator-faq.mjs --selftest          # /facil ask answers QOS/decision basics without AI
 node facilitator-advisor.selftest.mjs        # advisor failures surface (incl. a Claude session limit)
 node skills.selftest.mjs                     # activity skills parse, load by name/path, reach the advisor's prompt
+node persona-source.mjs --selftest           # a role's grounding text: file, URL, cache fallback, never a guess
+node visitor-memory.mjs --selftest           # what visitors tell the Jim bot waits for review; only approved items reach it
+node agent-roles.selftest.mjs                # --role person: a bot for anyone, named for them, with Jim's rules and none of his details
 node skill-play.e2e.mjs                      # an agent with a skill answers /greeter rules and /greeter play over a relay
 node fork-host.selftest.mjs                  # fork grants: owner check, use limits, expiry, revoke + stop, restart
 node fork.e2e.mjs                            # a real fork: the owner's grant, a request from outside, a copy in room B, revoke stop
+node listener-controller.selftest.mjs        # 8-condition 2x2x2 controller (mock LLM, no API)
+node factorial-metrics.selftest.mjs          # accuracy vs tokens/calls, Wilson and paired deltas
+node factorial-manifest.selftest.mjs         # frozen item bank/verifier manifest validation + digest
 ```
+
+See the [offline factorial pilot](../../docs/factorial-pilot.md) for scoring and coverage checks using synthetic data.
+
+The **listener controller** is a standalone reasoning harness around the existing Claude-backed
+advisor, not a new model client and not yet part of `agent.mjs`. It implements the full 2 × 2 × 2
+design: RAG vs listener-triggered memory, single vs multiple candidates, and model vs verifier-gated
+closure. Four of the eight conditions are new; `direct` remains the external no-retrieval baseline.
+The advisor supplies `complete()`. See
+[docs/listener-controller.md](../../docs/listener-controller.md). Use
+`node listener-controller.cli.mjs --list-arms` for the conditions. Its selftest uses a deterministic
+mock; real runs inject `makeAdvisor(...).complete` with `--backend claude-code` or `api`. Freeze the
+item bank and verifiers with `--manifest-check` before collecting scores. No formal reasoning claim
+is made yet, and PR #322 stays draft until that manifest is reviewed.
 
 The dyncap suite proves the witness port matches the browser byte-for-byte
 (so the daemon's attributions verify there). The room key and hashed room id
@@ -216,6 +235,7 @@ which runs the real server over real sockets).
 
 ```bash
 npm install && node loopback.mjs            # two Node peers over a local relay: sealed chat over the control plane + a werift↔werift link for bulk
+node room-scale.mjs --peers 15              # 15 peers join the real signaling server at once: chat, join state, overlay links (needs pnpm build:signaling)
 node qos-cli.e2e.mjs                        # the one-shot CLI lands in the hashed room and exchanges sealed chat with a real QOSPeer
 node media-reject.selftest.mjs              # a data-only agent rejects a call's audio/video, keeps the data channel
 node turn-relay.selftest.mjs                # the default-relay auto-fetch (GET /turn) merges, falls back, and never overrides an explicit config
@@ -234,6 +254,8 @@ and checks the replies (and, for the observer, the files it writes):
 ```bash
 node list-cmd.e2e.mjs    # `/scribe list N` — the room's screen history
 node mentions.e2e.mjs    # `@skeptic` / `@scribe` in plain chat: each robot reads the mention for its own role (#341)
+node jim.e2e.mjs         # the Jim bot: its story reaches the model, it answers only when addressed, a missing story is said aloud, visitor memories wait for review
+node person.e2e.mjs      # a bot for anyone (--role person): announced under its own command, only its person's story reaches the model, visitor memories wait for review
 node mentions.mjs --selftest   # the `@name` parser: word boundaries, ambiguity, lemmas, code, emails
 node cooperative-closure-experiment.mjs --selftest   # #354 experiment harness: frozen bank, arms A–D, E unavailable (docs/cooperative-closure-experiment.md)
 node history.e2e.mjs    # a joiner is handed the conversation the facilitator heard (sync-chat)
@@ -307,6 +329,18 @@ skills and AI; its own state under `<state>/forks/`; no room memory, no key, no 
 `/agent revoke <id> stop` ends it. [`fork-host.mjs`](fork-host.mjs) has the details.
 Keys are read from the agent machine's environment, never from the room. `bash stop-agents.sh <role>` stops
 it. Unlike `run-agents.sh` it has no default room and never turns on the faucet.
+
+**Owner update / restart.** An agent started with `QOS_AGENT_OWNER` can be updated or
+restarted from its owner's browser: `/agent update` runs `git pull --ff-only` in the agent's
+checkout and restarts it with the new code; `/agent restart` restarts it as it is (which
+re-reads the story sources). Without an owner the agent refuses — start it from `/agent add`
+or set `QOS_AGENT_OWNER` (the browser's owner capability, kept in `localStorage` under
+`qos-agent-owner`; `/agent owner` in the room copies it to carry it to another device).
+Normally the agent spawns a detached copy of itself to restart. Under a supervisor
+(systemd) set **`QOS_AGENT_SUPERVISED=1`** in the unit's environment instead: the agent
+then exits non-zero on update/restart and the unit (`Restart=on-failure`) starts the new
+process — a detached copy would be killed with the unit's cgroup when the main process
+exits.
 
 
 `agent.mjs` is a sibling daemon that joins a room as a **full member** (stable
@@ -391,11 +425,74 @@ needs a certificate of its own there.
 nudges, dis/agreement synthesis), `scribe` (quietly tracks decisions, offers to
 record them as `/lemma`), `greeter` (welcomes newcomers, helps set a name), and
 `skeptic` (surfaces the unexamined assumption and asks for evidence before the group
-closes — the Room Best Practices Skeptic), and `observer` (records a live game —
-see below — and never steers). Each role picks a default name, a command
-prefix (`/facil`, `/scribe`, `/greeter`, `/skeptic`, `/observer`), an AI persona, and which
-proactive duties it performs. `facilitator.mjs` remains as a
+closes — the Room Best Practices Skeptic), `observer` (records a live game —
+see below — and never steers), and `jim` (below). Each role picks a default name, a command
+prefix (`/facil`, `/scribe`, `/greeter`, `/skeptic`, `/observer`, `/jim`), an AI persona, and which
+proactive duties it performs.
+
+**The Jim bot (`--role jim`).** A role that speaks for a real person: Jim
+Whitescarver, in the first person, from his own story. Its persona is grounded in
+a **source** (`persona-source.mjs`) — by default his
+[MyStory.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyStory.md)
+and the pages of his website (jimscarver.com's Current Work, including the
+[Jimbot](https://jimscarver.com/view/jimbot/) page), plus the fuller story file `jimbot/story.md` on that site (unlinked), fetched at startup so a restart picks up new chapters, and cached in `--state` for
+when it can't be fetched; `--source <path|url>` (repeatable) points it elsewhere, and `--add-source` adds
+one beside the defaults (an unpublished story kept on the machine as `~/…`, or in a private GitHub
+repo read with the token in `QOS_SOURCE_TOKEN`, which is sent to GitHub hosts only). It says it is
+a bot whenever asked, states life facts only from the source, never promises,
+votes or pays on Jim's behalf, and — with no readable source — says it knows
+nothing of his life rather than guessing. It introduces itself once and then speaks
+only when addressed (`/jim ask …`, `@jimbot …`, `/ask`) — except that while one
+person is alone with it, it answers their messages without being addressed, and says
+so once when a second person joins — and with `--ai` every
+question goes to the model in his voice rather than the canned FAQ. **What visitors
+tell it about Jim** (`/jim remember …`, or a memory shared in conversation, which the
+model marks with a private `REMEMBER:` line) goes onto a review list in
+`<state>/visitor-memories.json`, credited to whoever said it, and is never treated as
+fact while pending. Jim reviews it on the machine that runs the bot —
+`node visitor-memory.mjs --state <state> list | approve <id> | reject <id>` — and an
+approved item joins the bot's grounding on its next answer, no restart.
+`node bot-review.mjs --state <state>` is the whole review in one read-only command
+(it works for any `--role person` bot as well as Jimbot):
+the list, plus the room transcript scanned for lines that read as suggestions for
+improving a RhoVision project (a `should`, a `would be good`, a `could you`, …) with
+their sender and time — whether or not the bot queued them — since the last review.
+The log scan needs the room transcript, which is kept when the bot runs with `--persist`.
+**Owner tasks** (`owner-tasks.mjs`) let the owner use the bot for themselves, from any browser holding the owner
+capability (`/agent owner` carries it to a phone): `/agent ask [@agent] <question>` answers from the whole saved
+conversation of the room plus the owner's notes, `/agent note <text>` keeps a private note in `<state>/owner-notes.jsonl`
+(mode 0600), `/agent notes` reads them back, and `/agent review` returns the bot-review report. Each request is a direct
+`agent-ctl` envelope with an HMAC proof keyed by the SHA-256 of the owner capability over the room, the agent, the task
+and a timestamp, so the capability never travels, the proof is good for one room and one agent, it must be within a
+minute of the agent's clock, and the agent refuses any `at` not newer than the last one it accepted (no replay).
+Answers go to the owner alone; neither requests nor notes enter the room's memory, its transcript or the persona
+visitors are answered with. Those tasks touch nothing outside the agent's state folder. **Drafts, confirmed one at a time** (Jim, 23 December
+2026): `/agent do <task>` has the model propose the exact commands, which are shown and kept as draft `#n`, and nothing
+runs; `/agent confirm <n>` runs exactly that draft's commands once (it is forgotten first, so it can't run twice),
+`/agent cancel <n>` drops it, `/agent drafts` lists them, and a draft expires after 30 minutes. Each step is a program
+and its arguments run with no shell, in a folder inside the work folder (`--workdir`, else `QOS_OWNER_WORKDIR`, else
+the home folder), with a two-minute timeout, stopping at the first failure. `node owner-tasks.mjs --selftest`
+and `node owner-tasks.e2e.mjs` test it.
+There is no
+in-room approve: a display name is self-chosen, so nothing said in a room proves it
+is Jim. Needs `--ai`
+to be more than an intro: `node agent.mjs --room <cap> --role jim --ai --ai-backend claude-code`. `facilitator.mjs` remains as a
 thin back-compat shim (`--role facilitator`, historical `--state ./.qos-facilitator`).
+
+**What a person's bot does about trust.** Jimbot and every `--role person` bot share one
+goal (`trustPersona` in `agent-roles.mjs`): help the people in the room build trust in each
+other. The bot may point out a disagreement once and ask what each side sees that the other
+does not. It never decides, never leads beside a leader, and never says whom to trust or
+scores anyone. These are instructions to the AI model, not something the code enforces.
+
+**A bot for anyone (`--role person`).** The Jim bot's rules, for any person:
+`node agent.mjs --room <cap> --role person --person "Ann Smith" --source ~/my-story.md --ai --ai-backend claude-code --state ~/.qos-annbot`.
+It is named `annbot` and answers to `/ann` and `@annbot` (`--cmd` and `--name`
+change those; a command another role already owns is refused). It has no default
+source, so it speaks only from the `--source` files, and it keeps the same review
+list for what visitors tell it. How to write the story it speaks from — the
+interview, old sources, what to hold back for approval — is
+[MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md).
 
 **Recording a live game (`--role observer`).** An observer is a perspective, not a
 participant: it has no proactive duties, posts nothing unprompted, and answers only

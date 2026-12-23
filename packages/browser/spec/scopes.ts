@@ -92,6 +92,7 @@ export const SCOPE: SpecScopeConfig = {
     { pattern: "qos-ideation-*", scope: "per-room", role: "sealed ideation", owners: [APP] },
     { pattern: "qos-consent-*", scope: "per-room", role: "room consent", owners: [APP] },
     { pattern: "qos-evidence-*", scope: "per-room", role: "deliberation evidence", owners: [APP] },
+    { pattern: "qos-journal-v1:*", scope: "per-room", role: "QOS command journal checkpoint", owners: [APP] },
     // Per-browser records
     { pattern: "qos-name", scope: "per-browser", role: "display name", owners: [APP] },
     { pattern: "qos-dyncap-state", scope: "per-browser", role: "dyncap identity seed/seq", owners: [APP, "packages/browser/src/peer.ts"] },
@@ -101,7 +102,6 @@ export const SCOPE: SpecScopeConfig = {
     { pattern: "qos-room-names", scope: "per-browser", role: "room tab names", owners: [APP] },
     { pattern: "qos-room-tiers", scope: "per-browser", role: "room tier suggestions", owners: [APP] },
     { pattern: "qos-room-presets", scope: "per-browser", role: "room appearance presets", owners: [APP] },
-    { pattern: "qos-hide-room", scope: "per-browser", role: "hide room capability UI", owners: [APP] },
     { pattern: "qos-active-room", scope: "per-browser", role: "last active room", owners: [APP] },
     { pattern: "qos-vault", scope: "per-browser", role: "encrypted identity vault cache", owners: [APP] },
     { pattern: "qos-chain-cursors", scope: "per-browser", role: "chain read cursors", owners: [APP] },

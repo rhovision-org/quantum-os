@@ -2,19 +2,21 @@
 
 > **The rhovision vision: decentralized collective intelligence, so that humanity acts with collective intelligence rather than collective stupidity.** QuantumOS is where groups put that into practice.
 >
+> **Autonomy is the key.** You own your identity, your story, your room and your vote; the collective is what forms between members who stay themselves. **Trust is built, not assumed:** members vouch for each other, and those ratings form trust networks that weigh what each one says. **There is anonymity in numbers:** groups are people, and what a group shares outward is counts, statistics and results, protecting each member's privacy; anonymous voting within groups is planned for QuantumOS and for public or private chains. EIES research found four things a collective intelligence needs: **privacy, anonymity, autonomy and messaging**. Success follows Einstein's formula, A = x + y + z: work hard (easily), play hard, and keep your mouth shut. Whatever we say in public is a commitment open to criticism, so we speak freely in groups we trust. Personal goals and habits stay private ([success frameworks](https://github.com/rhovision-org/quantum-os/blob/main/docs/success-frameworks.md)). Joining it takes five moves: **make your bot**, **open your room**, **invite people**, **form groups**, and **query your groups** ([MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md#the-path-into-the-collective)). The last four happen here. Every RhoVision repository is listed under [Part of the RhoVision collective intelligence](#part-of-the-rhovision-collective-intelligence).
+>
 > **Trials first: help your group make better decisions.** We are starting decision trials on the Playground now. See [Trials: testing collective intelligence](docs/trials.md) and the [trials gate (#420)](https://github.com/rhovision-org/quantum-os/issues/420) for what is ready, what is next, and how a group can take part.
 
 **In summary:**
 
 QuantumOS (QOS) is a P2P Slack or Discord designed for making group decisions and deploying group resources, with a Rholo interface for when consensus needs to be publicly recorded and resources need to be exchanged.
 
-> **In depth... QOS is an intelligent gateway to each other and everything.** It is the Rho ZFA peer-to-peer layer — proven secure. Every identity, message, claim, and unit of value is a capability token whose validity is a machine-checked algebraic fact (Curry–Howard security, Lean-verified in [QLF](https://github.com/rhovision-org/quantum-logical-framework)), not a policy anyone has to trust or a server anyone has to ask. To an engineer that reads as *zero-trust p2p with capability tokens standing in for ACLs, sessions, and TLS all at once*. To anyone else it reads more simply: reaching another person and reaching the truth, the agreement, or the value between you are the same one verified act — the gateway to each other *is* the gateway to everything, because in QOS a relationship and a reality are the same kind of object.
+> **QuantumOS (QOS) is an intelligent gateway to each other and everything.** A rho ZFA-inspired peer-to-peer layer, with capability-oriented authorization and a Rust/WASM kernel. [QLF](https://github.com/rhovision-org/quantum-logical-framework) contains machine-checked algebraic invariants; these are not an end-to-end security proof of the deployed application.
 >
-> That security model runs **off-chain by default** — rooms, capability tokens, lemmas, notes, polls, rendezvous swaps, governance, and the file library are all verified peer-to-peer by the algebra itself, no consensus and no ledger required. That's not a limitation, it's the point: everyday activity leaves no public trace to correlate and costs nothing beyond the peers' own bandwidth. A blockchain (`/rholang`, the pooled token exchange, wrapped native tokens) is an opt-in extension reached for deliberately — a durable public record, a currency that must exist outside any one room — never a dependency of the security or privacy guarantee.
+> Ordinary room activity is **off-chain by default**. A signaling service assists connectivity; room membership, confidentiality, attribution, and authorization have distinct trust assumptions. Chain actions are opt-in.
 >
-> It is also **quantum-secure where it counts**: capability tokens, dyncap identity, and the identity vault are built from CSPRNG entropy, SHA-256, and AES-256-GCM — no factoring or discrete-log keypair for Shor's algorithm to break, only the same brute-force search a quantum computer only quadratically speeds up (Grover). Only the opt-in chain path (`/rholang deploy`, secp256k1) carries the classical exposure every blockchain has today — see [SECURITY.md](SECURITY.md#quantum-security).
+> The capability layer uses random secrets, hashing and symmetric cryptography. Identity tokens use the 34-byte issuer: ~134 bits of idealized output min-entropy, about 67 bits against generic Grover search. Its effective security depends on the generated token distribution, secret handling, implementation and transport; no application-wide post-quantum security claim is made. See [SECURITY.md](SECURITY.md).
 
-**Create reality together.** Two or more peers in a room share a ZFA process space — a combined `parallel(peer1, peer2, …)` that is provably ZFA-balanced by construction. The room is not a chat channel; it is a shared physical process where every identity is a capability token and every interaction is a verified quantum logical event.
+**Create reality together.** QLF's process model provides algebraic motivation for the room's process space. The application implements separately testable runtime mechanisms.
 
 Peer-to-peer QuantumOS running in the browser. ZFA kernel in Rust/WASM, WebRTC data channels for transport, self-hosted signaling server.
 
@@ -22,7 +24,11 @@ Peer-to-peer QuantumOS running in the browser. ZFA kernel in Rust/WASM, WebRTC d
 
 **Group processes:** **[User Guide →](User_Guide.md)** · **[Developer Guide (build agents) →](Developer_Guide.md)** · **[MacRhoLang — write your own commands →](MacRhoLang.md)** · **[Group Decisions →](Group_Decisions.md)** · **[QOS process orchestration (gate #264) →](docs/qos-process.md)** · **[Quantum Problem Solver →](Collective_Optimization.md)** · **[Governance (liquid democracy) →](Governance.md)** · **[Room Best Practices →](Room_Best_Practices.md)** · **[Live Testing (2+ people) →](Live_Testing.md)** · **[Trials — testing collective intelligence (with an observer) →](docs/trials.md)** · **[RhoQuCalc Macros — protocols as verified ρ-processes →](RhoQuCalc_Macros.md)**
 
+**Capability issuance:** **[Capability issuance profile →](docs/capability-issuance-profile.md)**
+
 **Case studies:** **[Multi-Stakeholder Governance →](GovernanceCaseStudy.md)** · **[Collaborative Learning →](CollaborativeLearningCaseStudy.md)** · **[Specialist Closure Room →](SpecialistRoomCaseStudy.md)** · **[Framework Self-Inquiry (draft) →](SelfInquiryCaseStudy.md)**
+
+**Engineering assurance:** [Historical engineering reports](docs/engineering-reports/README.md) — implementation evidence, resource qualification, review boundaries and trial readiness.
 
 ## Choose your path
 
@@ -30,7 +36,7 @@ Peer-to-peer QuantumOS running in the browser. ZFA kernel in Rust/WASM, WebRTC d
 |---|---|---|
 | **Using it** — joining a room, deciding things together | **[Open a room](https://rhovision-org.github.io/quantum-os/)** · [User Guide](User_Guide.md) · [My Room](MyRoom.md) · [Experience tiers](docs/experience-tiers.md) | [Group Decisions](Group_Decisions.md) · [Governance](Governance.md) · [Room Best Practices](Room_Best_Practices.md) · the demos below |
 | **Building it** — compiling, running a node, the wire contracts | [Quick Start](#quick-start) · [Build commands](#build-commands) · **[docs/architecture.md](docs/architecture.md)** | [docs/connection.md](docs/connection.md) · [docs/commands.md](docs/commands.md) · [SECURITY.md](SECURITY.md) · [Testing](#testing) |
-| **Extending it** — agents, macros, a chain behind the room | [Developer Guide](Developer_Guide.md) · [scripts/qos-cli](scripts/qos-cli/README.md) | [MacRhoLang](MacRhoLang.md) · [docs/rholang.md](docs/rholang.md) · [scripts/localnet](scripts/localnet/README.md) · **[The public testnet](https://github.com/rhovision-org/rholo/blob/dev/docs/src/node/testnet.md)** (the live net: hosts, genesis, the verified onboarding path, r-wallet) · [CLAUDE.md](CLAUDE.md) (the per-feature module map) |
+| **Extending it** — agents, macros, a chain behind the room | [Developer Guide](Developer_Guide.md) · [scripts/qos-cli](scripts/qos-cli/README.md) | [MacRhoLang](MacRhoLang.md) · [docs/rholang.md](docs/rholang.md) · [scripts/localnet](scripts/localnet/README.md) · **[The public testnet](https://github.com/rhovision-org/rholo/blob/dev/docs/src/node/testnet.md)** (the live net: hosts, genesis, the verified onboarding path, r-wallet) · [CLAUDE.md](CLAUDE.md) (the per-feature module map) · **[CONTRIBUTING.md](CONTRIBUTING.md)** (how a PR reaches `main`) |
 | **Understanding it** — why ZFA is the security model, the proofs | **[Where the quantum is](docs/the-quantum.md)** (the four ideas behind it, across repos) · [Manifesto](Manifesto.md) · **[quantum-logical-framework](https://github.com/rhovision-org/quantum-logical-framework)** (Lean 4, 218 modules, zero `sorry`) | [Consensus](Consensus.md) · [Collective Optimization](Collective_Optimization.md) · [RhoQuCalc Macros](RhoQuCalc_Macros.md) · [Related](#related) |
 | **Planning it** — what is designed but not yet code | [Roadmap](#roadmap--what-is-design-not-code) | the [`feature`](https://github.com/rhovision-org/quantum-os/issues?q=is%3Aissue+is%3Aopen+label%3Afeature) issues |
 
@@ -268,6 +274,30 @@ label. A doc PR that adds a design must land it here, not in the sections above
 (the review checklist is in [CLAUDE.md](CLAUDE.md#documentation-prs)).
 
 ---
+
+## Part of the RhoVision collective intelligence
+
+RhoVision's vision is collective intelligence: autonomous people, and the bots that speak for them,
+thinking and deciding together with no central server, so that a group is smarter than any one of its
+members. **Autonomy is the key.** You own your identity, your story, your room and your vote; the
+collective is what forms between members who stay themselves. **Trust is built, not assumed:** members vouch for each other, and those ratings form trust networks that weigh what each one says. **There is anonymity in numbers:** groups are people, and what a group shares outward is counts, statistics and results, protecting each member's privacy; anonymous voting within groups is planned for QuantumOS and for public or private chains. EIES research found four things a collective intelligence needs: **privacy, anonymity, autonomy and messaging**. Success follows Einstein's formula, A = x + y + z: work hard (easily), play hard, and keep your mouth shut. Whatever we say in public is a commitment open to criticism, so we speak freely in groups we trust. Personal goals and habits stay private ([success frameworks](https://github.com/rhovision-org/quantum-os/blob/main/docs/success-frameworks.md)). Joining it takes five moves:
+**make your bot**, **open your room**, **invite people**, **form groups**, and **query your groups**.
+[MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md#the-path-into-the-collective) walks through all five, starting with the bot.
+
+**Where QuantumOS fits:** it is the room, where steps 2 to 5 happen, and where your bot runs (`scripts/qos-cli`, `--role person`). Everything else in the table is reached from a room when a group wants something to last beyond it.
+
+| Repository | Live | Its part in the collective |
+|---|---|---|
+| **quantum-os** (this repository) | [rhovision-org.github.io/quantum-os](https://rhovision-org.github.io/quantum-os/) | **Your room.** Peer-to-peer rooms where you invite people, form groups, poll and decide, with AI agents as members. Your bot runs here |
+| [quantum-logical-framework](https://github.com/rhovision-org/quantum-logical-framework) | [rhovision-org.github.io/quantum-logical-framework](https://rhovision-org.github.io/quantum-logical-framework/) | **The logic underneath**, machine-checked in Lean. Home of [MyBot.md](https://github.com/rhovision-org/quantum-logical-framework/blob/main/MyBot.md), the guide to making your bot |
+| [rhogov](https://github.com/rhovision-org/rhogov) | [rhovision-org.github.io/rhogov](https://rhovision-org.github.io/rhogov/) | **Groups that outlast a room**: membership, liquid democracy, trust and councils on chain |
+| [rholo](https://github.com/rhovision-org/rholo) | [rholo.org](https://rholo.org) | **The record**: the chain node that keeps what a group decides when it has to last. Opt-in; rooms work without it |
+| [BYOID](https://github.com/rhovision-org/BYOID) | [rhovision-org.github.io/BYOID](https://rhovision-org.github.io/BYOID/) | **Your identity**, owned by you and carried into every room, group and app |
+| [rhobuilder](https://github.com/rhovision-org/rhobuilder) | [rhovision-org.github.io/rhobuilder](https://rhovision-org.github.io/rhobuilder/) | **Your group's apps**: design the new part of a rholo app and reuse what already exists |
+| [visual-rhobuilder](https://github.com/rhovision-org/visual-rhobuilder) | [rhovision-org.github.io/visual-rhobuilder](https://rhovision-org.github.io/visual-rhobuilder/) | **See an app design** and its races before anything is deployed, with no wallet |
+| [r-gen](https://github.com/rhovision-org/r-gen) | [rhovision-org.github.io/r-gen](https://rhovision-org.github.io/r-gen/) | **Work a community judges together**: claims, validations and provenance (CoEngineers and Ingenesist) |
+| [rhovision-org.github.io](https://github.com/rhovision-org/rhovision-org.github.io) | [rhovision-org.github.io](https://rhovision-org.github.io/) | **Rholang documentation**, the language the collective's contracts are written in |
+| [jimscarver.github.io](https://github.com/jimscarver/jimscarver.github.io) | [jimscarver.com](https://jimscarver.com/) | **Jim's site.** Talk to Jimbot, the first bot, at [jimscarver.com/talk](https://jimscarver.com/talk/) |
 
 ## Related
 

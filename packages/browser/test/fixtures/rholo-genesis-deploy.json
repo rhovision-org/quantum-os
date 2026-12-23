@@ -1,0 +1,13 @@
+{
+  "data": {
+    "phloLimit": 1000000,
+    "phloPrice": 1,
+    "shardId": "/testnet",
+    "term": "@\"test\"!(7)",
+    "timestamp": 123456789,
+    "validAfterBlockNumber": 4
+  },
+  "deployer": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+  "genesisHash": "abababababababababababababababababababababababababababababababab",
+  "signature": "3044022007d761b1620d303405702693e4c1cce01f363f6ab2f78822d180a47c761588a90220365eb0f601be4aeca5c4df23f438afec634ce7407ff08b6be2450269b72d7fb1"
+}

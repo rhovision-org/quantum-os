@@ -32,7 +32,10 @@ presentation on that legacy, linked under [Primary sources](#primary-sources).
 NJIT with NSF funding, from work begun in 1974. Electronic mail, conferences,
 membership directories, data collection forms, global searches, personal
 indexing. It ran for years and carried real communities: scientific research
-groups, the homebound handicapped, and eventually classrooms.
+groups, the homebound handicapped, and eventually classrooms. Its members included
+the futurists Alvin and Heidi Toffler and Stewart Brand, and the WikiWorld
+[EIES history](https://wikiworld.com/view/eies-history/) names it as the basis
+for later systems including Parti and The Well.
 
 The deck behind the figures here, *Back to the Network Nation Future: Web 0.1 =
 Web 3.0?*, inventories what EIES had: inquiry networking, decision support,
@@ -147,6 +150,34 @@ The formal-language row is the one to look at twice. The deck's Web 3.0 entry is
 "Rholang, Interact2?" — the question mark is doing real work, and the guess is a
 fair description of what this repository is trying to build. The rest of this
 document is about which parts of that guess are load-bearing.
+
+## The computer leader and the compromise tool
+
+EIES was also an experimental apparatus: Hiltz and Turoff ran controlled
+experiments on how groups decide. Their bar for collective intelligence was
+strict. A group has it only when its solution is better than the best solution
+any one member reached alone. Jim Whitescarver, who programmed two of the
+instruments, described what happened on his WikiWorld page
+[CollectiveIntelligence](https://wikiworld.com/view/collectiveintelligence/)
+(2006–2010). These are his recollections, not the published analysis:
+
+- **The computer leader** combined the members' rank orderings into a group
+  ordering and entered scripted leadership comments. Groups with an elected
+  leader reached consensus, and so did groups with the computer leader. Groups
+  with both did not: half followed one and half the other. This is why
+  `/facil chair` is a *single* neutral chair
+  ([scripts/qos-cli/README.md](scripts/qos-cli/README.md)).
+- **The compromise tool** suggested the smallest changes that would most improve
+  the group's agreement. Hiltz refused to use it with real groups. In
+  Whitescarver's informal tests it produced perfect consensus every time and no
+  collective intelligence: people contributed little of substance and did worse
+  than their best member.
+
+The second result is a warning for any room with an AI facilitator. Agreement is
+easy to manufacture and is not the goal. An agent should bring out the best
+individual answer and the objections to it, not nudge people toward the middle.
+Whitescarver would raise the bar further: a group should also beat a simple vote
+of its members' individual views.
 
 ## INTERACT: user programming, and why it matters here
 

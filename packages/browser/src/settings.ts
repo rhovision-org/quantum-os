@@ -278,6 +278,7 @@ export function mountSettings(host: SettingsHost): SettingsHandle {
 
   function renderAccount(parent: HTMLElement): void {
     const s = section("Your account");
+    s.classList.add("settings-account");
     s.appendChild(make("p", undefined,
       "Your name is the label peers see. Saving your identity makes it portable; restoring brings it back."));
     const row = make("div", "settings-row");
@@ -453,12 +454,12 @@ export function mountSettings(host: SettingsHost): SettingsHandle {
     const foot = make("div", "settings-footer");
     const v = model.version;
     foot.appendChild(document.createTextNode(
-      (v ? `${v} · ` : "") + "A tier changes what is on screen, never what you are allowed to do."));
+      (v ? `${v} · ` : "") + "A tier changes what is on screen, never what you are allowed to do. "));
     const link = document.createElement("a");
     link.href = DOCS_URL;
     link.target = "_blank";
     link.rel = "noopener";
-    link.textContent = " What the tiers do ↗";
+    link.textContent = "What the tiers do ↗";
     foot.appendChild(link);
     card.appendChild(foot);
 

@@ -45,6 +45,11 @@ export interface CallHost {
    * with nothing on screen to say so (quantum-os#126).
    */
   mediaBlocked(strict: boolean): string[];
+  /**
+   * Whether you are in the call, or someone else is, just changed — so the
+   * toolbar can say "Join Call" while a call is running without you.
+   */
+  changed?(): void;
 }
 
 export interface CallElements {
@@ -165,7 +170,11 @@ export interface Calls {
   audioTracks(): MediaStreamTrack[];
   /** A peer left, or ended their call: drop their tile. */
   peerGone(peerId: string): void;
+  /** A peer announced a call (`call-start`), before any of its media arrives. */
+  peerStarted(peerId: string): void;
   inCall(): boolean;
+  /** Someone else is in a call and you are not: Call would join it. */
+  joinable(): boolean;
   /** You pressed Leave while others are still in the call (the rejoin box is up). */
   hasLeft(): boolean;
   /** Choose the layout: the thumbnail grid, or speaker view. */
@@ -388,6 +397,10 @@ export function createCalls(host: CallHost, els: CallElements): Calls {
 
   /** Humans still sending into the call (agents never count). */
   const othersInCall = (): string[] => [...remote.keys()].filter((id) => !host.isAgent(id));
+  /** Peers that said they started a call; media may not have reached us yet. */
+  const announced = new Set<string>();
+  const joinable = (): boolean =>
+    !inCall && (othersInCall().length > 0 || [...announced].some((id) => !host.isAgent(id)));
 
   function paintRejoin(): void {
     const others = othersInCall();
@@ -620,6 +633,7 @@ export function createCalls(host: CallHost, els: CallElements): Calls {
     peer.broadcast({ kind: "call-start" });
     host.say(rejoining ? "📞 you rejoined the call" : "📞 you started a call");
     updateControls();
+    host.changed?.();
     reachTimers.push(
       setTimeout(() => checkMediaReach(false), 12_000),
       setTimeout(() => checkMediaReach(true), 35_000),
@@ -660,6 +674,7 @@ export function createCalls(host: CallHost, els: CallElements): Calls {
     if (left) host.say("📵 you left the call — Rejoin is where the call was");
     updateControls();
     paintRejoin();
+    host.changed?.();
   }
 
   function stopScreenTracks(): void {
@@ -791,6 +806,7 @@ export function createCalls(host: CallHost, els: CallElements): Calls {
       // are "alone" in a call and spuriously raises the call bar. Humans only.
       if (host.isAgent(peerId)) return;
       remote.set(peerId, stream);
+      host.changed?.();
       // Having left, keep the stream for a rejoin but neither show nor play it.
       if (left) { paintRejoin(); return; }
       attachRemote(peerId, stream);
@@ -800,11 +816,18 @@ export function createCalls(host: CallHost, els: CallElements): Calls {
       return [...remote.values()].flatMap((s) => s.getAudioTracks());
     },
     peerGone(peerId) {
-      remote.delete(peerId); unwatchLevel(peerId); removeTile(peerId);
+      remote.delete(peerId); announced.delete(peerId); unwatchLevel(peerId); removeTile(peerId);
       if (left) paintRejoin(); else hideBarIfIdle();
       if (els.bar?.hidden) setFull(false);
+      host.changed?.();
+    },
+    peerStarted(peerId) {
+      if (host.isAgent(peerId)) return;
+      announced.add(peerId);
+      host.changed?.();
     },
     inCall: () => inCall,
+    joinable,
     hasLeft: () => left,
     setView,
     view: () => view,

@@ -540,5 +540,40 @@ permission = "prompt";
   check("leaving an empty call just closes it", !rejoin() && bar.hidden, keys());
 }
 
+// --- "Join Call": a call is running and you are not in it -------------------
+//
+// The toolbar relabels Call from calls.joinable(), repainting on host.changed().
+// joinable() must be true exactly while someone else is in a call and you are
+// not: from their announcement (before any media), while their media is here,
+// after you leave a call they are still in, and false again once they go.
+{
+  let changes = 0;
+  const jCalls = mod.createCalls(
+    { peer: () => ({ ...peer, unpinNeighbor() {} }), say: () => {}, label: () => "peer",
+      isAgent: (id) => id === "bot", roomPeers: () => [], mediaBlocked: () => [],
+      changed: () => { changes++; } },
+    { bar: el(), tiles: el(), mute: el(), cam: el(), share: el() },
+  );
+  check("nobody calling: plain Call", !jCalls.joinable(), "joinable");
+  jCalls.peerStarted("bot");
+  check("an agent announcing a call does not make it joinable", !jCalls.joinable(), "joinable");
+  const before = changes;
+  jCalls.peerStarted("ann");
+  check("a peer's call-start makes it joinable before any media", jCalls.joinable(), "not joinable");
+  check("and the toolbar is told", changes > before, `changes ${before} -> ${changes}`);
+  jCalls.remoteStream("ann", new Stream([new Track("audio", "ann-voice")]));
+  check("still joinable while their media is here", jCalls.joinable(), "not joinable");
+  jCalls.toggle();
+  await settle();
+  check("once you are in the call it is plain Call again", jCalls.inCall() && !jCalls.joinable(), "joinable in call");
+  jCalls.toggle();
+  check("leaving a call others are still in: Join Call", !jCalls.inCall() && jCalls.joinable(), "not joinable after leaving");
+  jCalls.peerGone("ann");
+  check("when the last of them goes: plain Call", !jCalls.joinable(), "still joinable");
+  jCalls.peerStarted("dan");
+  jCalls.peerGone("dan");
+  check("a call announced then ended without media clears too", !jCalls.joinable(), "still joinable");
+}
+
 console.log(failed === 0 ? "\ncalls: all passed" : `\ncalls: ${failed} FAILED`);
 process.exit(failed ? 1 : 0);

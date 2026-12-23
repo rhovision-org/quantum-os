@@ -2,6 +2,12 @@
 //
 //   node packages/browser/test/success-charter.test.mjs
 
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { checkCharterRuleProposal } from "../../../contract/check-charter-rule-v1-proposal.mjs";
+import {
+  revAddressFromPublicKey, signCharterAuthorization, verifyCharterAuthorizations,
+} from "../src/charter-chain.js";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -118,6 +124,12 @@ await rejects("build rejects a roomCap field name", async () => {
 const capResult = await validateSuccessCharter({ ...draft, group: { ...draft.group, name: "cap:room:secret" } });
 ok("validate rejects a tampered artifact carrying a room cap", !capResult.ok && capResult.errors.some((e) => e.includes("room capability")), capResult.errors.join("; "));
 
+await rejects("dyncap attribution cannot masquerade as member signature", async () => {
+  const bad = base(); bad.members[0].signature = "fake"; await buildSuccessCharter(bad);
+});
+const fakeMemberSig = await validateSuccessCharter({ ...draft, members: [{...draft.members[0], signature:"fake"}] });
+ok("reject member signature claim", !fakeMemberSig.ok && fakeMemberSig.errors.some(e=>e.includes("hash-only TOFU")));
+
 // --- shape validation ------------------------------------------------------
 await rejects("empty objectives are rejected", async () => {
   const bad = base(); bad.objectives = []; await buildSuccessCharter(bad);
@@ -147,5 +159,22 @@ ok("goal share shape has no createdAt", !("createdAt" in sharedGoalShape));
 const json = JSON.stringify(draft);
 ok("artifact has no personal goal store", !json.includes("qos-goals:") && !json.includes("completedAt"));
 
+// A canonical wire artifact must bind all exported fields, not a normalized
+// projection that silently drops extensions.
+const extra = {...signed, objectives: signed.objectives.map((o,i)=>i===0?{...o,unboundExtension:"synthetic"}:o)};
+ok("reject unbound extension under unchanged hash", !(await validateSuccessCharter(extra)).ok);
+const padded = {...signed, group:{...signed.group,name:" "+signed.group.name}};
+ok("reject raw content differing from hashed normalization", !(await validateSuccessCharter(padded)).ok);
+
+// Use the existing browser-only test lane; the separate CLI fixture has its own dependencies.
+const policyVector = JSON.parse(readFileSync(new URL("../../../contract/success-charter-1-vector.json", import.meta.url), "utf8"));
+const policyKey = "01".repeat(32); // Public disposable fixture only.
+const policyAnchor = policyVector.content.proposer;
+const policySigner = hash => signCharterAuthorization(hash, policyAnchor, policyKey);
+const policyPub = policySigner(policyVector.charterHash).split(":")[2];
+const policyMembers = [{ anchor: policyAnchor, revAddr: revAddressFromPublicKey(policyPub), role: "admin" }];
+checkCharterRuleProposal(policyVector.content, policySigner, artifact => {
+  assert.deepEqual(verifyCharterAuthorizations(artifact, policyMembers), { valid: true, approvals: 1, adminApprovals: 1 });
+});
 console.log(`\n${fail === 0 ? "PASS" : "FAIL"}: success-charter.test.mjs — ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

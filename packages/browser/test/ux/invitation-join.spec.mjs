@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import {
-  openTier, openUser, clipboardText, connectPair, waitForApp, appUrl, trackErrors, ORIGIN,
+  openTier, openUser, clipboardText, connectPair, waitForApp, appUrl, trackErrors, ORIGIN, roomCap,
 } from "./helpers.mjs";
 
 test("PART-JOIN simple: Simple user copies an invite link and another Simple user joins and chats", async ({ browser }) => {
@@ -30,6 +30,19 @@ test("PART-JOIN simple: Simple user copies an invite link and another Simple use
     await a.page.fill("#msg-input", "welcome to the huddle");
     await a.page.press("#msg-input", "Enter");
     await expect(b.page.locator("#messages")).toContainText("welcome to the huddle");
+
+    // Simple shows the reveal/hide toggle too: 👁 puts the cap in the address
+    // bar, a second press takes it out, and a reload hides it again.
+    await expect(b.page.locator("#hide-btn")).toBeVisible();
+    await b.page.click("#hide-btn");
+    expect(b.page.url()).toContain("room=cap:room:");
+    await b.page.click("#hide-btn");
+    expect(b.page.url()).not.toContain("cap:room:");
+    await b.page.click("#hide-btn");
+    expect(b.page.url()).toContain("room=cap:room:");
+    await b.page.reload();
+    await waitForApp(b.page);
+    expect(b.page.url()).not.toContain("cap:room:");
 
     // Join room is a styled dialog (no native prompt), validates, and enters the same room.
     const c = await openTier(browser, "simple");
@@ -135,6 +148,98 @@ test("INVITE fallback: clipboard refusal opens a selectable link dialog instead 
     await page.getByRole("button", { name: "Close" }).click();
     await expect(fallback).toBeHidden();
     expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("CAPABILITY screen: a stored reveal (qos-hide-room=no) is ignored — hidden on load, reveal lasts the page", async ({ browser }) => {
+  const a = await openUser(browser, { storage: { "qos-hide-room": "no" } });
+  try {
+    // Open a room URL the way an invite link does, with the old reveal flag set.
+    const cap = await roomCap(a.page);
+    await a.page.goto(appUrl(`#/ask-jimbot?name=Ask+Jimbot&room=${cap}&tier=simple`));
+    await waitForApp(a.page);
+    expect(a.page.url()).not.toContain("cap:room:");
+    await expect(a.page.locator("#hide-btn")).toBeVisible();
+
+    // Revealing is explicit and page-local: a reload hides it again.
+    await a.page.click("#hide-btn");
+    expect(a.page.url()).toContain("room=cap:room:");
+    await a.page.reload();
+    await waitForApp(a.page);
+    expect(a.page.url()).not.toContain("cap:room:");
+
+    expect(a.errors).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});
+
+test("CAPABILITY screen: the reveal/hide toggle is on screen at Simple, Advanced and Expert", async ({ browser }) => {
+  for (const tier of ["simple", "advanced", "expert"]) {
+    const a = await openTier(browser, tier);
+    try {
+      await expect(a.page.locator("html")).toHaveAttribute("data-tier", tier);
+      await expect(a.page.locator("#hide-btn")).toBeVisible();
+      expect(a.page.url()).not.toContain("cap:room:");
+      expect(a.errors).toEqual([]);
+    } finally {
+      await a.context.close();
+    }
+  }
+});
+
+test("CAPABILITY screen: continuing in the room's own tab from an embed opens the capability-free URL", async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: ORIGIN });
+  try {
+    // A room this browser already knows, so the new tab can find it without a cap.
+    const seed = await context.newPage();
+    const seedErrors = trackErrors(seed);
+    await seed.goto(appUrl());
+    await waitForApp(seed);
+    const cap = await roomCap(seed);
+    await seed.close();
+    expect(seedErrors).toEqual([]);
+
+    const host = await context.newPage();
+    const hostErrors = trackErrors(host);
+    // The host page must be a loopback URL (a secure context) so the embedded
+    // app keeps WebCrypto: an about:blank parent makes the iframe insecure.
+    const url = appUrl(`#/ask-jimbot?name=Ask+Jimbot&room=${cap}&tier=simple`);
+    const hostHtml = `<!doctype html><meta charset="utf-8"><iframe id="room" style="width:1100px;height:700px" src="${url.replace(/&/g, "&amp;")}"></iframe>`;
+    await context.route("**/embed-host.html", (route) =>
+      route.fulfill({ contentType: "text/html; charset=utf-8", body: hostHtml }));
+    await host.goto(`${ORIGIN}/embed-host.html`);
+    const frame = await (await host.waitForSelector("#room")).contentFrame();
+    await waitForApp(frame);
+
+    // Connect, then reveal: the embedded page's own URL now carries the cap.
+    await frame.fill("#my-name", "Embedded");
+    await frame.click("#connect-btn");
+    await frame.waitForFunction(() => {
+      const el = document.querySelector("#msg-input");
+      return !!el && !el.disabled;
+    }, undefined, { timeout: 20_000 });
+    await frame.click("#hide-btn");
+    expect(frame.url()).toContain("cap:room:");
+
+    // First prompt: the room continues in its own tab — and that URL must not
+    // carry the capability even though the embed's URL does.
+    await frame.evaluate(() => {
+      window.__opened = [];
+      window.open = (u) => { window.__opened.push(String(u)); return null; };
+    });
+    await frame.fill("#msg-input", "hello from the embed");
+    await frame.press("#msg-input", "Enter");
+    const opened = await frame.evaluate(() => window.__opened);
+    expect(opened.length).toBe(1);
+    expect(opened[0]).toContain("/quantum-os/");
+    expect(opened[0]).not.toContain("cap:room:");
+    expect(opened[0]).not.toContain("room=");
+
+    await host.close();
+    expect(hostErrors).toEqual([]);
   } finally {
     await context.close();
   }
