@@ -29,7 +29,17 @@ This is a suggestion, not a ladder. A child may open Expert, and a group's admin
 Every command works when typed at any level. A room link is a bearer capability, so choosing who a
 child meets means choosing whom you give the link to. No level does that for you.
 
-## How trust grows today
+## Where trust starts
+
+Trust starts with **one person or bot rating another**. Personal trust grows into group trust, and
+group trust into the trust of an association of groups. The ratings stay the same and the starting
+point grows: you, then your group's members, then the members of several groups. rholo's
+[Building a trust network](https://github.com/rhovision-org/rholo/blob/dev/docs/src/qucalc/trust-network.md)
+shows all three with one set of ratings, and which network suits each.
+
+## How trust grows in a room today
+
+A room starts one step later than that, from a group's admins:
 
 1. A group starts with its admins at level 5.
 2. A member rates another with `/gov trust <member> <0–5>`. The rating counts for at most **one less
@@ -54,10 +64,10 @@ over several projects:
 | Compute trust levels on a node | rholo's [`rho:gov:trustLevels`](https://github.com/rhovision-org/rholo/blob/dev/docs/src/qucalc/extensions.md) |
 | Prove who someone is across rooms and groups | [BYOID](https://github.com/rhovision-org/BYOID) |
 
-Trust in a group starts from its admins. **Trust that starts from you**, so that each person sees the
-room through the people they chose, is not in QuantumOS.
-[Visual RhoBuilder](https://github.com/rhovision-org/visual-rhobuilder/pull/11) has a small model of
-it with made-up people. Whether a room should offer it is an open question in
+**Two things in `/gov` do not fit that model yet.** Trust is counted from the group's admins, and a
+member at level 0 cannot rate anyone, so a new person or bot cannot make the first rating.
+[Visual RhoBuilder](https://github.com/rhovision-org/visual-rhobuilder/pull/11) models personal, group
+and association trust with made-up people. Whether to change `/gov` is an open question in
 [#482](https://github.com/rhovision-org/quantum-os/issues/482).
 
 ## For developers
