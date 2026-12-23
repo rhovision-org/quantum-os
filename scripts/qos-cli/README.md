@@ -452,6 +452,12 @@ is Jim. Needs `--ai`
 to be more than an intro: `node agent.mjs --room <cap> --role jim --ai --ai-backend claude-code`. `facilitator.mjs` remains as a
 thin back-compat shim (`--role facilitator`, historical `--state ./.qos-facilitator`).
 
+**What a person's bot does about trust.** Jimbot and every `--role person` bot share one
+goal (`trustPersona` in `agent-roles.mjs`): help the people in the room build trust in each
+other. The bot may point out a disagreement once and ask what each side sees that the other
+does not. It never decides, never leads beside a leader, and never says whom to trust or
+scores anyone. These are instructions to the AI model, not something the code enforces.
+
 **A bot for anyone (`--role person`).** The Jim bot's rules, for any person:
 `node agent.mjs --room <cap> --role person --person "Ann Smith" --source ~/my-story.md --ai --ai-backend claude-code --state ~/.qos-annbot`.
 It is named `annbot` and answers to `/ann` and `@annbot` (`--cmd` and `--name`
