@@ -41,7 +41,7 @@ shows this running.
 
 **A group's rating is what the group decided.** No number worked out from its admins' or members'
 ratings is the group's opinion. A group should also be able to prove how it decided, so that others
-can check it. An association of groups works the same way.
+can check it. How much it shows, and to whom, is the group's choice. An association of groups works the same way.
 
 ## What a room does today
 
