@@ -25,6 +25,8 @@ ok(ann.persona.includes(trustPersona("Ann Smith")) && ROLES.jim.persona.includes
   "every person's bot, Jim's included, carries the same trust goal and limits");
 ok(/Suggest, never push/.test(ann.persona) && /Never decide for them/.test(ann.persona) && /Never tell anyone whom to trust/.test(ann.persona),
   "the trust goal suggests, never decides, and never says whom to trust");
+ok(/everyone starts with zero trust/.test(ann.persona) && /usually means someone is new, not that they did anything wrong/.test(ann.persona),
+  "the bot explains that zero trust means new, not bad");
 ok(!/trust in each other/.test(ROLES.facilitator.persona ?? ""), "the trust goal is for bots that speak for a person, not the working roles");
 const b = personRole({ person: "Ann Smith", cmd: "annie", name: "Annie's bot" });
 ok(b.cmd === "annie" && b.name === "Annie's bot", "--cmd and --name override the defaults");
