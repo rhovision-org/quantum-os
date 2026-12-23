@@ -6,7 +6,7 @@ mistake to make about this project.
 
 | | **Level** | **Trust** |
 |---|---|---|
-| What it is | How much of the room is on your screen | How much weight a group gives you |
+| What it is | How much of the room is on your screen | How much weight your vote has in a group |
 | Values | Simple, Advanced, Expert | 0 to 5 in each group |
 | Who sets it | You, in **Settings → Experience** | Other members, with `/gov trust` |
 | Where it lives | This browser | The group, as signed ratings |
@@ -31,26 +31,34 @@ child meets means choosing whom you give the link to. No level does that for you
 
 ## Where trust starts
 
-Trust starts with **one person or bot rating another**. Personal trust grows into group trust, and
-group trust into the trust of an association of groups. The ratings stay the same and the starting
-point grows: you, then your group's members, then the members of several groups. rholo's
+**Anyone can rate anything, freely.** A person or a bot can rate a person, a bot, a group, a file or a
+claim. A rating is always that one rater's opinion.
+
+**Your view is worked out from you:** your own ratings, and those of the people you trust, each step
+counting for less. rholo's
 [Building a trust network](https://github.com/rhovision-org/rholo/blob/dev/docs/src/qucalc/trust-network.md)
-shows all three with one set of ratings, and which network suits each.
+shows this running.
 
-## How trust grows in a room today
+**A group's rating is what the group decided.** No number worked out from its admins' or members'
+ratings is the group's opinion. A group should also be able to prove how it decided, so that others
+can check it. An association of groups works the same way.
 
-A room starts one step later than that, from a group's admins:
+## What a room does today
 
-1. A group starts with its admins at level 5.
+`/gov trust` is narrower than that. It is one way to weigh a group's votes:
+
+1. The group's admins count as level 5.
 2. A member rates another with `/gov trust <member> <0–5>`. The rating counts for at most **one less
-   than the rater's own level**, so two strangers cannot lift each other. A member at
-   level 0 cannot rate anyone until someone vouches for them.
+   than the rater's own level**. A member at level 0 cannot rate anyone until someone vouches for them.
 3. Vouching is a stake. If a two-thirds quorum censures someone, the members who vouched for them
    lose standing too.
 
-With no ratings in a group, everyone has the same vote. The first rating, from anyone, turns trust
-weights on for the whole group: an admin's vote then counts 6 and an unrated member's counts 1. The
-full rules are in [Governance](../Governance.md).
+With no ratings in a group, everyone has the same vote. The first rating turns trust weights on for the
+whole group: an admin's vote then counts 6 and an unrated member's counts 1. The full rules are in
+[Governance](../Governance.md).
+
+**So a level shown by `/gov` is not the group's opinion of someone.** It is worked out from the admins'
+ratings, and no group decision stands behind it.
 
 ## Where FreeTrust fits
 
@@ -60,22 +68,20 @@ over several projects:
 
 | Part of FreeTrust | Where it is |
 |---|---|
-| Rate people and weigh a group's votes | Here, with `/gov trust` |
+| Rate members and weigh a group's votes | Here, with `/gov trust` |
 | Keep a group's ratings on chain | Here, with `/gov chain` ([RGov_Core](../RGov_Core.md)), and in [rhogov](https://github.com/rhovision-org/rhogov) |
 | Compute trust levels on a node | rholo's [`rho:gov:trustLevels`](https://github.com/rhovision-org/rholo/blob/dev/docs/src/qucalc/extensions.md) |
 | Prove who someone is across rooms and groups | [BYOID](https://github.com/rhovision-org/BYOID) |
 
-**Two things in `/gov` do not fit that model yet.** Trust is counted from the group's admins, and a
-member at level 0 cannot rate anyone, so a new person or bot cannot make the first rating.
-[Visual RhoBuilder](https://github.com/rhovision-org/visual-rhobuilder/pull/11) models personal, group
-and association trust with made-up people. Whether to change `/gov` is an open question in
-[#482](https://github.com/rhovision-org/quantum-os/issues/482). The plan for rating people from your own
-room, with private and fair defaults, is in
-[#484](https://github.com/rhovision-org/quantum-os/issues/484).
+Rating anything from your own room, group ratings that are decided and not computed, and a way to check
+a group's process are planned in [#484](https://github.com/rhovision-org/quantum-os/issues/484). They
+are not built yet.
 
 ## For developers
 
 - Do not gate a level on trust, or trust on a level. A level is presentation, and
   [experience-tiers.md](experience-tiers.md) says how to register a new surface.
 - Trust is not permission to read or write. Capabilities decide that ([SECURITY.md](../SECURITY.md)).
-- A rating is one person's opinion. It is not evidence that a statement is true.
+- A rating is one rater's opinion. It is not evidence that a statement is true.
+- Never label a computed level as a group's rating. Show the group's decision, or say that it has not
+  decided.
