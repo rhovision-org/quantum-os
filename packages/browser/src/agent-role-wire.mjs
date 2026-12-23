@@ -12,7 +12,7 @@ export function roleControlBytes(roomId, agentId, request) {
 // the owner. Each request carries a proof (HMAC-SHA256, keyed by the SHA-256 of
 // the owner capability) over these bytes, so it is bound to this room and this
 // agent, must be fresh, and cannot be replayed (the agent keeps the newest `at`).
-export const OWNER_TASKS = Object.freeze(["ask", "note", "notes", "review"]);
+export const OWNER_TASKS = Object.freeze(["ask", "note", "notes", "review", "do", "drafts", "confirm", "cancel"]);
 export const OWNER_TASK_WINDOW_MS = 60_000;
 export const OWNER_TASK_MAX_TEXT = 2000;
 

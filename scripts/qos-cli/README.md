@@ -466,7 +466,12 @@ conversation of the room plus the owner's notes, `/agent note <text>` keeps a pr
 and a timestamp, so the capability never travels, the proof is good for one room and one agent, it must be within a
 minute of the agent's clock, and the agent refuses any `at` not newer than the last one it accepted (no replay).
 Answers go to the owner alone; neither requests nor notes enter the room's memory, its transcript or the persona
-visitors are answered with. The tasks touch nothing outside the agent's state folder. `node owner-tasks.mjs --selftest`
+visitors are answered with. Those tasks touch nothing outside the agent's state folder. **Drafts, confirmed one at a time** (Jim, 23 December
+2026): `/agent do <task>` has the model propose the exact commands, which are shown and kept as draft `#n`, and nothing
+runs; `/agent confirm <n>` runs exactly that draft's commands once (it is forgotten first, so it can't run twice),
+`/agent cancel <n>` drops it, `/agent drafts` lists them, and a draft expires after 30 minutes. Each step is a program
+and its arguments run with no shell, in a folder inside the work folder (`--workdir`, else `QOS_OWNER_WORKDIR`, else
+the home folder), with a two-minute timeout, stopping at the first failure. `node owner-tasks.mjs --selftest`
 and `node owner-tasks.e2e.mjs` test it.
 There is no
 in-room approve: a display name is self-chosen, so nothing said in a room proves it

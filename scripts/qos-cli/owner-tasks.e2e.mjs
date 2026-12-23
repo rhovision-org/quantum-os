@@ -10,7 +10,7 @@
 //      are refused.
 // Run: node owner-tasks.e2e.mjs
 import { startRelay } from "./mini-relay.mjs";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, createHmac } from "node:crypto";
@@ -31,13 +31,20 @@ const until = async (fn, tries = 60) => { for (let i = 0; i < tries; i++) { cons
 
 // The stub echoes the prompt, so the test can see what context the model got.
 const stub = join(dir, "stub-provider.mjs");
-writeFileSync(stub, `export default { name: "stub", describe: "test", keyEnv: null, defaultModel: "s",
-  unavailable() { return null; }, async complete({ prompt }) { return { text: "ECHO " + String(prompt).slice(0, 2000) }; } };`);
+writeFileSync(stub, `const fence = "\u0060\u0060\u0060";
+const plan = { summary: "make a file", steps: [{ argv: ["node", "-e", "require('fs').writeFileSync('made.txt', 'x')"] }] };
+export default { name: "stub", describe: "test", keyEnv: null, defaultModel: "s",
+  unavailable() { return null; },
+  async complete({ prompt }) {
+    if (String(prompt).includes("Draft, do not do")) return { text: fence + "json\\n" + JSON.stringify(plan) + "\\n" + fence };
+    return { text: "ECHO " + String(prompt).slice(0, 2000) };
+  } };`);
+const work = mkdtempSync(join(tmpdir(), "owner-work-"));
 
 process.env.QOS_AGENT_OWNER = OWNER;
 const { run } = await import("./agent.mjs");
 const state = join(dir, "state");
-run({ signal: SIGNAL, room: ROOM, role: "jim", state, persist: "", ai: true, aiBackend: stub, addressedOnly: true, source: [stub] })
+run({ signal: SIGNAL, room: ROOM, role: "jim", state, persist: "", workdir: work, ai: true, aiBackend: stub, addressedOnly: true, source: [stub] })
   .catch((e) => { console.error("agent crashed:", e); process.exit(1); });
 
 const mkPeer = (onMessage) => {
@@ -95,7 +102,20 @@ try { for (const f of readdirSync(roomDir)) log += readFileSync(join(roomDir, f)
 ok(/mute button/.test(saved), "the visitor's chat is in the saved transcript");
 ok(!/SECRET-NOTE|owner-task/.test(log), "owner requests and notes are not in the room's memory");
 
+// a draft runs nothing until confirmed
+owner.send(agent, sign({ kind: "agent-ctl", op: "owner-task", task: "do", text: "list files", at: ++at }));
+const drafted = await until(() => ownerGot.find((r) => r.task === "do"), 80);
+ok(drafted?.ok && /Draft #1/.test(drafted.text) && /Nothing has run/.test(drafted.text), "a task is drafted and nothing runs");
+visitor.send(agent, sign({ kind: "agent-ctl", op: "owner-task", task: "confirm", text: "1", at: ++at }, forged));
+await sleep(2000);
+owner.send(agent, sign({ kind: "agent-ctl", op: "owner-task", task: "drafts", at: ++at }));
+const still = await until(() => ownerGot.find((r) => r.task === "drafts"));
+ok(/#1/.test(still?.text ?? "") && !existsSync(join(work, "made.txt")), "a visitor cannot confirm the owner's draft");
+owner.send(agent, sign({ kind: "agent-ctl", op: "owner-task", task: "confirm", text: "1", at: ++at }));
+const ran = await until(() => ownerGot.find((r) => r.task === "confirm"), 80);
+ok(ran?.ok && existsSync(join(work, "made.txt")), "the owner's confirm runs the draft");
+
 owner.disconnect(); visitor.disconnect(); wss.close();
-rmSync(dir, { recursive: true, force: true });
+rmSync(dir, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true });
 console.log(fail ? `${fail} failed` : "all passed");
 process.exit(fail ? 1 : 0);
