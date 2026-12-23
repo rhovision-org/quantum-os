@@ -48,8 +48,9 @@ A room starts one step later than that, from a group's admins:
 3. Vouching is a stake. If a two-thirds quorum censures someone, the members who vouched for them
    lose standing too.
 
-With no ratings in a group, everyone has the same vote. The full rules are in
-[Governance](../Governance.md).
+With no ratings in a group, everyone has the same vote. The first rating, from anyone, turns trust
+weights on for the whole group: an admin's vote then counts 6 and an unrated member's counts 1. The
+full rules are in [Governance](../Governance.md).
 
 ## Where FreeTrust fits
 
@@ -68,7 +69,9 @@ over several projects:
 member at level 0 cannot rate anyone, so a new person or bot cannot make the first rating.
 [Visual RhoBuilder](https://github.com/rhovision-org/visual-rhobuilder/pull/11) models personal, group
 and association trust with made-up people. Whether to change `/gov` is an open question in
-[#482](https://github.com/rhovision-org/quantum-os/issues/482).
+[#482](https://github.com/rhovision-org/quantum-os/issues/482). The plan for rating people from your own
+room, with private and fair defaults, is in
+[#484](https://github.com/rhovision-org/quantum-os/issues/484).
 
 ## For developers
 
