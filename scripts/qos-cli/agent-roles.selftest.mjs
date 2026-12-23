@@ -1,6 +1,6 @@
 // selftest: the person role factory (`--role person`), MyBot.md's bot for anyone.
 // Run: node agent-roles.selftest.mjs
-import { ROLES, personRole, personCommand } from "./agent-roles.mjs";
+import { ROLES, personRole, personCommand, trustPersona } from "./agent-roles.mjs";
 
 let fail = 0;
 const ok = (cond, msg) => { console.log(`${cond ? "PASS" : "FAIL"}  ${msg}`); if (!cond) fail++; };
@@ -21,6 +21,11 @@ ok(/alone with one person, you answer their messages directly/.test(ann.persona)
   "the persona states the one-person room rule with its own command and name");
 ok(/Alone with one person, you answer their messages directly/.test(ROLES.jim.persona) && /\/jim ask <question>/.test(ROLES.jim.persona),
   "the jim persona states the one-person room rule");
+ok(ann.persona.includes(trustPersona("Ann Smith")) && ROLES.jim.persona.includes(trustPersona("Jim")),
+  "every person's bot, Jim's included, carries the same trust goal and limits");
+ok(/Suggest, never push/.test(ann.persona) && /Never decide for them/.test(ann.persona) && /Never tell anyone whom to trust/.test(ann.persona),
+  "the trust goal suggests, never decides, and never says whom to trust");
+ok(!/trust in each other/.test(ROLES.facilitator.persona ?? ""), "the trust goal is for bots that speak for a person, not the working roles");
 const b = personRole({ person: "Ann Smith", cmd: "annie", name: "Annie's bot" });
 ok(b.cmd === "annie" && b.name === "Annie's bot", "--cmd and --name override the defaults");
 ok(throws(() => personRole({}), /--person/), "no person, no bot");
