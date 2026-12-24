@@ -132,4 +132,23 @@ await runner.test("a rule vote's options read back as the rule, case and spacing
   assertEqual(gov.ruleValueOf("weights", gov.RULE_ISSUES.change.options.vote), null);
 });
 
+await runner.test("a group's rating is the weighted median of its ballots (#484 step 5)", () => {
+  const options = gov.RATING_OPTIONS.map((text, i) => ({ id: `o${i + 1}`, text }));
+  const poll = (ballots) => ({ options, ballots });
+  // one vote each: 1, 4, 5 → 4 (the mean, 3.3, would be pulled by the 1)
+  assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o4"], c: ["o5"] }), { a: 1, b: 1, c: 1 }), { value: 4, voters: 3, weight: 3 });
+  // weight moves it: a carries 3 (assigned votes) → 1
+  assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o4"], c: ["o5"] }), { a: 3, b: 1, c: 1 }).value, 1);
+  // an even split takes the lower median, so every browser agrees
+  assertEqual(gov.groupRating(poll({ a: ["o2"], b: ["o4"] }), { a: 1, b: 1 }).value, 2);
+  // a ballot naming several stars counts as their median; no weight, no vote
+  assertEqual(gov.groupRating(poll({ a: ["o5", "o1", "o3"] }), { a: 1 }).value, 3);
+  assertEqual(gov.groupRating(poll({ a: ["o5"] }), {}), null);
+  assertEqual(gov.groupRating(poll({}), {}), null);
+  assertEqual(gov.ratingOptionValue(" 4 Stars "), 4);
+  assertEqual(gov.ratingOptionValue("Pizza"), null);
+  assert(gov.isRatedSubject({ kind: "claim", id: "lemma:x:1", label: "@x" }));
+  assert(!gov.isRatedSubject({ kind: "planet", id: "x", label: "x" }));
+});
+
 runner.summary();

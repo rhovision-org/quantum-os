@@ -59,6 +59,56 @@ export interface Issue {
   id: string; title: string; by: string; at: number; status: IssueStatus; pollId?: string;
   /** A vote on one of the group's own rules (#484): its winner, once closed, is the rule. */
   rule?: RuleIssueKind;
+  /** A question asking the group to rate something (#484 step 5). Once its vote
+   *  closes, the weighted median of the ballots is the group's rating. */
+  subject?: RatedSubject;
+}
+
+/** What a group is asked to rate — the same shape as trust-view.ts's Subject. */
+export interface RatedSubject { kind: "person" | "file" | "group" | "claim"; id: string; label: string }
+
+export function isRatedSubject(v: unknown): v is RatedSubject {
+  const o = v as RatedSubject | null;
+  return !!o && typeof o === "object" && ["person", "file", "group", "claim"].includes(o.kind) &&
+    typeof o.id === "string" && o.id.length > 0 && o.id.length <= 200 &&
+    typeof o.label === "string" && o.label.length <= 200;
+}
+
+/** The fixed options of a group rating, so every peer reads a ballot the same way. */
+export const RATING_OPTIONS = ["1 star", "2 stars", "3 stars", "4 stars", "5 stars"] as const;
+
+export function ratingOptionValue(text: string): number | null {
+  const i = RATING_OPTIONS.findIndex((o) => o === text.trim().toLowerCase());
+  return i < 0 ? null : i + 1;
+}
+
+/**
+ * The group's rating from a closed vote: the weighted median of the ballots
+ * (#484 step 5). A ballot's value is the median of the stars it chose; its
+ * weight is the voter's frozen group weight, which already carries the votes
+ * assigned to them and, where the group counts by trust, their trust. The
+ * median, not the mean, so a few extreme ballots cannot drag the result — the
+ * same choice /estimate makes. The lower median on an even split, so every
+ * browser gets the same number. Null when nobody voted.
+ */
+export function groupRating(
+  poll: { options: Array<{ id: string; text: string }>; ballots: Record<string, string[]> },
+  weights: Record<string, number>,
+): { value: number; voters: number; weight: number } | null {
+  const byId = new Map(poll.options.map((o) => [o.id, ratingOptionValue(o.text)]));
+  const rows: Array<{ v: number; w: number }> = [];
+  for (const [voter, ids] of Object.entries(poll.ballots)) {
+    const w = weights[voter] ?? 0;
+    const vals = ids.map((id) => byId.get(id)).filter((v): v is number => typeof v === "number").sort((a, b) => a - b);
+    if (w <= 0 || !vals.length) continue;
+    rows.push({ v: vals[Math.floor((vals.length - 1) / 2)], w });
+  }
+  if (!rows.length) return null;
+  rows.sort((a, b) => a.v - b.v);
+  const total = rows.reduce((t, r) => t + r.w, 0);
+  let run = 0;
+  for (const r of rows) { run += r.w; if (run * 2 >= total) return { value: r.v, voters: rows.length, weight: total }; }
+  return { value: rows[rows.length - 1].v, voters: rows.length, weight: total };
 }
 
 /**

@@ -37,3 +37,23 @@ test("vote rule: once a group says so, only a group vote changes how votes count
     await a.context.close();
   }
 });
+
+test("group rating: ask the group to rate a claim; it is the group's only once the vote closes", async ({ browser }) => {
+  const a = await openUser(browser);
+  try {
+    await connectSolo(a.page, "Alice");
+    await run(a.page, "/gov new Garden");
+    await run(a.page, "/lemma Water is @wet");
+    await run(a.page, "/gov rate @wet");
+    await expect.poll(async () => (await group(a.page))?.issues?.filter((i) => i.subject?.label === "@wet").length).toBe(1);
+    const issue = (await group(a.page)).issues.find((i) => i.subject?.label === "@wet");
+    await run(a.page, `/poll vote ${issue.pollId} 4 stars`);
+    const card = a.page.locator(".gov-card").last();
+    await expect(card).toContainText("not the group's until it closes");
+    await run(a.page, `/poll close ${issue.pollId}`);
+    await expect(a.page.locator(".gov-card").last()).toContainText("the group rated it 4 of 5");
+    expect(a.errors).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});
