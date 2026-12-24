@@ -82,9 +82,10 @@ import { applyAppearanceToDocument,
          type AppearanceState } from "./appearance.js";
 import { SettingsPreferences, type SettingsCommitResult } from "./state/owners/settings-preferences.js";
 import { mountSettings, type SettingsHandle } from "./settings.js";
-import { IdeationCommand } from "./ideation-command.js";
+import { ANONYMOUS_NOTICE, IdeationCommand } from "./ideation-command.js";
 import { utcDay } from "./decision-review.js";
 import { missingCards, submitDraft } from "./decide-cards.js";
+import { pollSource, proposalOpened, stepLine, type ClosedRound, type DecideStep } from "./decide-path.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
 import { ideationScope } from "./sealed-ideation.js";
@@ -127,6 +128,8 @@ import { checkRoomName, slugify, findRoomBySlug, parseRoomHash, buildRoomHash,
          nameFromInvite, tierFromInvite, presetFromInvite, INVITE_PRESET_PARAM, INVITE_FORECAST_PARAM,
          forecastFromInvite, parseForecastMode, readRoomPreset, chooseOpeningForecast,
          type ForecastMode, type RoomPresetChoice, type RoomPreset, ROOM_NAME_MAX } from "./room-names.js";
+import { decodeSetup, describeSetup, looksLikeSetup, setupLink, windowLabel, validWindow,
+         DEFAULT_WINDOW, WINDOW_CHOICES, SETUP_PARAM, type RoomSetup } from "./room-setup.js";
 
 // ---------------------------------------------------------------------------
 // Room ID from URL hash: #/slug?room=cap:..., #room=cap:... (legacy), or a
@@ -258,7 +261,7 @@ function forecastModeFor(roomId: string): ForecastMode {
 
 /** A local opener preference; not a signed rule or a peer admission gate. */
 function setRoomForecast(roomId: string, forecast: ForecastMode): boolean {
-  roomPresets.set(roomId, { preset: "decide", forecast });
+  roomPresets.set(roomId, { ...roomPresets.get(roomId), preset: "decide", forecast });
   return saveRoomPresets();
 }
 
@@ -295,6 +298,298 @@ function adoptInvitePreset(roomId: string, href: string): string | null {
 
 function suggestedTierFor(roomId: string): Tier | null {
   return roomTierSuggestions.get(roomId) ?? null;
+}
+
+/** How long an objection window this browser opens for a proposal in this room. */
+function objectionWindowFor(roomId: string): number {
+  return roomPresets.get(roomId)?.objectionSeconds ?? DEFAULT_WINDOW;
+}
+
+// ---------------------------------------------------------------------------
+// Room setups (room-setup.ts): how a room decides, as a link others can reuse
+// ---------------------------------------------------------------------------
+
+/** This room's setup, read from the preferences it is made of. */
+function setupOf(roomId: string): RoomSetup {
+  const out: RoomSetup = {};
+  const name = roomNames.get(roomId);
+  if (name) out.name = name;
+  const tier = suggestedTierFor(roomId);
+  if (tier) out.tier = tier;
+  const preset = roomPresets.get(roomId);
+  out.decide = !!preset;
+  if (preset?.forecast) out.forecast = preset.forecast;
+  if (preset?.objectionSeconds) out.objectionSeconds = preset.objectionSeconds;
+  return out;
+}
+
+/**
+ * Apply a setup to a room this browser has. Only local preferences change:
+ * the Experience the room suggests, whether it opens on Decide together, and
+ * the defaults for rounds this browser opens. The name is left alone (rename
+ * is its own act). Returns true when the room has just become Decide together.
+ */
+function applySetupTo(roomId: string, setup: RoomSetup): boolean {
+  if (setup.tier) roomTierSuggestions.set(roomId, setup.tier);
+  else roomTierSuggestions.delete(roomId);
+  saveRoomTierSuggestions();
+  const wasDecide = roomPresets.has(roomId);
+  if (setup.decide) {
+    const choice: RoomPresetChoice = { preset: "decide" };
+    if (setup.forecast && setup.forecast !== "off") choice.forecast = setup.forecast;
+    if (setup.objectionSeconds && setup.objectionSeconds !== DEFAULT_WINDOW) choice.objectionSeconds = setup.objectionSeconds;
+    roomPresets.set(roomId, choice);
+  } else {
+    roomPresets.delete(roomId);
+  }
+  saveRoomPresets();
+  if (roomId === activeRoom?.roomId) updateShareLink();
+  return !!setup.decide && !wasDecide;
+}
+
+function roomSetupLink(setup: RoomSetup): string {
+  return setupLink(`${window.location.origin}${window.location.pathname}`, setup);
+}
+
+const SETUP_NOTE = "These are your own preferences for this room. They don't change anyone else's rules: "
+  + "people who join are offered the Experience, and the objection window is written into each round you open, where everyone can see it.";
+
+type SetupDialogMode =
+  | { kind: "edit"; roomId: string }
+  | { kind: "new"; setup: RoomSetup; dropped: string[] };
+
+/**
+ * The Room setup dialog: every choice a decision room has, as controls, so a
+ * setup can be changed without a command. Editing saves to this room; "new"
+ * (a pasted or opened setup link) creates a fresh room with whatever the form
+ * says when Create is pressed. Copy setup link shares the form as it stands.
+ */
+function roomSetupDialog(mode: SetupDialogMode): void {
+  const initial = mode.kind === "edit" ? setupOf(mode.roomId) : mode.setup;
+  const overlay = document.createElement("div");
+  overlay.className = "room-name-overlay";
+  const card = document.createElement("div");
+  card.className = "room-name-card room-setup-card";
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-modal", "true");
+  card.setAttribute("aria-label", "Room setup");
+  const title = document.createElement("div");
+  title.className = "room-name-title";
+  title.textContent = mode.kind === "edit"
+    ? `Room setup — ${roomDisplayName(mode.roomId)}`
+    : "New room from a shared setup";
+  card.appendChild(title);
+
+  const field = (labelText: string, control: HTMLElement, id: string): HTMLElement => {
+    const wrap = document.createElement("div");
+    wrap.className = "room-setup-field";
+    const lab = document.createElement("label");
+    lab.className = "room-name-label";
+    lab.textContent = labelText;
+    lab.htmlFor = control.id = id;
+    wrap.append(lab, control);
+    card.appendChild(wrap);
+    return wrap;
+  };
+  const select = (options: Array<[string, string]>): HTMLSelectElement => {
+    const el = document.createElement("select");
+    el.className = "room-name-input";
+    for (const [value, text] of options) {
+      const o = document.createElement("option");
+      o.value = value; o.textContent = text;
+      el.appendChild(o);
+    }
+    return el;
+  };
+
+  let nameInput: HTMLInputElement | null = null;
+  if (mode.kind === "new") {
+    nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "room-name-input";
+    nameInput.maxLength = ROOM_NAME_MAX + 20;
+    nameInput.autocomplete = "off";
+    nameInput.spellcheck = false;
+    const wanted = initial.name ?? "";
+    const check = wanted ? checkRoomName(wanted, roomNames) : null;
+    nameInput.value = check ? (check.ok ? check.name : (check.suggestion ?? "")) : "";
+    nameInput.placeholder = "e.g. Design review";
+    field("Room name", nameInput, "room-setup-name");
+  }
+  const tierSel = select([["", "Let each person choose"], ["simple", "Simple"], ["advanced", "Advanced"], ["expert", "Expert"]]);
+  tierSel.value = initial.tier ?? "";
+  field("Experience suggested to people who join", tierSel, "room-setup-tier");
+
+  const decideWrap = document.createElement("label");
+  decideWrap.className = "room-setup-check";
+  const decideBox = document.createElement("input");
+  decideBox.type = "checkbox";
+  decideBox.id = "room-setup-decide";
+  decideBox.checked = !!initial.decide;
+  decideWrap.append(decideBox, document.createTextNode(" Open on Decide together (ideas → vote → objections → record)"));
+  card.appendChild(decideWrap);
+
+  const forecastSel = select([["off", "Don't ask for a prediction"], ["ask", "Ask for a private prediction"], ["required", "Require a private prediction"]]);
+  forecastSel.value = initial.forecast ?? "off";
+  field("When you open a round", forecastSel, "room-setup-forecast");
+
+  const windowSel = select(WINDOW_CHOICES.map((c) => [String(c.seconds), c.label]));
+  const startWindow = initial.objectionSeconds ?? DEFAULT_WINDOW;
+  if (!WINDOW_CHOICES.some((c) => c.seconds === startWindow)) {
+    const o = document.createElement("option");
+    o.value = String(startWindow); o.textContent = windowLabel(startWindow);
+    windowSel.appendChild(o);
+  }
+  windowSel.value = String(startWindow);
+  field("Objection window for proposals", windowSel, "room-setup-window");
+
+  const pasteInput = document.createElement("input");
+  pasteInput.type = "text";
+  pasteInput.className = "room-name-input";
+  pasteInput.placeholder = "paste a setup link to fill in the choices above";
+  pasteInput.autocomplete = "off";
+  pasteInput.spellcheck = false;
+  field("Start from someone else's setup (optional)", pasteInput, "room-setup-paste");
+
+  const note = document.createElement("div");
+  note.className = "room-name-preview room-setup-note";
+  note.textContent = SETUP_NOTE;
+  card.appendChild(note);
+  const err = document.createElement("div");
+  err.className = "room-name-error";
+  err.setAttribute("role", "alert");
+  if (mode.kind === "new" && mode.dropped.length) {
+    err.textContent = `Some parts of the setup were not understood and were left out (${mode.dropped.join(", ")}). Reload to get the newest build if that looks wrong.`;
+  }
+  card.appendChild(err);
+
+  const row = document.createElement("div");
+  row.className = "room-name-row";
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "room-name-cancel room-setup-copy";
+  copyBtn.textContent = "🔗 Copy setup link";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "room-name-cancel";
+  cancel.textContent = "Cancel";
+  const ok = document.createElement("button");
+  ok.type = "button";
+  ok.className = "room-name-ok";
+  ok.textContent = mode.kind === "edit" ? "Save" : "Create room";
+  row.append(copyBtn, cancel, ok);
+  card.appendChild(row);
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+
+  const readForm = (): RoomSetup => {
+    const s: RoomSetup = {};
+    const name = mode.kind === "edit" ? roomNames.get(mode.roomId) : nameInput?.value.trim();
+    if (name) s.name = name;
+    if (tierSel.value) s.tier = tierSel.value as RoomSetup["tier"];
+    s.decide = decideBox.checked;
+    if (s.decide) {
+      if (forecastSel.value !== "off") s.forecast = forecastSel.value as RoomSetup["forecast"];
+      const w = Number(windowSel.value);
+      if (validWindow(w) && w !== DEFAULT_WINDOW) s.objectionSeconds = w;
+    }
+    return s;
+  };
+  const fill = (s: RoomSetup): void => {
+    tierSel.value = s.tier ?? "";
+    decideBox.checked = !!s.decide;
+    forecastSel.value = s.forecast ?? "off";
+    const w = String(s.objectionSeconds ?? DEFAULT_WINDOW);
+    if (![...windowSel.options].some((o) => o.value === w)) {
+      const o = document.createElement("option");
+      o.value = w; o.textContent = windowLabel(Number(w));
+      windowSel.appendChild(o);
+    }
+    windowSel.value = w;
+    if (nameInput && !nameInput.value.trim() && s.name) {
+      const c = checkRoomName(s.name, roomNames);
+      nameInput.value = c.ok ? c.name : (c.suggestion ?? "");
+    }
+    sync();
+  };
+  const sync = (): void => {
+    // A prediction and a window only mean something in a Decide-together room.
+    forecastSel.disabled = windowSel.disabled = !decideBox.checked;
+    if (nameInput) {
+      const c = checkRoomName(nameInput.value, roomNames);
+      ok.disabled = !c.ok;
+      if (!c.ok && nameInput.value.trim()) err.textContent = c.error + (c.suggestion ? ` Try “${c.suggestion}”.` : "");
+    }
+  };
+
+  let done = false;
+  const close = (): void => {
+    if (done) return;
+    done = true;
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const submit = (): void => {
+    const setup = readForm();
+    if (mode.kind === "edit") {
+      const became = applySetupTo(mode.roomId, setup);
+      close();
+      addMessage("", "room setup saved: " + describeSetup(setup).filter((l) => !l.startsWith("Name:")).join(" · "), "system");
+      if (became) addMessage("", DECIDE_WELCOME, "system");
+      return;
+    }
+    const check = checkRoomName(nameInput?.value ?? "", roomNames);
+    if (!check.ok) { err.textContent = check.error; nameInput?.focus(); return; }
+    close();
+    const roomId = createNamedRoom(check.name);
+    const became = applySetupTo(roomId, setup);
+    addMessage("", `created room “${check.name}” from a shared setup: `
+      + describeSetup(setup).filter((l) => !l.startsWith("Name:")).join(" · ")
+      + ". Change it any time from + ROOM → Room setup…, and Copy invite link to bring people in.", "system");
+    if (became) addMessage("", DECIDE_WELCOME, "system");
+  };
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key === "Enter" && e.target !== pasteInput) { e.preventDefault(); if (!ok.disabled) submit(); }
+  };
+  document.addEventListener("keydown", onKey, true);
+  decideBox.addEventListener("change", sync);
+  nameInput?.addEventListener("input", () => { err.textContent = ""; sync(); });
+  const loadPasted = (): void => {
+    const text = pasteInput.value.trim();
+    if (!text) return;
+    const d = decodeSetup(text);
+    if (!d.ok) { err.textContent = d.error; return; }
+    err.textContent = d.dropped.length ? `Left out what this build doesn't understand: ${d.dropped.join(", ")}.` : "";
+    fill(d.setup);
+    note.textContent = "Filled in from the pasted setup. Change anything, then " + (mode.kind === "edit" ? "Save." : "Create room.");
+  };
+  pasteInput.addEventListener("input", loadPasted);
+  pasteInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); loadPasted(); } });
+  copyBtn.addEventListener("click", () => {
+    const url = roomSetupLink(readForm());
+    void writeClipboard(url).then((copied) => {
+      if (copied) {
+        copyBtn.textContent = "✓ Copied — it holds no room key";
+        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = "🔗 Copy setup link"; }, 2000);
+      } else {
+        err.textContent = "Copy was refused here. Select and copy this link: " + url;
+      }
+    });
+  });
+  cancel.addEventListener("click", close);
+  ok.addEventListener("click", submit);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  sync();
+  setTimeout(() => { (nameInput ?? tierSel).focus(); }, 0);
+}
+
+/** A setup link or code arrived (pasted, typed or opened): offer a new room with it. */
+function newRoomFromSetup(input: string): boolean {
+  const d = decodeSetup(input);
+  if (!d.ok) { addMessage("", `⚠ ${d.error}`, "system"); return false; }
+  roomSetupDialog({ kind: "new", setup: d.setup, dropped: d.dropped });
+  return true;
 }
 
 /**
@@ -372,8 +667,13 @@ function resolveRoomId(): string {
   return generateCapability("room");
 }
 
+/** A setup link the page was opened with; its dialog opens once the page is up. */
+let pendingSetupHref: string | null = null;
+
 /** Resolve the room, then adopt an invite link's suggested Experience. */
 function getRoomId(): string {
+  const opened = parseRoomHash(window.location.hash).params;
+  if (!opened.get("room") && opened.get(SETUP_PARAM)) pendingSetupHref = window.location.href;
   const id = resolveRoomId();
   const tier = tierFromInvite(window.location.hash);
   if (tier) {
@@ -477,6 +777,7 @@ const tabMenuEl       = document.getElementById("tab-menu") as HTMLDivElement;
 const tabNewBtn       = document.getElementById("tab-new") as HTMLButtonElement;
 const tabJoinBtn      = document.getElementById("tab-join") as HTMLButtonElement;
 const tabEditBtn      = document.getElementById("tab-edit") as HTMLButtonElement;
+const tabSetupBtn     = document.getElementById("tab-setup") as HTMLButtonElement | null;
 
 // ---------------------------------------------------------------------------
 // State
@@ -743,6 +1044,10 @@ function createRoom(roomId: string): RoomContext {
     storage: localStorage,
     onEffects: (effects, commit, event) => applyPollEffects(ctx, effects, commit, event),
   });
+  // An anonymous round's commits and reveals go to its opener alone, never
+  // broadcast: a broadcast would tell every peer whose record it is.
+  ctx.ideation.direct = (peer, record) =>
+    !!ctx.qpeer?.isReachable(peer) && ctx.qpeer.send(peer, { kind: "ideation-record", record });
   return ctx;
 }
 
@@ -2509,7 +2814,7 @@ function joinRoomDialog(): Promise<void> {
     input.type = "text";
     input.id = "join-room-input";
     input.className = "room-name-input";
-    input.placeholder = "paste an invite link or a cap:room:… code";
+    input.placeholder = "paste an invite link, a cap:room:… code, or a setup link";
     input.autocomplete = "off";
     input.spellcheck = false;
     const err = document.createElement("div");
@@ -2531,7 +2836,8 @@ function joinRoomDialog(): Promise<void> {
     document.body.appendChild(overlay);
 
     const refresh = (forceError = false): boolean => {
-      const roomId = extractRoomCap(input.value);
+      // A setup link has no room in it: it starts a new room instead (submit).
+      const roomId = extractRoomCap(input.value) || (looksLikeSetup(input.value) ? "setup" : null);
       ok.disabled = !roomId;
       err.textContent = forceError && !roomId
         ? "Paste an invite link that contains room=cap:room:…, or the cap:room:… code itself."
@@ -2551,6 +2857,7 @@ function joinRoomDialog(): Promise<void> {
       const value = input.value;
       if (!refresh(true)) { input.focus(); return; }
       close();
+      if (!extractRoomCap(value) && looksLikeSetup(value)) { newRoomFromSetup(value); return; }
       joinRoomFromInput(value);
     };
     const onKey = (e: KeyboardEvent): void => {
@@ -2784,7 +3091,10 @@ function onRoomHashChange(): void {
   const incomingHref = window.location.href;
   const { slug, params } = parseRoomHash(window.location.hash);
   const cap = params.get("room");
-  if (cap && cap.startsWith("cap:room:")) {
+  if (!cap && params.get(SETUP_PARAM)) {
+    // A setup link opens a NEW room; it carries no capability to join one.
+    newRoomFromSetup(incomingHref);
+  } else if (cap && cap.startsWith("cap:room:")) {
     const note = adoptInviteName(cap, nameFromInvite(incomingHref));
     if (!validateCapability(cap)) addMessage("", `⚠ room cap is not ZFA-closed (a legacy token?) — joining anyway: ${cap}`, "system");
     openRoomTab(cap);
@@ -5044,6 +5354,12 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         },
         (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say, Date.now(), prediction);
       out.flush();
+      // An anonymous round's participants need to know where its opener is.
+      if (opening && out.published && ctx.qpeer) {
+        for (const record of ctx.ideation.routesFor(dyncapState.seed, ctx.qpeer.peerId)) {
+          ctx.qpeer.broadcast({ kind: "ideation-route", record });
+        }
+      }
       scheduleIdeation(ctx);
       // Starting a round makes this a Decide-together room: its invite links say so.
       if (out.published && /^open\b/.test(arg.trim()) && setRoomPreset(ctx.roomId, "decide")) updateShareLink();
@@ -8494,6 +8810,34 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         } else {
           void roomNameDialog("New room", "Create room").then((name) => { if (name) created(name); });
         }
+      } else if (sub === "setup") {
+        const verb = (rParts[1] || "").toLowerCase();
+        const rest = rParts.slice(2).join(" ").trim();
+        const roomId = activeRoom.roomId;
+        if (!verb || verb === "edit") {
+          roomSetupDialog({ kind: "edit", roomId });
+        } else if (verb === "show") {
+          sys(`room setup for “${roomDisplayName(roomId)}”:`);
+          for (const line of describeSetup(setupOf(roomId))) sys(`  ${line}`);
+          sys(`  setup link (holds no room key): ${roomSetupLink(setupOf(roomId))}`);
+        } else if (verb === "copy") {
+          const url = roomSetupLink(setupOf(roomId));
+          void writeClipboard(url).then((copied) => addMessage("", copied
+            ? "setup link copied. Anyone who opens it gets a NEW room set up like this one; it can't let them into this room."
+            : `copy was refused here; the setup link is ${url}`, "system"));
+        } else if (verb === "new") {
+          if (!rest) sys("usage: /room setup new <setup link> — opens the new-room dialog with that setup filled in");
+          else newRoomFromSetup(rest);
+        } else if (verb === "apply") {
+          const d = decodeSetup(rest);
+          if (!d.ok) { sys(`⚠ ${d.error}`); break; }
+          const became = applySetupTo(roomId, d.setup);
+          sys("room setup applied: " + describeSetup(d.setup).filter((l) => !l.startsWith("Name:")).join(" · "));
+          if (d.dropped.length) sys(`  left out (not understood by this build): ${d.dropped.join(", ")}`);
+          if (became) sys(DECIDE_WELCOME);
+        } else {
+          sys("usage: /room setup [show | copy | new <link> | apply <link>] — no argument opens the setup dialog");
+        }
       } else if (sub === "name" || sub === "rename") {
         const wanted = arg.trim().slice(rParts[0].length).trim();
         const roomId = activeRoom.roomId;
@@ -8525,6 +8869,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         sys(`unknown subcommand: /room ${sub}`);
         sys("  /room new [name]                 — mint a fresh room under a name and open it in a new tab");
         sys("  /room name [name]                — rename the active room (no name opens the dialog)");
+        sys("  /room setup [show|copy|new|apply] — how this room decides; share it as a link for new rooms");
         sys("  /room list                       — list joined rooms");
         sys("  /room join <cap:room:…|url>      — open a new tab for the named room");
         sys("  /room leave                      — close the active tab");
@@ -10481,6 +10826,8 @@ async function connect(): Promise<void> {
         }
         if (d.kind === "consent-record") {
           const accepted = ctx.consent.receive(d.record, d.sync === true);
+          // A poll's "check the winner for objections" turns into "started".
+          if (accepted && isUiActive()) for (const p of pollStore.values()) if (p.status === "closed") refreshPollCard(p);
           if (accepted) renderLemmas();
           if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<ConsentEvent>;
@@ -10492,6 +10839,11 @@ async function connect(): Promise<void> {
           // must get the same card a peer who was here saw open.
           if (accepted) syncDecideCards();
           refreshDecideCards();
+          return;
+        }
+        if (d.kind === "ideation-route") {
+          // Honored only from the peer it names, signed by the round's opener.
+          ctx.ideation.acceptRoute(d.record, from);
           return;
         }
         if (d.kind === "ideation-record") {
@@ -11238,6 +11590,9 @@ async function connect(): Promise<void> {
           ctx.qpeer?.send(peerId, { kind: "decision-review", id, review, sync: true });
         }
         for (const record of ctx.ideation.records()) ctx.qpeer?.send(peerId, { kind: "ideation-record", record, sync: true });
+        if (dyncapState && ctx.qpeer) {
+          for (const record of ctx.ideation.routesFor(dyncapState.seed, ctx.qpeer.peerId)) ctx.qpeer.send(peerId, { kind: "ideation-route", record });
+        }
         // Every voice of every wiki page, in envelopes kept well under the
         // relay's frame cap (a page alone may be up to wiki.MAX_PAGE_BYTES).
         for (const batch of wikiSyncBatches()) signedSend(peerId, { kind: "sync-wiki", entries: batch });
@@ -12606,6 +12961,26 @@ function decideButton(label: string, onClick: () => void, cls = ""): HTMLButtonE
   return b;
 }
 
+/** The "Step N of 4" line that ties the Decide-together cards into one path. */
+function decideStepEl(step: DecideStep, done = false): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "decide-step";
+  el.textContent = stepLine(step, done);
+  return el;
+}
+
+/** This room's closed ideation rounds, for finding the round a poll came from. */
+function closedIdeationRounds(): ClosedRound[] {
+  if (!dyncapState) return [];
+  const out: ClosedRound[] = [];
+  for (const r of activeRoom.ideation.records()) {
+    if (r.data.kind !== "open") continue;
+    const v = activeRoom.ideation.view(r.data.id, dyncapState.seed);
+    if (v && v.phase === "closed") out.push({ id: v.id, question: v.question, phase: v.phase, ideas: v.ideas });
+  }
+  return out;
+}
+
 /**
  * A text box with one button; Enter submits. Returns the row. Its text survives
  * a rebuild, and a refused submission: `onSubmit` says whether the action was
@@ -12641,7 +13016,7 @@ function proposeIdea(sourceId: string, idea: string): void {
   const ctx = activeRoom;
   try {
     const { id, message } = openLinkedConsent(ctx.consent, ideationScope(ctx.roomId),
-      ctx.ideation.records(), sourceId, idea, 300, dyncapState.seed, localStorage,
+      ctx.ideation.records(), sourceId, idea, objectionWindowFor(ctx.roomId), dyncapState.seed, localStorage,
       record => ctx.qpeer?.broadcast({ kind: "consent-record", record }));
     if (!id || experience.tier === "expert") addMessage("", message, "system");
     syncDecideCards();
@@ -12700,7 +13075,7 @@ const IDEATION_PHASE_TEXT: Record<string, string> = {
   commit: "Everyone writes an idea privately. Nobody sees anyone else's until the reveal.",
   waiting: "Writing time is over. Waiting for the reveal to start.",
   reveal: "Reveal time: share the idea you sealed.",
-  closed: "Ideas are revealed. Discuss, then propose one or vote.",
+  closed: "Ideas are revealed. Discuss, then vote on them, or propose one straight to the objection round.",
   expired: "This round ran out of time before it was closed.",
   contested: "Peers hold conflicting records for this round.",
 };
@@ -12713,6 +13088,7 @@ function buildIdeationCard(id: string): HTMLElement | null {
   const q = document.createElement("div");
   q.className = "estimate-q";
   q.textContent = `🤝 ${v.question}`;
+  card.appendChild(decideStepEl(1, v.phase === "closed"));
   card.appendChild(q);
 
   const rounds = activeRoom.ideation;
@@ -12736,6 +13112,12 @@ function buildIdeationCard(id: string): HTMLElement | null {
     + (v.ideas.length ? ` · ${v.ideas.length} revealed` : "")
     + (live ? ` · ${decideCountdown(v.deadline)} left` : "");
   card.appendChild(stat);
+  if (v.anonymous) {
+    const note = document.createElement("div");
+    note.className = "estimate-stat";
+    note.textContent = "🕶 " + ANONYMOUS_NOTICE;
+    card.appendChild(note);
+  }
 
   if (v.canCommit) {
     card.appendChild(decideInputRow(`ideation:${id}`, "your idea, kept private until the reveal…", "seal",
@@ -12967,6 +13349,8 @@ function buildConsentCard(id: string): HTMLElement | null {
   const q = document.createElement("div");
   q.className = "estimate-q";
   q.textContent = `✋ Proposal: ${v.proposal}`;
+  const recorded = lemmaStore.get(canonLemma(v.proposal))?.decision === true || !!activeRoom.consent.review(id);
+  card.appendChild(v.status === "safe enough to try" ? decideStepEl(4, recorded) : decideStepEl(3));
   card.appendChild(q);
 
   const stat = document.createElement("div");
@@ -13024,8 +13408,15 @@ function buildConsentCard(id: string): HTMLElement | null {
   if (v.status === "safe enough to try") {
     if (activeRoom.consent.review(id)) card.appendChild(reviewSummary(id, false));
     else {
-      if (v.opener) ctrls.appendChild(decideButton("record with prediction", () => void editReview(id, false)));
-      ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+      if (recorded) {
+        const done = document.createElement("span");
+        done.className = "poll-you";
+        done.textContent = "✓ recorded as a decision";
+        ctrls.appendChild(done);
+      } else {
+        if (v.opener) ctrls.appendChild(decideButton("record with prediction", () => void editReview(id, false)));
+        ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+      }
     }
     if (experience.tier === "simple") {
       const fund = decideButton("Test REV / funding status", () => { void openTrialFunding(); });
@@ -13362,6 +13753,9 @@ function buildPollCard(poll: Poll): HTMLElement {
   card.className = "poll-card";
   card.dataset.poll = poll.id;
   if (view.kind !== "card") return card;
+  // A poll made from a sealed-ideas round is step 2 of the Decide-together path.
+  const source = pollSource(poll, closedIdeationRounds());
+  if (source) card.appendChild(decideStepEl(2, poll.status === "closed"));
 
   const q = document.createElement("div");
   q.className = "poll-q";
@@ -13463,7 +13857,31 @@ function buildPollCard(poll: Poll): HTMLElement {
     cl.addEventListener("click", () => closePoll(poll));
     ctrls.appendChild(cl);
   }
-  if (view.decision) {
+  // Once the winner is in an objection round, the record comes from that card.
+  let objectionStarted = false;
+  if (source && poll.status === "closed") {
+    if (source.winner === null) {
+      const why = document.createElement("span");
+      why.className = "poll-you";
+      why.textContent = `No objection round yet: ${source.reason}.`;
+      ctrls.appendChild(why);
+    } else if (proposalOpened(activeRoom.consent.records(), source.winner)) {
+      objectionStarted = true;
+      const started = document.createElement("span");
+      started.className = "poll-you";
+      started.textContent = "✓ objection round started — see the proposal card";
+      ctrls.appendChild(started);
+    } else {
+      const winner = source.winner;
+      const go = document.createElement("button");
+      go.className = "poll-ctlbtn poll-close";
+      go.textContent = "Next: check the winner for objections";
+      go.title = `Anyone may object to “${winner}”, with a reason, before it is recorded`;
+      go.addEventListener("click", () => { proposeIdea(source.roundId, winner); refreshPollCard(poll); });
+      ctrls.appendChild(go);
+    }
+  }
+  if (view.decision && !objectionStarted) {
     const decision = view.decision;
     if (decision.recorded) {
       const done = document.createElement("span");
@@ -15278,6 +15696,7 @@ async function init(): Promise<void> {
   if (pendingRoomNotice) { addMessage("", pendingRoomNotice, "system"); pendingRoomNotice = null; }
   tabJoinBtn.addEventListener("click", () => { setTabMenuOpen(false); void joinRoomDialog(); });
   tabEditBtn.addEventListener("click", () => { setTabMenuOpen(false); editRoomNameDialog(uiActiveRoom.roomId); });
+  tabSetupBtn?.addEventListener("click", () => { setTabMenuOpen(false); roomSetupDialog({ kind: "edit", roomId: uiActiveRoom.roomId }); });
   // Double-click a tab to rename it. Listened for on the list, not each tab:
   // the first click of a double-click on another tab switches to it, which
   // repaints the tabs, so the element first clicked is gone by the second.
@@ -15388,6 +15807,8 @@ async function init(): Promise<void> {
   // After the restore, so the line is painted once: a Decide-together invite
   // explains the flow in place of the general welcome.
   if (presetNote) { addMessage("", presetNote, "system"); presetNote = null; }
+  // Opened from a setup link: offer the new room it describes, ready to change.
+  if (pendingSetupHref) { const href = pendingSetupHref; pendingSetupHref = null; newRoomFromSetup(href); }
 }
 
 /**

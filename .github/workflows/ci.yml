@@ -305,6 +305,11 @@ jobs:
       - name: Decide together cards test
         run: node --test packages/browser/test/decide-cards.test.mjs
 
+      # The guided path: a poll made from sealed ideas knows its round, and a
+      # single winner goes on to an objection round on its exact text.
+      - name: Decide together path test
+        run: node --test packages/browser/test/decide-path.test.mjs
+
       # `/ask` routes to a facilitator when present, else the lowest peer id;
       # no agent means a clear refusal rather than a fake answer.
       - name: Ask agent routing test
@@ -324,6 +329,11 @@ jobs:
       # the #/slug address, and invite links that carry the name.
       - name: Room names test
         run: node packages/browser/test/room-names.test.mjs
+
+      # Room setups: a decision room's choices as a link with no room key,
+      # validated on the way in, applied only to a new room the reader creates.
+      - name: Room setup test
+        run: node packages/browser/test/room-setup.test.mjs
 
       # Experience tiers (Simple / Advanced / Expert): legacy migration is never
       # silent, pack defaults, fail-closed command mapping (every SLASH_COMMANDS /
