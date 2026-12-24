@@ -12,6 +12,8 @@ test("PART-DECIDE path: ideas → vote → objections, each card naming its step
     await clickAction(a.page, "Decide together");
     await a.page.fill("#msg-input", "Where is the retreat?");
     await a.page.press("#msg-input", "Enter");
+    // Second prompt: hide who wrote each idea? Blank skips it (an ordinary round).
+    await a.page.press("#msg-input", "Enter");
 
     const card = page => page.locator(".decide-card").filter({ hasText: "Where is the retreat?" }).last();
     await expect(card(a.page)).toContainText("Step 1 of 4 · Ideas");
