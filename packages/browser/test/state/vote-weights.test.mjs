@@ -98,4 +98,38 @@ await runner.test("parity: the agents' port reads the rule the same way", () => 
   }
 });
 
+await runner.test("who may change the rule: an admin by default, a vote always, only a vote once the group says so", () => {
+  const g = group();
+  assertEqual(gov.ruleChangeMode(g), "admin");
+  // admin mode: an admin records it, a member alone cannot, a vote can
+  assert(gov.mayChangeRule(g, "weights", "trust", { admin: true, decidedBy: null }));
+  assert(!gov.mayChangeRule(g, "weights", "trust", { admin: false, decidedBy: null }));
+  assert(gov.mayChangeRule(g, "weights", "trust", { admin: false, decidedBy: "trust" }));
+  assert(!gov.mayChangeRule(g, "weights", "trust", { admin: false, decidedBy: "equal" }), "a vote decides only what it decided");
+  assert(gov.mayChangeRule(g, "change", "vote", { admin: true, decidedBy: null }), "an admin may hand the rule to the group");
+  // vote mode: no admin alone, in either direction
+  assert(gov.mergeRuleChange(g, { mode: "vote", at: 5 }));
+  assertEqual(gov.ruleChangeMode(g), "vote");
+  assert(!gov.mayChangeRule(g, "weights", "trust", { admin: true, decidedBy: null }));
+  assert(!gov.mayChangeRule(g, "change", "admin", { admin: true, decidedBy: null }), "only a vote hands it back");
+  assert(gov.mayChangeRule(g, "change", "admin", { admin: false, decidedBy: "admin" }));
+  assert(gov.mayChangeRule(g, "weights", "equal", { admin: false, decidedBy: "equal" }));
+  // latest wins, malformed is refused
+  assert(!gov.mergeRuleChange(g, { mode: "admin", at: 5 }));
+  assert(!gov.mergeRuleChange(g, { mode: "nobody", at: 9 }));
+  assert(gov.mergeRuleChange(g, { mode: "admin", at: 9, byIssue: "i1" }));
+  assertEqual(g.ruleChange, { mode: "admin", at: 9, byIssue: "i1" });
+});
+
+await runner.test("a rule vote's options read back as the rule, case and spacing aside", () => {
+  for (const kind of ["weights", "change"]) {
+    for (const [value, label] of Object.entries(gov.RULE_ISSUES[kind].options)) {
+      assertEqual(gov.ruleValueOf(kind, label), value);
+      assertEqual(gov.ruleValueOf(kind, `  ${label.toUpperCase()} `), value);
+    }
+  }
+  assertEqual(gov.ruleValueOf("weights", "Pizza"), null);
+  assertEqual(gov.ruleValueOf("weights", gov.RULE_ISSUES.change.options.vote), null);
+});
+
 runner.summary();

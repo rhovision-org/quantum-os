@@ -55,7 +55,11 @@ export interface ChainRefs {
 // only by the same anchor — the lemma squatting rule).
 export interface VaultRecord { handle: string; anchor: string; blob: string; at: number }
 export interface Delegation { delegate: string; at: number; fromAdmission?: string; toAdmission?: string }
-export interface Issue { id: string; title: string; by: string; at: number; status: IssueStatus; pollId?: string }
+export interface Issue {
+  id: string; title: string; by: string; at: number; status: IssueStatus; pollId?: string;
+  /** A vote on one of the group's own rules (#484): its winner, once closed, is the rule. */
+  rule?: RuleIssueKind;
+}
 
 /**
  * How a group's votes count. `equal` is one member, one vote; `trust` is
@@ -64,12 +68,73 @@ export interface Issue { id: string; title: string; by: string; at: number; stat
  * the group has not decided, and an admin is asked to confirm it.
  */
 export type VoteWeightRule = "equal" | "trust";
-export interface VoteWeights { rule: VoteWeightRule; at: number }
+export interface VoteWeights { rule: VoteWeightRule; at: number; byIssue?: string }
 
 export function isVoteWeights(v: unknown): v is VoteWeights {
   const o = v as VoteWeights | null;
   return !!o && typeof o === "object" && (o.rule === "equal" || o.rule === "trust") &&
-    typeof o.at === "number" && Number.isFinite(o.at) && o.at >= 0;
+    typeof o.at === "number" && Number.isFinite(o.at) && o.at >= 0 &&
+    (o.byIssue === undefined || typeof o.byIssue === "string");
+}
+
+/**
+ * Who may change how a group's votes count (#484, Jim 2026-12-24: "the group
+ * chooses which"). `admin` (the default): an admin records it, or a group vote
+ * does. `vote`: only a closed group vote on the rule changes it — no single
+ * person can. An admin may move a group to `vote`; only a vote moves it back.
+ */
+export type RuleChangeMode = "admin" | "vote";
+export interface RuleChange { mode: RuleChangeMode; at: number; byIssue?: string }
+export type RuleIssueKind = "weights" | "change";
+
+export function isRuleChange(v: unknown): v is RuleChange {
+  const o = v as RuleChange | null;
+  return !!o && typeof o === "object" && (o.mode === "admin" || o.mode === "vote") &&
+    typeof o.at === "number" && Number.isFinite(o.at) && o.at > 0 &&
+    (o.byIssue === undefined || typeof o.byIssue === "string");
+}
+
+export function ruleChangeMode(g: Group): RuleChangeMode {
+  return isRuleChange(g.ruleChange) ? g.ruleChange.mode : "admin";
+}
+
+/** The fixed question and options of a vote on a rule, so every peer reads its winner the same way. */
+export const RULE_ISSUES: Record<RuleIssueKind, { title: string; options: Record<string, string> }> = {
+  weights: { title: "How should this group's votes count?", options: { equal: "One member, one vote", trust: "Weighted by trust" } },
+  change: { title: "Who may change how this group's votes count?", options: { admin: "An admin records it", vote: "Only a group vote changes it" } },
+};
+
+/** The rule value an option's text stands for, or null. */
+export function ruleValueOf(kind: RuleIssueKind, optionText: string): string | null {
+  const t = optionText.trim().toLowerCase();
+  for (const [value, label] of Object.entries(RULE_ISSUES[kind].options)) if (label.toLowerCase() === t) return value;
+  return null;
+}
+
+/**
+ * May a change to one of the group's rules be taken? `decidedBy` is what the
+ * vote named by `byIssue` decided (its single winner's value), or null when
+ * there is no such closed vote of that kind. A vote always counts; an admin's
+ * word counts only while the group lets an admin record the rule, and never
+ * to take the group back from `vote` to `admin`.
+ */
+export function mayChangeRule(
+  g: Group, kind: RuleIssueKind, value: string,
+  by: { admin: boolean; decidedBy: string | null },
+): boolean {
+  if (by.decidedBy !== null) return by.decidedBy === value;
+  if (!by.admin) return false;
+  if (ruleChangeMode(g) === "vote") return false;
+  return kind === "weights" || value === "vote" || value === "admin";
+}
+
+/** Take an incoming change of who may set the rule if it is newer. Returns true if changed. */
+export function mergeRuleChange(g: Group, incoming: unknown): boolean {
+  if (!isRuleChange(incoming)) return false;
+  const cur = g.ruleChange;
+  if (isRuleChange(cur) && incoming.at <= cur.at) return false;
+  g.ruleChange = { mode: incoming.mode, at: incoming.at, ...(incoming.byIssue ? { byIssue: incoming.byIssue } : {}) };
+  return true;
 }
 
 export function groupHasRatings(g: Group): boolean {
@@ -104,7 +169,7 @@ export function mergeVoteWeights(g: Group, incoming: unknown): boolean {
   if (!isVoteWeights(incoming)) return false;
   const cur = g.voteWeights;
   if (isVoteWeights(cur) && incoming.at <= cur.at) return false;
-  g.voteWeights = { rule: incoming.rule, at: incoming.at };
+  g.voteWeights = { rule: incoming.rule, at: incoming.at, ...(incoming.byIssue ? { byIssue: incoming.byIssue } : {}) };
   return true;
 }
 
@@ -137,6 +202,8 @@ export interface Group {
   // and never change the count by themselves: a vote is weighted by trust only
   // when the group has recorded the "trust" rule. See VoteWeights.
   voteWeights?: VoteWeights;
+  /** Who may change `voteWeights`; absent = an admin may. See RuleChange. */
+  ruleChange?: RuleChange;
   // Optional `/note` currencies the group uses: a treasury (group funds) and a
   // kudos (reputation) currency. The admin declares them; balances are bearer
   // notes held privately by each member.

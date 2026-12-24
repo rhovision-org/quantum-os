@@ -42,6 +42,7 @@ import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from ".
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
          rekeyMember, memberKeyFor, countedByFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
+         ruleChangeMode, mayChangeRule, mergeRuleChange, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
          type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
@@ -5494,7 +5495,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         const tw = trustWeightsFor(g);
         const trusted = Object.values(tw).some((w) => w !== 1);   // votes weighted by trust?
         const discredited = new Set(discreditedMembers(g));
-        sys(`  votes: ${voteRuleSummary(g)}`);
+        sys(`  votes: ${voteRuleSummary(g)} · ${ruleChangeText(ruleChangeMode(g))}`);
         for (const m of Object.values(g.members)) {
           const del = g.delegations[m.peerId]?.delegate;
           const wt = trusted ? `  [wt ${tw[m.peerId] ?? 1}]` : "";
@@ -5511,19 +5512,40 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         break;
       }
       if (gsub === "weights") {
-        // /gov weights [equal|trust] — record how the group's votes count (#484).
-        // A rating never changes the count by itself; this rule does. An admin
-        // records what the group chose, as with its treasury or on-chain uri.
+        // /gov weights [equal|trust] — how the group's votes count (#484).
+        // A rating never changes the count by itself; this rule does. Who may
+        // change it is the group's own choice: an admin (the default) or only a
+        // group vote — /gov weights by admin|vote.
         const want = (gParts[1] ?? "").toLowerCase();
+        const mode = ruleChangeMode(g);
         if (!want) {
           sys(`🏛 ${g.name} votes: ${voteRuleSummary(g)}`);
-          sys("  /gov weights equal — one member, one vote  ·  /gov weights trust — 1 + trust level (admin records the group's choice)");
+          sys(`  ${ruleChangeText(mode)}`);
+          sys("  /gov weights equal|trust — change it  ·  /gov weights by admin|vote — who may change it");
           break;
         }
-        if (want !== "equal" && want !== "trust") { sys("usage: /gov weights [equal|trust]"); break; }
-        if (!isAdmin(g, meId, meAnchor)) { sys("only an admin can record how the group's votes count — record what the group decided, e.g. after a /gov vote"); break; }
-        govSetVoteWeights(g, want);
-        sys(`🏛 ${g.name} now counts votes: ${voteRuleText(want)}. Votes already closed keep the weights they were counted with.`);
+        if (want === "by") {
+          const to = (gParts[2] ?? "").toLowerCase();
+          if (!to) { sys(`🏛 ${g.name}: ${ruleChangeText(mode)}`); break; }
+          if (to !== "admin" && to !== "vote") { sys("usage: /gov weights by admin|vote"); break; }
+          if (to === mode) { sys(`🏛 ${g.name}: ${ruleChangeText(mode)} already`); break; }
+          if (mayChangeRule(g, "change", to, { admin: isAdmin(g, meId, meAnchor), decidedBy: null })) {
+            govSetRuleChange(g, to);
+            sys(`🏛 ${g.name}: ${ruleChangeText(to)}`);
+          } else if (isMember(g, meId, meAnchor)) {
+            const issue = govOpenRuleVote(g, "change");
+            sys(`🗳 ${mode === "vote" ? "only a group vote can change this" : "only an admin records it directly"} — opened a vote: “${issue.title}”. When it closes, its winner is the rule.`);
+          } else sys("only members can change the group's rules");
+          break;
+        }
+        if (want !== "equal" && want !== "trust") { sys("usage: /gov weights [equal|trust]  ·  /gov weights by admin|vote"); break; }
+        if (mayChangeRule(g, "weights", want, { admin: isAdmin(g, meId, meAnchor), decidedBy: null })) {
+          govSetVoteWeights(g, want);
+          sys(`🏛 ${g.name} now counts votes: ${voteRuleText(want)}. Votes already closed keep the weights they were counted with.`);
+        } else if (isMember(g, meId, meAnchor)) {
+          const issue = govOpenRuleVote(g, "weights");
+          sys(`🗳 ${mode === "vote" ? "in this group only a vote changes how votes count" : "only an admin records it directly"} — opened a vote: “${issue.title}”. When it closes, its winner is the rule.`);
+        } else sys("only members can change the group's rules");
         break;
       }
       if (gsub === "member") {
@@ -11232,16 +11254,30 @@ async function connect(): Promise<void> {
           const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
-          if (!g || !isAdmin(g, from, dyncapChains.get(from)?.anchor)) return;    // only admins set group currencies
+          if (!g) return;
+          const senderAdmin = isAdmin(g, from, dyncapChains.get(from)?.anchor);
+          // The group's own rules (#484): an admin's word or a closed group vote,
+          // whichever the group allows — checked here against what this browser holds.
+          let ruled = false;
+          if (isMember(g, from) && isRuleChange(d.ruleChange) &&
+              mayChangeRule(g, "change", d.ruleChange.mode, { admin: senderAdmin, decidedBy: ruleDecision(g, "change", d.ruleChange.byIssue) }) &&
+              mergeRuleChange(g, d.ruleChange)) {
+            addMessage("", `🏛 ${g.name}: ${ruleChangeText(ruleChangeMode(g))}${d.ruleChange.byIssue ? " (decided by a group vote)" : ` (recorded by ${peerLabel(from)})`}`, "system");
+            ruled = true;
+          }
+          if (isMember(g, from) && isVoteWeights(d.voteWeights) &&
+              mayChangeRule(g, "weights", d.voteWeights.rule, { admin: senderAdmin, decidedBy: ruleDecision(g, "weights", d.voteWeights.byIssue) }) &&
+              mergeVoteWeights(g, d.voteWeights)) {
+            const { rule } = voteWeightRule(g);
+            addMessage("", `🏛 ${g.name}: votes now count ${voteRuleText(rule)}${d.voteWeights.byIssue ? " (decided by a group vote)" : ` (recorded by ${peerLabel(from)})`}`, "system");
+            ruled = true;
+          }
+          if (!senderAdmin) { if (ruled) { saveGroups(); renderGroups(); refreshGroupCard(g); } return; }    // only admins set the rest
           if (typeof d.treasury === "string") g.treasury = d.treasury;
           if (typeof d.kudos === "string") g.kudos = d.kudos;
           if (typeof d.uri === "string" && looksLikeRegistryUri(d.uri)) g.uri = d.uri;
           if (typeof d.locker === "string" && looksLikeRegistryUri(d.locker)) g.locker = d.locker;
           if (d.chain && typeof d.chain === "object") g.chain = { ...g.chain, ...sanitizeChain(d.chain as Record<string, unknown>) };
-          if (mergeVoteWeights(g, d.voteWeights)) {
-            const { rule } = voteWeightRule(g);
-            addMessage("", `🏛 ${g.name}: ${peerLabel(from)} recorded how votes count — ${voteRuleText(rule)}`, "system");
-          }
           saveGroups(); renderGroups(); refreshGroupCard(g);
           return;
         }
@@ -11371,7 +11407,8 @@ async function connect(): Promise<void> {
           if (!title) return;
           const iid = String(r!.id ?? issueId(title));
           if (!g.issues.find((i) => i.id === iid)) {
-            const iss: Issue = { id: iid, title, by: String(r!.by ?? peerLabel(from)), at: typeof r!.at === "number" ? r!.at as number : Date.now(), status: "open" };
+            const iss: Issue = { id: iid, title, by: String(r!.by ?? peerLabel(from)), at: typeof r!.at === "number" ? r!.at as number : Date.now(), status: "open",
+              ...(r!.rule === "weights" || r!.rule === "change" ? { rule: r!.rule } : {}) };
             g.issues.push(iss);
             saveGroups(); renderGroups(); refreshGroupCard(g);
             addIssueCard(g, iss);
@@ -12712,12 +12749,21 @@ function mergeGroupFromSync(raw: unknown): boolean {
     const title = String(i.title ?? "");
     if (!title) continue;
     const cur = existing.issues.find((x) => x.id === iid);
-    if (!cur) { existing.issues.push({ id: iid, title, by: String(i.by ?? "?"), at: typeof i.at === "number" ? i.at as number : 0, status: i.status === "closed" ? "closed" : "open", pollId: i.pollId ? String(i.pollId) : undefined }); changed = true; }
+    if (!cur) { existing.issues.push({ id: iid, title, by: String(i.by ?? "?"), at: typeof i.at === "number" ? i.at as number : 0, status: i.status === "closed" ? "closed" : "open", pollId: i.pollId ? String(i.pollId) : undefined,
+      ...(i.rule === "weights" || i.rule === "change" ? { rule: i.rule } : {}) }); changed = true; }
     else if (i.pollId && !cur.pollId) { cur.pollId = String(i.pollId); changed = true; }
   }
   // How votes count (#484): a newer recorded rule wins; a group that carries
   // none is pinned to what it counts by now, so a later rating can't flip it.
-  if (mergeVoteWeights(existing, r.voteWeights)) changed = true;
+  // Once a group lets only a vote change its rules, a snapshot can change them
+  // only with the closed vote that decided it (held here); a new group's first
+  // snapshot is taken as it comes, like the rest of it.
+  const rc = r.ruleChange;
+  if (isRuleChange(rc) && (isNew || rc.mode === "vote" || ruleChangeMode(existing) === "admin" ||
+      ruleDecision(existing, "change", rc.byIssue) === rc.mode) && mergeRuleChange(existing, rc)) changed = true;
+  const vw = r.voteWeights;
+  if (isVoteWeights(vw) && (isNew || ruleChangeMode(existing) === "admin" ||
+      ruleDecision(existing, "weights", vw.byIssue) === vw.rule) && mergeVoteWeights(existing, vw)) changed = true;
   if (pinVoteWeights(existing)) changed = true;
   return changed;
 }
@@ -13661,7 +13707,9 @@ function closePoll(poll: Poll): Poll {
     ...(weights !== undefined ? { groupWeights: weights } : {}),
     ...(weights !== undefined && countedBy ? { countedBy } : {}),
   });
-  return pollStore.get(current.id) ?? current;
+  const closed = pollStore.get(current.id) ?? current;
+  if (closed.status === "closed") applyRuleVote(closed);
+  return closed;
 }
 
 // Drop a poll from local state and replace its live card with a "removed" note.
@@ -15048,10 +15096,65 @@ function voteRuleSummary(g: Group): string {
 }
 // Record how the group's votes count. Admin-only, carried on group-meta and
 // sync-gov; latest `at` wins.
-function govSetVoteWeights(g: Group, rule: VoteWeightRule): void {
-  g.voteWeights = { rule, at: Date.now() };
+function govSetVoteWeights(g: Group, rule: VoteWeightRule, byIssue?: string): void {
+  g.voteWeights = { rule, at: Date.now(), ...(byIssue ? { byIssue } : {}) };
   saveGroups(); renderGroups(); refreshGroupCard(g);
   signedBroadcast({ kind: "group-meta", groupId: g.id, voteWeights: g.voteWeights });
+}
+// Who may change how votes count (#484). An admin may hand it to the group's
+// vote; only a closed group vote hands it back.
+function govSetRuleChange(g: Group, mode: RuleChangeMode, byIssue?: string): void {
+  g.ruleChange = { mode, at: Date.now(), ...(byIssue ? { byIssue } : {}) };
+  saveGroups(); renderGroups(); refreshGroupCard(g);
+  signedBroadcast({ kind: "group-meta", groupId: g.id, ruleChange: g.ruleChange });
+}
+function ruleChangeText(mode: RuleChangeMode): string {
+  return mode === "vote" ? "only a group vote changes how votes count" : "an admin records how votes count, or a group vote decides it";
+}
+/** Open a group vote on one of the group's rules, with the fixed options every peer reads the same way. */
+function govOpenRuleVote(g: Group, kind: RuleIssueKind): Issue {
+  const open = g.issues.find((i) => i.rule === kind && i.pollId && pollStore.get(i.pollId)?.status === "open");
+  if (open) { addIssueCard(g, open); return open; }
+  const when = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const issue = govNewIssue(g, `${RULE_ISSUES[kind].title} (${when})`, kind);
+  govOpenVote(g, issue, "approval", Object.values(RULE_ISSUES[kind].options));
+  showGroupCard(g);
+  return issue;
+}
+/**
+ * What a closed vote on one of the group's rules decided: the value of its one
+ * winner, counted with the group's weights. Null if there is no such closed
+ * vote here, or it ended in a tie or with no votes.
+ */
+function ruleDecision(g: Group, kind: RuleIssueKind, byIssue: string | undefined): string | null {
+  if (!byIssue) return null;
+  const issue = g.issues.find((i) => i.id === byIssue);
+  if (!issue || issue.rule !== kind || !issue.pollId) return null;
+  const poll = pollStore.get(issue.pollId);
+  if (!poll || poll.status !== "closed" || !poll.groupWeights) return null;
+  const res = poll.result ?? tally(poll, poll.groupWeights);
+  if (res.winners.length !== 1) return null;
+  const opt = poll.options.find((o) => o.id === res.winners[0]);
+  return opt ? ruleValueOf(kind, opt.text) : null;
+}
+// When this browser closes a vote on a group rule, it records the winner as
+// the rule, naming the vote so every peer can check it against its own copy.
+function applyRuleVote(poll: Poll): void {
+  const linked = groupPoll(poll);
+  const kind = linked?.issue.rule;
+  if (!linked || !kind) return;
+  const { group: g, issue } = linked;
+  const value = ruleDecision(g, kind, issue.id);
+  if (value === null) { addMessage("", `🏛 ${g.name}: “${issue.title}” closed with no single winner, so the rule is unchanged`, "system"); return; }
+  if (kind === "weights") {
+    if (voteWeightRule(g).rule === value && voteWeightRule(g).decided) return;
+    govSetVoteWeights(g, value as VoteWeightRule, issue.id);
+    addMessage("", `🏛 ${g.name}: the group voted — votes now count ${voteRuleText(value as VoteWeightRule)}`, "system");
+  } else {
+    if (ruleChangeMode(g) === value) return;
+    govSetRuleChange(g, value as RuleChangeMode, issue.id);
+    addMessage("", `🏛 ${g.name}: the group voted — ${ruleChangeText(value as RuleChangeMode)}`, "system");
+  }
 }
 function govSetTrust(g: Group, ratee: string, rating: number): void {
   const me = myPeerId();
@@ -15108,11 +15211,11 @@ function govPublishVault(g: Group, rec: VaultRecord): void {
   signedBroadcast({ kind: "gov-vault", groupId: g.id, handle: rec.handle, anchor: rec.anchor, blob: rec.blob, at: rec.at });
 }
 
-function govNewIssue(g: Group, title: string): Issue {
+function govNewIssue(g: Group, title: string, rule?: RuleIssueKind): Issue {
   const iid = issueId(title);
   let iss = g.issues.find((i) => i.id === iid);
   if (!iss) {
-    iss = { id: iid, title, by: govLabel(), at: Date.now(), status: "open" };
+    iss = { id: iid, title, by: govLabel(), at: Date.now(), status: "open", ...(rule ? { rule } : {}) };
     g.issues.push(iss); saveGroups(); renderGroups(); refreshGroupCard(g);
     addIssueCard(g, iss);
     signedBroadcast({ kind: "group-issue", groupId: g.id, issue: iss });
@@ -15248,9 +15351,25 @@ function buildGroupCard(g: Group): HTMLElement {
   {
     const vr = voteWeightRule(g);
     const vn = document.createElement("div"); vn.className = "poll-you";
-    vn.textContent = `votes count ${voteRuleSummary(g)}`;
+    const mode = ruleChangeMode(g);
+    vn.textContent = `votes count ${voteRuleSummary(g)} · ${ruleChangeText(mode)}`;
     card.appendChild(vn);
-    if (admin) {
+    const direct = admin && mode === "admin";
+    if (!direct && member) {
+      const b = document.createElement("button"); b.className = "poll-ctlbtn";
+      b.textContent = "Vote on how votes count";
+      b.title = "opens a group vote; its winner becomes the rule";
+      b.addEventListener("click", () => { setFocusedGroup(g.id); handleCommand(`/gov weights ${vr.rule === "trust" ? "equal" : "trust"}`); });
+      card.appendChild(b);
+    }
+    if (admin && mode === "admin") {
+      const b = document.createElement("button"); b.className = "poll-ctlbtn";
+      b.textContent = "Let only a group vote change this";
+      b.title = "after this, no admin can change how votes count alone; only a group vote can switch it back";
+      b.addEventListener("click", () => { setFocusedGroup(g.id); handleCommand("/gov weights by vote"); });
+      card.appendChild(b);
+    }
+    if (direct) {
       const choices: VoteWeightRule[] = !vr.decided && vr.rule === "trust" ? ["trust", "equal"] : [vr.rule === "trust" ? "equal" : "trust"];
       for (const rule of choices) {
         const b = document.createElement("button"); b.className = "poll-ctlbtn";
