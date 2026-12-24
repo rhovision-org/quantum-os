@@ -54,9 +54,22 @@ stakeholders through interlinked autonomous teams.
 **Liquid *trust*, not only liquid democracy (shipped).** The RGOV vision weights
 alternatives by **voter trust ratings** alongside delegation — affirmative trust,
 not just vote-flow. `/gov trust <member> <0–5>` lets each member confer a trust
-**level** on another, and a member's **base voting weight** becomes `1 + their
-trust level` instead of a flat `1`; that weighted vote then flows through the
-*same* delegation resolver. The defining rule (per Jim): **you can only confer a
+**level** on another. In a group whose rule is to count by trust, a member's
+**base voting weight** becomes `1 + their trust level` instead of a flat `1`;
+that weighted vote then flows through the *same* delegation resolver.
+
+**A rating never changes how votes count by itself**
+([#484](https://github.com/rhovision-org/quantum-os/issues/484) step 1). A
+group counts one member, one vote until it decides to count by trust, and an
+admin records that decision with **`/gov weights trust`** (or back with
+**`/gov weights equal`**; bare `/gov weights` shows the rule). The rule rides
+`group-meta` and `sync-gov` as `Group.voteWeights = {rule, at}`, latest `at`
+wins, and a vote already closed keeps the weights it was counted with. A group
+from before this rule that already held ratings keeps counting by trust, the
+rule it had, and its card and `/gov status` ask an admin to confirm it or
+switch; a browser pins a group with no recorded rule to what it counts by when
+it first sees it (`pinVoteWeights`, `at: 0`), so a later first rating cannot
+change the count. The defining rule (per Jim): **you can only confer a
 level strictly below your own.** Admins are the trust root (level `5`); trust
 descends hop-by-hop, strictly decreasing, so two untrusted members cannot bootstrap
 each other — the hierarchy, not just admin gating, is the Sybil boundary. And
@@ -64,9 +77,10 @@ because **vouching is a stake** (a **⅔ quorum** of eligible peers can `/gov
 censure` a member who holds undeserved trust, discrediting them and *slashing
 everyone who vouched for them* — no single member, admin included, acts alone),
 the web self-corrects — there is accountability for conferring trust carelessly.
-With no
-ratings the base is `1` for everyone, reproducing equal-weight liquid democracy
-exactly — so trust weighting is opt-in and backward-compatible. The room-side
+Under the
+default rule, or with no ratings, the base is `1` for everyone, reproducing
+equal-weight liquid democracy exactly — so trust weighting is the group's
+choice, never a side effect of someone rating someone. The room-side
 complement — *who* should be in the room and how it closes well — is
 [`Room_Best_Practices.md`](Room_Best_Practices.md), grounded in the same talk's
 collective-intelligence findings.
@@ -123,8 +137,9 @@ issue. A chain that reaches no direct voter, or loops, **abstains**.
 - Each member's vote walks the delegation chain to the first direct voter reached
   (its weight flows there); cycles / dead-ends with no direct voter abstain.
 - `weight(d) = Σ baseWeight(m)` over members `m` whose chain terminates at `d`,
-  where `baseWeight(m) = 1 + trustLevel(m)` (`gov.ts` `trustWeightsFor`; flat `1`
-  when there are no ratings, so this reduces to `1 + #delegators`).
+  where `baseWeight(m) = 1 + trustLevel(m)` when the group counts by trust
+  (`gov.ts` `trustWeightsFor`, `voteWeightRule`); flat `1` otherwise or when
+  there are no ratings, so this reduces to `1 + #delegators`.
 - The weighted counts feed the existing approval / IRV poll engine (`tally(poll,
   weights)`), so votes are *ranked-choice*, *delegation-weighted*, **and
   trust-weighted**, with the same deterministic tie-breaks.

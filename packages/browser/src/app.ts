@@ -41,7 +41,8 @@ import { projectPollCard, projectPollListLine, projectPollSidebar } from "./ui/p
 import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from "./lemma-parse.js";
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
-         rekeyMember, memberKeyFor, type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
+         rekeyMember, memberKeyFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
+         type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
          readProgram, grantProgram } from "./locker.js";
@@ -1126,7 +1127,9 @@ function loadGroups(): void {
   if (loaded.status !== "ok") { console.warn(`[groups] record not loaded: ${loaded.status} — ${loaded.reason}`); return; }
   try {
     const data = loaded.value as Record<string, Group>;
-    for (const [id, g] of Object.entries(data)) groupStore.set(id, g);
+    let pinned = false;
+    for (const [id, g] of Object.entries(data)) { groupStore.set(id, g); if (pinVoteWeights(g)) pinned = true; }
+    if (pinned) saveGroups();
     // Ensure every group has a transcript card marker so it replays on reload —
     // groups created before card-replay shipped won't have one yet. Appended to
     // chatLog (not rendered here); applyActiveRoomToUI replays them.
@@ -5024,8 +5027,9 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       if (gsub === "status") {
         sys(`🏛 ${g.name} — ${Object.keys(g.members).length} members, ${g.issues.length} issues`);
         const tw = trustWeightsFor(g);
-        const trusted = Object.values(tw).some((w) => w !== 1);   // any ratings present?
+        const trusted = Object.values(tw).some((w) => w !== 1);   // votes weighted by trust?
         const discredited = new Set(discreditedMembers(g));
+        sys(`  votes: ${voteRuleSummary(g)}`);
         for (const m of Object.values(g.members)) {
           const del = g.delegations[m.peerId]?.delegate;
           const wt = trusted ? `  [wt ${tw[m.peerId] ?? 1}]` : "";
@@ -5033,9 +5037,27 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
           sys(`  ${m.role === "admin" ? "★" : "·"} ${m.label}${del ? `  → ${memberLabel(g, del)}` : ""}${wt}${flag}`);
         }
         if (trusted) sys(`  (wt = 1 + trust level; admins are the root at ${TRUST_MAX}, each rating confers a level below the rater's own)`);
+        const vr = voteWeightRule(g);
+        if (!vr.decided && vr.rule === "trust") sys(`  ⚠ this group never recorded how its votes count. It keeps counting by trust until an admin runs /gov weights trust (keep it) or /gov weights equal (one member, one vote)`);
         if (discredited.size) sys("  (⚠ discredited = censured for undeserved trust; their vouchers were slashed)");
         for (const i of g.issues) sys(`  ▸ ${i.title} — ${issueResultText(g, i)}`);
         showGroupCard(g);
+        break;
+      }
+      if (gsub === "weights") {
+        // /gov weights [equal|trust] — record how the group's votes count (#484).
+        // A rating never changes the count by itself; this rule does. An admin
+        // records what the group chose, as with its treasury or on-chain uri.
+        const want = (gParts[1] ?? "").toLowerCase();
+        if (!want) {
+          sys(`🏛 ${g.name} votes: ${voteRuleSummary(g)}`);
+          sys("  /gov weights equal — one member, one vote  ·  /gov weights trust — 1 + trust level (admin records the group's choice)");
+          break;
+        }
+        if (want !== "equal" && want !== "trust") { sys("usage: /gov weights [equal|trust]"); break; }
+        if (!isAdmin(g, meId, meAnchor)) { sys("only an admin can record how the group's votes count — record what the group decided, e.g. after a /gov vote"); break; }
+        govSetVoteWeights(g, want);
+        sys(`🏛 ${g.name} now counts votes: ${voteRuleText(want)}. Votes already closed keep the weights they were counted with.`);
         break;
       }
       if (gsub === "member") {
@@ -5095,7 +5117,9 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         if (requested > maxAssign) sys(`capped to ${maxAssign}: you can only confer a level below your own (${myLevel})`);
         govSetTrust(g, pid, r);
         sys(r === 0 ? `cleared your trust rating for ${peerLabel(pid)}`
-                    : `you confer trust level ${r} on ${peerLabel(pid)} (below your level ${myLevel}) — their voting weight becomes 1+level`);
+                    : `you confer trust level ${r} on ${peerLabel(pid)} (below your level ${myLevel}) — ${voteWeightRule(g).rule === "trust"
+                        ? "this group counts votes by trust, so their voting weight becomes 1+level"
+                        : "your opinion only: this group counts one member, one vote, so no vote changes"}`);
         break;
       }
       if (gsub === "censure" || gsub === "uncensure") {
@@ -10647,6 +10671,7 @@ async function connect(): Promise<void> {
             const key = ctx.groupPeerKeys.get(from);
             if (key) bindMembershipPeer(g, from, key);
           }
+          if (!mergeVoteWeights(g, d.voteWeights)) pinVoteWeights(g);
           groupStore.set(id, g);
           saveGroups(); renderGroups();
           addMessage(from, `created group “${g.name}”`, "peer", creatorLabel);
@@ -10674,6 +10699,10 @@ async function connect(): Promise<void> {
           if (typeof d.uri === "string" && looksLikeRegistryUri(d.uri)) g.uri = d.uri;
           if (typeof d.locker === "string" && looksLikeRegistryUri(d.locker)) g.locker = d.locker;
           if (d.chain && typeof d.chain === "object") g.chain = { ...g.chain, ...sanitizeChain(d.chain as Record<string, unknown>) };
+          if (mergeVoteWeights(g, d.voteWeights)) {
+            const { rule } = voteWeightRule(g);
+            addMessage("", `🏛 ${g.name}: ${peerLabel(from)} recorded how votes count — ${voteRuleText(rule)}`, "system");
+          }
           saveGroups(); renderGroups(); refreshGroupCard(g);
           return;
         }
@@ -12115,6 +12144,10 @@ function mergeGroupFromSync(raw: unknown): boolean {
     if (!cur) { existing.issues.push({ id: iid, title, by: String(i.by ?? "?"), at: typeof i.at === "number" ? i.at as number : 0, status: i.status === "closed" ? "closed" : "open", pollId: i.pollId ? String(i.pollId) : undefined }); changed = true; }
     else if (i.pollId && !cur.pollId) { cur.pollId = String(i.pollId); changed = true; }
   }
+  // How votes count (#484): a newer recorded rule wins; a group that carries
+  // none is pinned to what it counts by now, so a later rating can't flip it.
+  if (mergeVoteWeights(existing, r.voteWeights)) changed = true;
+  if (pinVoteWeights(existing)) changed = true;
   return changed;
 }
 
@@ -14185,9 +14218,10 @@ function createGroup(name: string): Group {
   const me = myPeerId();
   const g = createSignedGroup(activeRoom.roomId, dyncapState!.seed, me, govLabel().slice(0, 128), name);
   g.members[me].anchor = dyncapState!.anchor;
+  g.voteWeights = { rule: "equal", at: 0 };       // one member, one vote until the group decides (#484)
   groupStore.set(g.id, g); saveGroups(); renderGroups();
   signedBroadcast({ kind: "group-open", id: g.id, name: g.name, creatorLabel: g.creatorLabel,
-    createdAt: g.createdAt, root: g.membership!.root });
+    createdAt: g.createdAt, root: g.membership!.root, voteWeights: g.voteWeights });
   return g;
 }
 
@@ -14334,6 +14368,24 @@ function govSetDelegate(g: Group, delegate: string | null, issueId?: string): vo
 }
 // Set/clear your affirmative-trust rating for another member (the RGOV liquid-
 // trust extension). rating 0 clears. Self-signed — you set only your own row.
+function voteRuleText(rule: VoteWeightRule): string {
+  return rule === "trust" ? "by trust (1 + trust level)" : "one member, one vote";
+}
+/** One line for the card and /gov status: the rule, and whether the group chose it. */
+function voteRuleSummary(g: Group): string {
+  const { rule, decided } = voteWeightRule(g);
+  if (decided) return `${voteRuleText(rule)} (the group's rule)`;
+  return rule === "trust"
+    ? `${voteRuleText(rule)} — an older rule this group never confirmed`
+    : `${voteRuleText(rule)} (the default; ratings don't change it)`;
+}
+// Record how the group's votes count. Admin-only, carried on group-meta and
+// sync-gov; latest `at` wins.
+function govSetVoteWeights(g: Group, rule: VoteWeightRule): void {
+  g.voteWeights = { rule, at: Date.now() };
+  saveGroups(); renderGroups(); refreshGroupCard(g);
+  signedBroadcast({ kind: "group-meta", groupId: g.id, voteWeights: g.voteWeights });
+}
 function govSetTrust(g: Group, ratee: string, rating: number): void {
   const me = myPeerId();
   const r = Math.max(0, Math.min(TRUST_MAX, Math.round(rating)));
@@ -14518,6 +14570,23 @@ function buildGroupCard(g: Group): HTMLElement {
     const tn = document.createElement("div"); tn.className = "poll-you";
     tn.textContent = `liquid trust: vote weight = 1 + level (admins root at ${TRUST_MAX}); ⚠ = discredited by a ⅔ censure quorum`;
     card.appendChild(tn);
+  }
+  // How votes count (#484): shown to everyone; an admin can record the rule.
+  {
+    const vr = voteWeightRule(g);
+    const vn = document.createElement("div"); vn.className = "poll-you";
+    vn.textContent = `votes count ${voteRuleSummary(g)}`;
+    card.appendChild(vn);
+    if (admin) {
+      const choices: VoteWeightRule[] = !vr.decided && vr.rule === "trust" ? ["trust", "equal"] : [vr.rule === "trust" ? "equal" : "trust"];
+      for (const rule of choices) {
+        const b = document.createElement("button"); b.className = "poll-ctlbtn";
+        b.textContent = rule === vr.rule ? "Keep counting by trust" : rule === "equal" ? "Count one member, one vote" : "Count votes by trust";
+        b.title = "record the rule the group chose — closed votes keep the weights they were counted with";
+        b.addEventListener("click", () => { setFocusedGroup(g.id); handleCommand(`/gov weights ${rule}`); });
+        card.appendChild(b);
+      }
+    }
   }
 
   // Issues

@@ -1,0 +1,91 @@
+// vote-weights.test.mjs — quantum-os#484 step 1: a rating never changes how a
+// group's votes count by itself. Only the group's recorded rule does.
+//
+// Covers gov.ts (the browser) and its Node port in scripts/qos-cli/gov.mjs,
+// which the room agents use to weigh a game's votes.
+
+import { join } from "node:path";
+import { createRunner, loadModule, assertEqual, assert, BROWSER_ROOT } from "./helpers/harness.mjs";
+
+const gov = await loadModule("./src/gov.ts");
+const nodeGov = await import(join(BROWSER_ROOT, "..", "..", "scripts", "qos-cli", "gov.mjs"));
+const runner = createRunner("vote-weights.test.mjs");
+
+const member = (peerId, role = "member") => ({ peerId, role, label: peerId, at: 0 });
+function group(extra = {}) {
+  return {
+    id: "g1", name: "G", creator: "admin", creatorLabel: "admin", createdAt: 1,
+    members: { admin: member("admin", "admin"), ana: member("ana"), bo: member("bo") },
+    delegations: {}, issues: [], ...extra,
+  };
+}
+const flat = { admin: 1, ana: 1, bo: 1 };
+
+await runner.test("a new group counts one member, one vote", () => {
+  const g = group({ voteWeights: { rule: "equal", at: 0 } });
+  assertEqual(gov.trustWeightsFor(g), flat);
+  assertEqual(gov.voteWeightRule(g), { rule: "equal", decided: false });
+});
+
+await runner.test("the first rating does not change the count", () => {
+  const g = group({ voteWeights: { rule: "equal", at: 0 } });
+  g.trustRatings = { admin: { ana: 4 } };
+  assertEqual(gov.trustWeightsFor(g), flat, "rating alone leaves every vote at 1");
+  assertEqual(gov.trustLevels(g).ana, 4, "the rating itself is kept");
+});
+
+await runner.test("a group with no rule and no ratings is pinned to equal, so a later rating can't flip it", () => {
+  const g = group();
+  assert(gov.pinVoteWeights(g), "pinned");
+  assertEqual(g.voteWeights, { rule: "equal", at: 0 });
+  g.trustRatings = { admin: { ana: 4 } };
+  assertEqual(gov.trustWeightsFor(g), flat);
+  assert(!gov.pinVoteWeights(g), "pinning again is a no-op");
+});
+
+await runner.test("an older group that already has ratings keeps counting by trust until it confirms", () => {
+  const g = group({ trustRatings: { admin: { ana: 4 } } });
+  assertEqual(gov.voteWeightRule(g), { rule: "trust", decided: false });
+  gov.pinVoteWeights(g);
+  assertEqual(g.voteWeights, { rule: "trust", at: 0 });
+  assertEqual(gov.trustWeightsFor(g), { admin: 6, ana: 5, bo: 1 });
+});
+
+await runner.test("the recorded rule decides, and the latest one wins", () => {
+  const g = group({ trustRatings: { admin: { ana: 4 } }, voteWeights: { rule: "trust", at: 0 } });
+  assert(gov.mergeVoteWeights(g, { rule: "equal", at: 10 }), "a decision replaces the default");
+  assertEqual(gov.voteWeightRule(g), { rule: "equal", decided: true });
+  assertEqual(gov.trustWeightsFor(g), flat);
+  assert(!gov.mergeVoteWeights(g, { rule: "trust", at: 5 }), "an older one is ignored");
+  assert(!gov.mergeVoteWeights(g, { rule: "trust", at: -1 }), "a malformed one is ignored");
+  assert(!gov.mergeVoteWeights(g, { rule: "weighted", at: 20 }), "an unknown rule is ignored");
+  assert(gov.mergeVoteWeights(g, { rule: "trust", at: 20 }), "a newer one applies");
+  assertEqual(gov.trustWeightsFor(g), { admin: 6, ana: 5, bo: 1 });
+});
+
+await runner.test("trust rule with no ratings is still one vote each", () => {
+  const g = group({ voteWeights: { rule: "trust", at: 10 } });
+  assertEqual(gov.trustWeightsFor(g), flat);
+});
+
+await runner.test("resolveWeights with the rule: three ballots count 1, 1, 1 after a rating", () => {
+  const g = group({ voteWeights: { rule: "equal", at: 0 }, trustRatings: { admin: { ana: 1 } } });
+  const r = gov.resolveWeights(Object.keys(g.members), {}, new Set(["admin", "ana", "bo"]), gov.trustWeightsFor(g));
+  assertEqual(r.weightByVoter, flat);
+});
+
+await runner.test("parity: the agents' port reads the rule the same way", () => {
+  const cases = [
+    group(), group({ trustRatings: { admin: { ana: 4 } } }),
+    group({ trustRatings: { admin: { ana: 4 } }, voteWeights: { rule: "equal", at: 0 } }),
+    group({ trustRatings: { admin: { ana: 4 } }, voteWeights: { rule: "trust", at: 9 } }),
+    group({ voteWeights: { rule: "trust", at: 9 } }),
+  ];
+  for (const g of cases) {
+    assertEqual(nodeGov.voteWeightRule(g), gov.voteWeightRule(g));
+    const byTrust = Object.values(gov.trustWeightsFor(g)).some((w) => w !== 1);
+    assertEqual(nodeGov.countsByTrust(g), byTrust && gov.groupHasRatings(g));
+  }
+});
+
+runner.summary();

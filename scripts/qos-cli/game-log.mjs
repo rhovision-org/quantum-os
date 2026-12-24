@@ -124,15 +124,17 @@ export function tallyRanked(options, ballots, weights = null) {
 }
 
 /** Trust weights from a persisted groups.json (the memory carrier's), if any group
- *  in the room carries ratings: weight = 1 + trustLevel, else flat 1. */
-export function trustWeightsFromGroups(groupsPath, trustLevels, groupHasRatings) {
+ *  in the room counts its votes by trust: weight = 1 + trustLevel, else flat 1.
+ *  `countsByTrust(g)` (gov.mjs) says whether a group does — having ratings is
+ *  not enough (#484). */
+export function trustWeightsFromGroups(groupsPath, trustLevels, countsByTrust) {
   try {
     if (!fs.existsSync(groupsPath)) return null;
     const groups = JSON.parse(fs.readFileSync(groupsPath, "utf8"));
     const weights = {};
     let any = false;
     for (const g of Object.values(groups)) {
-      if (!g || !groupHasRatings(g)) continue;
+      if (!g || !countsByTrust(g)) continue;
       any = true;
       const lv = trustLevels(g);
       for (const [p, l] of Object.entries(lv)) weights[p] = Math.max(weights[p] ?? 0, 1 + (l || 0));
