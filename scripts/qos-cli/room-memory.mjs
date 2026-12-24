@@ -221,6 +221,13 @@ function ingestSeries(e, fromName, senderAnchor, requireIssuer) {
 // else union members / delegations / topic delegations / issues / treasury by
 // latest `at`. The daemon only stores + re-serves groups (no tally), so this
 // is a coarse structural merge of the signed group record.
+// How votes count (#484): carry a recorded rule, latest `at` wins.
+function takeVoteWeights(g, v) {
+  if (!v || (v.rule !== "equal" && v.rule !== "trust") || typeof v.at !== "number" || !(v.at >= 0)) return false;
+  if (g.voteWeights && typeof g.voteWeights.at === "number" && v.at <= g.voteWeights.at) return false;
+  g.voteWeights = { rule: v.rule, at: v.at };
+  return true;
+}
 function mergeGroup(raw) {
   if (!raw || typeof raw !== "object") return false;
   const id = String(raw.id ?? ""); if (!id || retracted.has("group:" + id)) return false;
@@ -263,6 +270,7 @@ function mergeGroup(raw) {
   }
   if (typeof raw.treasury === "string" && !ex.treasury) { ex.treasury = raw.treasury; changed = true; }
   if (typeof raw.kudos === "string" && !ex.kudos) { ex.kudos = raw.kudos; changed = true; }
+  if (takeVoteWeights(ex, raw.voteWeights)) changed = true;
   // Members' encrypted identity vaults (handle -> record). LWW by `at`, same-anchor
   // overwrite only (squat-proof). Ciphertext only — the daemon can't decrypt it.
   for (const [h, v] of Object.entries((raw.vaults && typeof raw.vaults === "object") ? raw.vaults : {})) {
@@ -366,6 +374,7 @@ function applyEnvelope(from, d, silent = false) {
       const key = peerKeys.get(from);
       if (rootGroup && key && g.members[from].roomKey !== key) break;
       if (key) bindMembershipPeer(g, from, key);
+      takeVoteWeights(g, d.voteWeights);
       groups.set(id, g);
       persistGroups(); log(`+group "${g.name}"`); break;
     }
@@ -389,6 +398,7 @@ function applyEnvelope(from, d, silent = false) {
       const g = groups.get(String(d.groupId ?? "")); if (!g || !groupIsAdmin(g, from)) break;
       if (typeof d.treasury === "string") g.treasury = d.treasury;
       if (typeof d.kudos === "string") g.kudos = d.kudos;
+      takeVoteWeights(g, d.voteWeights);
       persistGroups(); break;
     }
     case "gov-delegate": {

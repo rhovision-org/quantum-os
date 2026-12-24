@@ -57,6 +57,57 @@ export interface VaultRecord { handle: string; anchor: string; blob: string; at:
 export interface Delegation { delegate: string; at: number; fromAdmission?: string; toAdmission?: string }
 export interface Issue { id: string; title: string; by: string; at: number; status: IssueStatus; pollId?: string }
 
+/**
+ * How a group's votes count. `equal` is one member, one vote; `trust` is
+ * `1 + trust level`. `at` orders changes (latest wins on sync); `at === 0`
+ * marks a default this browser filled in for a group that recorded none —
+ * the group has not decided, and an admin is asked to confirm it.
+ */
+export type VoteWeightRule = "equal" | "trust";
+export interface VoteWeights { rule: VoteWeightRule; at: number }
+
+export function isVoteWeights(v: unknown): v is VoteWeights {
+  const o = v as VoteWeights | null;
+  return !!o && typeof o === "object" && (o.rule === "equal" || o.rule === "trust") &&
+    typeof o.at === "number" && Number.isFinite(o.at) && o.at >= 0;
+}
+
+export function groupHasRatings(g: Group): boolean {
+  return !!g.trustRatings &&
+    Object.values(g.trustRatings).some((row) => row && Object.keys(row).length > 0);
+}
+
+/**
+ * The rule in force, and whether the group recorded it. A group with no rule
+ * counts one member, one vote — except a group from before #484 that already
+ * holds ratings, which keeps counting by trust (the rule it had) until an
+ * admin confirms one, so no running group's count changes under it.
+ */
+export function voteWeightRule(g: Group): { rule: VoteWeightRule; decided: boolean } {
+  if (isVoteWeights(g.voteWeights)) return { rule: g.voteWeights.rule, decided: g.voteWeights.at > 0 };
+  return { rule: groupHasRatings(g) ? "trust" : "equal", decided: false };
+}
+
+/**
+ * Pin the rule a group with none is counting by, as an undecided default
+ * (`at: 0`). Run when a group is first seen, so a rating that arrives later
+ * cannot switch it from one vote each to trust-weighted. Returns true if set.
+ */
+export function pinVoteWeights(g: Group): boolean {
+  if (isVoteWeights(g.voteWeights)) return false;
+  g.voteWeights = { rule: voteWeightRule(g).rule, at: 0 };
+  return true;
+}
+
+/** Take an incoming rule if it is newer than the one held. Returns true if changed. */
+export function mergeVoteWeights(g: Group, incoming: unknown): boolean {
+  if (!isVoteWeights(incoming)) return false;
+  const cur = g.voteWeights;
+  if (isVoteWeights(cur) && incoming.at <= cur.at) return false;
+  g.voteWeights = { rule: incoming.rule, at: incoming.at };
+  return true;
+}
+
 export interface Group {
   id: string;
   name: string;
@@ -82,6 +133,10 @@ export interface Group {
   // level they staked. Self-signed. This makes conferring trust a stake, not a
   // free action — accountability for assigning undeserved trust.
   censures?: Record<string, Record<string, number>>;
+  // How the group's votes count (quantum-os#484 step 1). Ratings are opinions
+  // and never change the count by themselves: a vote is weighted by trust only
+  // when the group has recorded the "trust" rule. See VoteWeights.
+  voteWeights?: VoteWeights;
   // Optional `/note` currencies the group uses: a treasury (group funds) and a
   // kudos (reputation) currency. The admin declares them; balances are bearer
   // notes held privately by each member.
@@ -339,16 +394,15 @@ export function discreditedMembers(g: Group): string[] {
   );
 }
 
-// Per-member base voting weight for resolveWeights: `1 + trustLevel(m)`. With NO
-// ratings anywhere the group is flat (weight 1 each) — trust weighting is opt-in
-// and backward-compatible; once any rating exists the admin-rooted hierarchy
-// (trustLevels) applies and admins carry the root weight `1 + TRUST_MAX`.
+// Per-member base voting weight for resolveWeights. One member, one vote
+// (weight 1 each) unless the group's rule is "trust" (voteWeightRule), and then
+// `1 + trustLevel(m)`: the admin-rooted hierarchy (trustLevels) applies and
+// admins carry the root weight `1 + TRUST_MAX`. A rating alone never changes
+// the count (#484): the group's rule does.
 export function trustWeightsFor(g: Group): Record<string, number> {
   const ids = Object.keys(g.members);
   const out: Record<string, number> = {};
-  const hasRatings = !!g.trustRatings &&
-    Object.values(g.trustRatings).some((row) => row && Object.keys(row).length > 0);
-  if (!hasRatings) { for (const m of ids) out[m] = 1; return out; }
+  if (voteWeightRule(g).rule !== "trust" || !groupHasRatings(g)) { for (const m of ids) out[m] = 1; return out; }
   const level = trustLevels(g);
   for (const m of ids) out[m] = 1 + (level[m] ?? 0);
   return out;

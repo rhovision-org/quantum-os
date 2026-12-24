@@ -149,10 +149,11 @@ and one identity shouldn't run live in two browsers at once — it forks.)
 capability-scoped groups, issues, and **liquid democracy** (`/gov delegate` — standing,
 transitive, revocable) with a deterministic joiner-local tally. It extends to **liquid
 *trust***: `/gov trust <member> <0–5>` confers a trust level *strictly below your own* in
-an admin-rooted hierarchy (vote weight = `1 + level`), and `/gov censure` makes vouching a
+an admin-rooted hierarchy (vote weight = `1 + level`, only in a group that records
+`/gov weights trust`; a rating alone never changes the count), and `/gov censure` makes vouching a
 **stake** — a ⅔ quorum of eligible peers (even over an admin) discredits a member who holds
-undeserved trust and *slashes everyone who vouched for them*. With no ratings it is exactly
-one-person-one-vote. See [Governance.md](../Governance.md), and [Room_Best_Practices.md](../Room_Best_Practices.md)
+undeserved trust and *slashes everyone who vouched for them*. By default, and with no ratings,
+it is exactly one-person-one-vote. See [Governance.md](../Governance.md), and [Room_Best_Practices.md](../Room_Best_Practices.md)
 for the collective-intelligence practices behind it.
 
 **Notes with terms** — `/note grant USD 5 | redeemable for one coffee` mints a

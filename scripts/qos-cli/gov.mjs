@@ -22,6 +22,22 @@ export function groupHasRatings(g) {
   return !!g.trustRatings && Object.values(g.trustRatings).some((row) => row && Object.keys(row).length > 0);
 }
 
+/** How the group's votes count — port of gov.ts voteWeightRule (#484). A rating
+ *  never changes the count by itself; only the group's recorded rule does. A
+ *  group with no rule counts one member, one vote, unless it is an older group
+ *  already holding ratings, which keeps counting by trust until it confirms. */
+export function voteWeightRule(g) {
+  const v = g.voteWeights;
+  if (v && (v.rule === "equal" || v.rule === "trust") && typeof v.at === "number" && v.at >= 0)
+    return { rule: v.rule, decided: v.at > 0 };
+  return { rule: groupHasRatings(g) ? "trust" : "equal", decided: false };
+}
+
+/** True if votes in this group are weighted by trust (the rule is trust and ratings exist). */
+export function countsByTrust(g) {
+  return voteWeightRule(g).rule === "trust" && groupHasRatings(g);
+}
+
 /** peerId -> trust level (0..TRUST_MAX). Admin-rooted positive trust (phase 1) then
  *  ⅔-quorum accountability censure (phase 2). Port of gov.ts trustLevels. */
 export function trustLevels(g) {
@@ -103,5 +119,6 @@ export function normalizeGroup(g) {
     createdAt: g.createdAt ?? 0,
     members: g.members ?? {}, trustRatings: g.trustRatings ?? {}, censures: g.censures ?? {},
     delegations: g.delegations ?? {}, issues: g.issues ?? [],
+    ...(g.voteWeights ? { voteWeights: g.voteWeights } : {}),
   };
 }
