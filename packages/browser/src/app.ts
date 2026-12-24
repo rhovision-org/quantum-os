@@ -4870,7 +4870,8 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
     : parts.slice(1).join(" ");
   const lines: string[] = [];
   const sys = (text: string) => {
-    if (cmd === "goal" || cmd === "rate") {
+    if (cmd === "rate") { showPrivateGoalOutput(text); return; }   // your ratings stay private too (#484)
+    if (cmd === "goal") {
       showPrivateGoalOutput(text);
       return; // Don't return private results to room automation callers.
     }
