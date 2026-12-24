@@ -104,7 +104,7 @@ export const CMD_HELP: Record<string, string[]> = {
          "ranked vote uses >, e.g. /poll vote pizza > salad > tacos"],
   bridge: ["/bridge on | off | status — turn this room's Discord bridge on or off, or ask its status (any member)."],
   consent: ["/consent open <proposal> [| seconds] · object <id> <reason> · withdraw <id> · abstain <id> · status · close"],
-  ideate: ["/ideate open <question> [| seconds per phase] — start a voluntary sealed round.",
+  ideate: ["/ideate open <question> [| seconds per phase] [| anonymous] — start a voluntary sealed round; anonymous hides from the room who wrote which idea (the opener's browser still receives each one).",
            "/ideate commit [round] <idea> · reveal [round] · withdraw [round] · status [round]",
            "/ideate lock [round] · close [round] · poll [round] — opener controls.",
            "/ideate forecast off|ask|required — local preference for rounds you open; off by default."],
@@ -533,7 +533,9 @@ const QUICK_ACTIONS: QuickAction[] = [
   // after this prompt needs typing.
   { label: "Decide together", ico: "🤝", kind: "command", cmd: "/ideate open", feature: "ideation",
     args: [{ prompt: "What should the group decide? Everyone writes an idea privately first",
-             example: "Where should we hold the spring retreat?" }],
+             example: "Where should we hold the spring retreat?" },
+           { prompt: "Hide who wrote each idea? Type anonymous, or leave blank to skip",
+             example: "anonymous", optional: true, join: " | " }],
     hint: "everyone seals an idea before seeing anyone else's, so the first speaker cannot anchor the rest; "
         + "then reveal, discuss, and propose one" },
   { label: "Poll", ico: "🗳", kind: "command", cmd: "/poll new", feature: "polls",
