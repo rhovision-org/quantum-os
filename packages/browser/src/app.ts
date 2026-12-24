@@ -62,6 +62,8 @@ import { personalCommitmentControls } from "./issue-commitment.js";
 import { successSnapshot, renderSuccessPanel } from "./success-panel.js";
 import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes, OWNER_TASK_MAX_TEXT, ownerTaskBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
+import { RatingStore, HeardStore, viewOf, viewLine, heardFrom, subjectFrom, subjectKey, RATING_MAX,
+         type Subject, type HeardRating } from "./trust-view.js";
 import { projectCharterInput, projectLegacySuccessCharterBody, type SuccessCharter } from "./success-charter.js";
 import { buildQosCharterV2, encodeQosCharterReferenceV2 } from "./charter-v2-consumer.js";
 import { parseCharterV2PreviewRule, CHARTER_V2_PREVIEW_USAGE } from "./charter-v2-preview.js";
@@ -793,6 +795,11 @@ function supportsQosRecovery(peer: QOSPeer, target: string): boolean {
 // /login replaces the identity; never written into room state.
 let goalStore: GoalStore | null = null;
 let goalStoreAnchor = "";
+// Your own ratings (#484): per identity, one list for every room. Published
+// ratings this browser has heard are kept per browser, each with its rater.
+let ratingStore: RatingStore | null = null;
+let ratingStoreAnchor = "";
+let heardRatings: HeardStore | null = null;
 let posixNet: PosixNet | null = null;
 let socketListeners: Map<string, { port: number; type: SocketType; unlisten: () => void }> = new Map();
 let socketConns: Map<string, QosSocket> = new Map();
@@ -1400,6 +1407,146 @@ function goalsForIdentity(): GoalStore | null {
   }
   return goalStore;
 }
+
+/// Your own ratings, bound to this identity like goals. Ratings you already
+/// gave with /gov trust in this room's groups are brought in by anchor.
+function ratingsForIdentity(): RatingStore | null {
+  if (!dyncapState) return null;
+  if (!ratingStore || ratingStoreAnchor !== dyncapState.anchor) {
+    ratingStore = new RatingStore(localStorage, dyncapState.anchor);
+    ratingStoreAnchor = dyncapState.anchor;
+  }
+  const me = myPeerId();
+  const entries: Array<{ anchor?: string; label: string; value: number; from: string }> = [];
+  for (const g of groupStore.values()) {
+    for (const [pid, value] of Object.entries(g.trustRatings?.[me] ?? {})) {
+      const m = g.members[pid];
+      if (m) entries.push({ anchor: m.anchor, label: m.label, value, from: `/gov trust in ${g.name}` });
+    }
+  }
+  if (entries.length) ratingStore.importExisting(entries);
+  return ratingStore;
+}
+function heardStore(): HeardStore {
+  return heardRatings ??= new HeardStore(localStorage);
+}
+function myView() {
+  const r = ratingsForIdentity();
+  return viewOf(r?.list() ?? [], heardStore().list(), dyncapState?.anchor ?? "");
+}
+/** A person to rate, by their identity. A peer whose identity isn't verified yet can't be rated. */
+function personSubject(peerId: string): Subject | null {
+  const anchor = dyncapChains.get(peerId)?.anchor;
+  return anchor ? { kind: "person", id: anchor, label: peerLabel(peerId) } : null;
+}
+/**
+ * What `/rate <target>` names: a person here, a file in the library, a group
+ * or a lemma (`@name`). Null when nothing matches, rather than a guess.
+ */
+function ratingTarget(text: string): Subject | null | "unverified" {
+  const t = text.trim(); if (!t) return null;
+  if (t.startsWith("@")) {
+    const name = t.slice(1); const e = lemmaStore.get(name);
+    return e ? { kind: "claim", id: `lemma:${name}:${e.twists}`.slice(0, 200), label: `@${name}` } : null;
+  }
+  const pid = findPeerByName(t);
+  if (pid && pid !== myPeerId()) return personSubject(pid) ?? "unverified";
+  const g = [...groupStore.values()].find((x) => x.name.toLowerCase() === t.toLowerCase());
+  if (g) return { kind: "group", id: g.id, label: g.name };
+  const f = findEntry(libraryStore.values(), t);
+  if (f) return { kind: "file", id: f.hash, label: f.name };
+  return null;
+}
+function ratingSummary(s: Subject): string[] {
+  const out = [`${s.label}: ${viewLine(myView(), s)}`];
+  const mine = ratingsForIdentity()?.get(s);
+  if (mine?.note) out.push(`  your note: ${mine.note}`);
+  if (mine?.publishedTo?.includes(activeRoom.roomId)) out.push("  published here under your name");
+  for (const h of heardStore().about(s).slice(0, 8)) {
+    out.push(`  ${h.raterLabel}${h.bot ? " (bot)" : ""} published ${h.value}`);
+  }
+  return out;
+}
+function publishRating(s: Subject): boolean {
+  const r = ratingsForIdentity()?.get(s); if (!r) return false;
+  signedBroadcast({ kind: "rating-publish", subject: { kind: r.kind, id: r.id, label: r.label }, value: r.value, at: r.at });
+  ratingsForIdentity()?.markPublished(s, activeRoom.roomId, true);
+  return true;
+}
+function withdrawRating(s: Subject): void {
+  signedBroadcast({ kind: "rating-withdraw", subject: { kind: s.kind, id: s.id, label: s.label }, at: Date.now() });
+  ratingsForIdentity()?.markPublished(s, activeRoom.roomId, false);
+}
+/** Set (or clear) your rating; a rating published here is re-published, or withdrawn when cleared. */
+function setMyRating(s: Subject, value: number, note?: string): void {
+  const store = ratingsForIdentity(); if (!store) return;
+  const wasHere = store.get(s)?.publishedTo?.includes(activeRoom.roomId) ?? false;
+  store.set(s, value, note);
+  if (wasHere) { if (value === 0) withdrawRating(s); else publishRating(s); }
+}
+
+/** Rate something from where you see it: six buttons, a private note, and publish. */
+function rateDialog(s: Subject): void {
+  const overlay = document.createElement("div");
+  overlay.className = "qos-dialog-overlay";
+  overlay.dataset.confirmDialog = "true";
+  overlay.dataset.rateDialog = "true";
+  const card = document.createElement("div"); card.className = "qos-dialog";
+  const h = document.createElement("div"); h.className = "qos-dialog-title"; h.textContent = `Rate ${s.label}`;
+  const body = document.createElement("div"); body.className = "qos-dialog-body"; body.style.whiteSpace = "pre-wrap";
+  const note = document.createElement("input"); note.type = "text"; note.placeholder = "private note (only you see it)";
+  note.style.cssText = "width:100%;margin-bottom:10px;padding:6px 8px;box-sizing:border-box;";
+  const pub = document.createElement("label"); pub.style.cssText = "display:block;margin-bottom:10px;";
+  const pubBox = document.createElement("input"); pubBox.type = "checkbox";
+  pub.append(pubBox, document.createTextNode(" Publish to this room under my name"));
+  const stars = document.createElement("div"); stars.className = "qos-dialog-row"; stars.style.flexWrap = "wrap";
+  const close = () => { document.removeEventListener("keydown", onKey, true); overlay.remove(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+  const paint = () => {
+    const mine = ratingsForIdentity()?.get(s);
+    body.textContent = ratingSummary(s).join("\n") +
+      "\nYour rating is private until you publish it. It changes no vote and lets nobody in.";
+    if (document.activeElement !== note) note.value = mine?.note ?? "";
+    pubBox.checked = mine?.publishedTo?.includes(activeRoom.roomId) ?? false;
+    pubBox.disabled = !mine;
+    stars.innerHTML = "";
+    for (let v = 0; v <= RATING_MAX; v++) {
+      const b = document.createElement("button");
+      b.textContent = v === 0 ? "Clear" : "★".repeat(v);
+      b.title = v === 0 ? "clear your rating" : `rate ${v} of ${RATING_MAX}`;
+      b.className = (mine?.value ?? 0) === v ? "qos-dialog-primary" : "qos-dialog-secondary";
+      b.addEventListener("click", () => { setMyRating(s, v, note.value); paint(); refreshRatingMarks(); });
+      stars.appendChild(b);
+    }
+  };
+  note.addEventListener("change", () => { const r = ratingsForIdentity()?.get(s); if (r) setMyRating(s, r.value, note.value); });
+  pubBox.addEventListener("change", () => {
+    if (pubBox.checked) publishRating(s); else withdrawRating(s);
+    paint();
+  });
+  const done = document.createElement("button"); done.textContent = "Done"; done.className = "qos-dialog-secondary";
+  done.addEventListener("click", close);
+  const row = document.createElement("div"); row.className = "qos-dialog-row"; row.appendChild(done);
+  card.append(h, body, stars, note, pub, row);
+  overlay.appendChild(card);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  document.body.appendChild(overlay);
+  document.addEventListener("keydown", onKey, true);
+  paint();
+}
+/** A small ★ that opens the rating dialog, showing your view's level when there is one. */
+function rateButton(s: Subject | null, unverifiedTitle = "this person's identity isn't verified yet"): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.className = "row-rate";
+  b.dataset.rate = "true";
+  const level = s ? myView().get(subjectKey(s))?.level ?? 0 : 0;
+  b.textContent = level ? `★${level}` : "☆";
+  b.title = s ? (level ? `your view: ${viewLine(myView(), s)} — click to rate` : `not rated yet — click to rate ${s.label}`) : unverifiedTitle;
+  b.disabled = !s;
+  b.addEventListener("click", (e) => { e.stopPropagation(); if (s) rateDialog(s); });
+  return b;
+}
+function refreshRatingMarks(): void { renderPeers(); renderLibrary(); }
 
 // This panel intentionally reads the existing GoalStore and active-room /gov
 // objects only. It never signs, broadcasts, or persists a second group model.
@@ -2030,7 +2177,7 @@ function renderChatLine(line: ChatLine): void {
 // Private goal output is deliberately ephemeral and plain text. It is never
 // a room ChatLine, and is discarded on room replay or identity restoration.
 function isPrivateGoalCommand(text: string): boolean {
-  return /^\/\s*goal(?:\s|$)/i.test(text.trim());
+  return /^\/\s*(?:goal|rate)(?:\s|$)/i.test(text.trim());
 }
 function clearPrivateGoalOutput(): void {
   messagesEl.querySelectorAll(".private-goal-output").forEach(el => el.remove());
@@ -2762,6 +2909,7 @@ function renderPeers(): void {
     li.title = role ? `${id} — AI agent (${role})` : id;
     li.style.cursor = "pointer";
     li.addEventListener("click", () => insertRef(id));
+    li.appendChild(rateButton(personSubject(id)));
     peerList.appendChild(li);
   }
   // Ask exists at every tier, but only while an agent is actually here. CSS
@@ -2821,7 +2969,7 @@ function renderLibrary(): void {
     if (atRisk(copies)) {
       li.title += "\nOnly one copy exists. Another peer running /file get is what makes it survive.";
     }
-    li.append(mark, name, size);
+    li.append(mark, name, size, rateButton({ kind: "file", id: e.hash, label: e.name }));
     li.addEventListener("click", () => openLibraryEntry(e));
     appendRemoveBtn(li, "remove this entry", () => forgetLibraryEntry(e));
     libraryListEl.appendChild(li);
@@ -4722,7 +4870,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
     : parts.slice(1).join(" ");
   const lines: string[] = [];
   const sys = (text: string) => {
-    if (cmd === "goal") {
+    if (cmd === "goal" || cmd === "rate") {
       showPrivateGoalOutput(text);
       return; // Don't return private results to room automation callers.
     }
@@ -5037,6 +5185,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
           sys(`  ${m.role === "admin" ? "★" : "·"} ${m.label}${del ? `  → ${memberLabel(g, del)}` : ""}${wt}${flag}`);
         }
         if (trusted) sys(`  (wt = 1 + trust level; admins are the root at ${TRUST_MAX}, each rating confers a level below the rater's own)`);
+        if (g.trustRatings && Object.keys(g.trustRatings).length) sys(`  trust levels here are ${GOV_LEVELS_ARE}. For your own view, /rate why <member>.`);
         const vr = voteWeightRule(g);
         if (!vr.decided && vr.rule === "trust") sys(`  ⚠ this group never recorded how its votes count. It keeps counting by trust until an admin runs /gov weights trust (keep it) or /gov weights equal (one member, one vote)`);
         if (discredited.size) sys("  (⚠ discredited = censured for undeserved trust; their vouchers were slashed)");
@@ -5117,7 +5266,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         if (requested > maxAssign) sys(`capped to ${maxAssign}: you can only confer a level below your own (${myLevel})`);
         govSetTrust(g, pid, r);
         sys(r === 0 ? `cleared your trust rating for ${peerLabel(pid)}`
-                    : `you confer trust level ${r} on ${peerLabel(pid)} (below your level ${myLevel}) — ${voteWeightRule(g).rule === "trust"
+                    : `you confer trust level ${r} on ${peerLabel(pid)} (below your level ${myLevel}; levels are ${GOV_LEVELS_ARE}) — ${voteWeightRule(g).rule === "trust"
                         ? "this group counts votes by trust, so their voting weight becomes 1+level"
                         : "your opinion only: this group counts one member, one vote, so no vote changes"}`);
         break;
@@ -7484,6 +7633,41 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       break;
     }
 
+    case "rate": {
+      // Your own ratings (#484). Private: output is never a room line, and
+      // nothing leaves this browser except what you publish.
+      const store = ratingsForIdentity();
+      if (!store) { sys("identity not ready yet — try again in a moment"); break; }
+      const words = arg.trim().split(/\s+/).filter(Boolean);
+      const sub = (words[0] ?? "list").toLowerCase();
+      if (sub === "list") {
+        const rows = store.list();
+        if (!rows.length) { sys("you have rated nothing yet. /rate <person|file|group|@lemma> <1-5> [note], or the ☆ beside a person or file"); break; }
+        const view = myView();
+        for (const r of rows) sys(`${r.kind} ${r.label}: ${viewLine(view, r)}${r.publishedTo?.includes(activeRoom.roomId) ? " · published here" : ""}`);
+        break;
+      }
+      const verb = ["why", "publish", "withdraw", "clear"].includes(sub) ? sub : "";
+      const rest = verb ? words.slice(1) : words;
+      // The target is everything before the number (names may have spaces).
+      const numAt = verb ? -1 : rest.findIndex((w) => /^[0-5]$/.test(w));
+      const targetText = (numAt >= 0 ? rest.slice(0, numAt) : rest).join(" ");
+      const s = ratingTarget(targetText);
+      if (s === "unverified") { sys(`${targetText}'s identity isn't verified yet, so a rating can't be tied to them. Try again in a moment.`); break; }
+      if (!s) { sys("usage: /rate <person|file|group|@lemma> <0-5> [note] · /rate why|publish|withdraw|clear <target> · /rate list"); break; }
+      if (verb === "why" || (!verb && numAt < 0)) { for (const l of ratingSummary(s)) sys(l); break; }
+      if (verb === "publish") {
+        sys(publishRating(s) ? `published your rating of ${s.label} to this room, under your name. It changes no vote.` : `rate ${s.label} first, then publish it`);
+        break;
+      }
+      if (verb === "withdraw") { withdrawRating(s); sys(`withdrew your published rating of ${s.label} from this room`); break; }
+      const value = verb === "clear" ? 0 : Number(rest[numAt]);
+      const noteText = numAt >= 0 ? rest.slice(numAt + 1).join(" ") : "";
+      setMyRating(s, value, noteText || undefined);
+      refreshRatingMarks();
+      sys(value === 0 ? `cleared your rating of ${s.label}` : `you rated ${s.label} ${value}. Private to you; /rate publish ${targetText} shares it under your name.`);
+      break;
+    }
     case "goal": {
       if (!dyncapState) { sys("identity not ready yet — try again in a moment"); break; }
       const body = arg.trim();
@@ -10744,6 +10928,30 @@ async function connect(): Promise<void> {
           saveGroups(); renderGroups(); refreshGroupCard(g);
           return;
         }
+        // Published ratings (#484): always the rater's own, so the rater is
+        // the sender's verified identity, never a field in the body.
+        if (d.kind === "rating-publish" || d.kind === "rating-withdraw" || d.kind === "rating-sync") {
+          if (!d.dyncap) return;
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          const rater = dyncapChains.get(from)?.anchor ?? "";
+          if (!rater || rater === dyncapState?.anchor) return;
+          const label = peerLabel(from); const bot = peerAgents.has(from);
+          const store = heardStore();
+          let changed = false;
+          if (d.kind === "rating-withdraw") {
+            const s = subjectFrom(d.subject);
+            if (s) changed = store.withdraw(rater, s, typeof d.at === "number" ? d.at : Date.now());
+          } else {
+            const list = d.kind === "rating-sync" ? (Array.isArray(d.ratings) ? d.ratings.slice(0, 200) : []) : [d];
+            for (const one of list) {
+              const h: HeardRating | null = heardFrom(one as Record<string, unknown>, rater, label, ctx.roomId, bot);
+              if (h && store.add(h)) changed = true;
+            }
+          }
+          if (changed) refreshRatingMarks();
+          return;
+        }
         if (d.kind === "gov-trust") {
           const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
@@ -10991,6 +11199,11 @@ async function connect(): Promise<void> {
         renderPeers();
         announceGroupIdentity(ctx, peerId);
         signedSend(peerId, { kind: "name", name: myName, qosRecovery: 1 });
+        // Ratings you published to this room, so a joiner sees them too. Only
+        // your own: nobody relays someone else's.
+        const pubHere = ratingsForIdentity()?.list().filter((r) => r.publishedTo?.includes(ctx.roomId)) ?? [];
+        if (pubHere.length) signedSend(peerId, { kind: "rating-sync", ratings: pubHere.slice(0, 200).map((r) => ({
+          subject: { kind: r.kind, id: r.id, label: r.label }, value: r.value, at: r.at })) });
         // Recovery payloads are sent only after the remote name handshake
         // explicitly advertises support; live events and chat are unchanged.
         // The conversation so far, as this browser saw it, so a joiner reads
@@ -11296,7 +11509,7 @@ function send(): void {
     if (cmd !== "help" && cmd !== "dump") {
       sessionLog.push({ who: myName || "you", cmd, arg, summary: lines[0] ?? "" });
     }
-    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
+    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "rate" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
       qpeer.broadcast({ kind: "qlf", cmd, arg, lines });
     }
     return;
@@ -14368,6 +14581,8 @@ function govSetDelegate(g: Group, delegate: string | null, issueId?: string): vo
 }
 // Set/clear your affirmative-trust rating for another member (the RGOV liquid-
 // trust extension). rating 0 clears. Self-signed — you set only your own row.
+/** What a /gov trust level is (#484 step 2): a computation, not the group's view. */
+const GOV_LEVELS_ARE = "worked out from the admins' ratings, not decided by the group";
 function voteRuleText(rule: VoteWeightRule): string {
   return rule === "trust" ? "by trust (1 + trust level)" : "one member, one vote";
 }
@@ -14524,7 +14739,7 @@ function buildGroupCard(g: Group): HTMLElement {
     // trust-level selector — confer a level strictly below your own (members with standing)
     if (member && m.peerId !== me && maxAssign >= 0) {
       const sel = document.createElement("select"); sel.className = "poll-ctlbtn";
-      sel.title = `confer a trust level below your own (you are level ${myLevel})`;
+      sel.title = `confer a trust level below your own (you are level ${myLevel}, ${GOV_LEVELS_ARE})`;
       const cur = Math.min(g.trustRatings?.[me]?.[m.peerId] ?? 0, maxAssign);
       for (let lvl = 0; lvl <= maxAssign; lvl++) {
         const opt = document.createElement("option"); opt.value = String(lvl);
@@ -14570,6 +14785,11 @@ function buildGroupCard(g: Group): HTMLElement {
     const tn = document.createElement("div"); tn.className = "poll-you";
     tn.textContent = `liquid trust: vote weight = 1 + level (admins root at ${TRUST_MAX}); ⚠ = discredited by a ⅔ censure quorum`;
     card.appendChild(tn);
+  }
+  if (member && g.trustRatings && Object.keys(g.trustRatings).length) {
+    const ln = document.createElement("div"); ln.className = "poll-you";
+    ln.textContent = `trust levels here are ${GOV_LEVELS_ARE}`;
+    card.appendChild(ln);
   }
   // How votes count (#484): shown to everyone; an admin can record the rule.
   {

@@ -722,6 +722,33 @@ A corrupt or unavailable local store starts empty for the session rather than
 breaking the room. See [success-frameworks.md](success-frameworks.md) and
 `test/goal-store.test.mjs`.
 
+### `/rate [sub]`
+
+Your own ratings ([#484](https://github.com/rhovision-org/quantum-os/issues/484)).
+Anyone can rate anything: a person (by their identity, never their name), a file
+in the library, a group or a lemma. Ratings are kept in this browser under your
+dyncap anchor (`qos-ratings:<anchor>`) and serve every room. A rating is your
+opinion: it changes no vote, unlocks nothing and lets nobody in. Nobody starts
+with trust, so something unrated shows as *not rated yet*, not as a low score.
+`/rate` output is private, like `/goal`, and is never a room line.
+
+Your **view** is worked out from your ratings and the published ratings of
+people you trust, with you as the root: someone you trust at level L lends at
+most L − 1 to what they rate, the same rule `/gov trust` uses. Ratings you
+already gave with `/gov trust` come in by identity.
+
+| Subcommand | Effect |
+|---|---|
+| `/rate <target> <1-5> [note]` | Rate it. The note stays private. `0` clears. |
+| `/rate <target>` or `/rate why <target>` | Your view and its reason ("3, because you gave Ana 4 and Ana gave this 5"), and ratings others published about it. |
+| `/rate publish <target>` | Send your rating to this room under your name (a signed `rating-publish`). Joiners get it too (`rating-sync`, your own ratings only). |
+| `/rate withdraw <target>` | Take a published rating back (`rating-withdraw`, honoured only from you). |
+| `/rate clear <target>` | Clear your rating; one you published here is withdrawn too. |
+| `/rate list` | Everything you rated, with your view of each. |
+
+The ☆ beside a person in the roster or a file in the library opens the same
+choices, at every Experience. `src/trust-view.ts`, `test/state/trust-view.test.mjs`.
+
 ### `/qos [sub]`
 
 Named QOS processes over the finite `qos.event/1` contract. A process is a capability-guarded continuation; start, suspend, resume and terminate are dyncap-attributed events, and every peer recomputes the same deterministic `stateDigest` from the same envelopes. No chain RPC is involved.

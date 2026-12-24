@@ -188,6 +188,19 @@ carries weight **3** (self + B + C transitively). If **C** then votes directly, 
 reclaims weight 1 and A drops to 2 (self + B). A delegation cycle with no direct
 voter abstains.
 
+### What a level is, and your own view
+
+The levels `/gov trust` works out are **worked out from the admins' ratings,
+not decided by the group** ([#484](https://github.com/rhovision-org/quantum-os/issues/484)
+step 2), and the card and `/gov status` say so. A group's rating is what the
+group decided, and nothing else; deciding one is a later step of #484.
+
+Your own trust is yours: `/rate` (see [commands](docs/commands.md#rate-sub))
+rates a person, file, group or lemma privately, shows your view with the reason
+for each level, and publishes a rating to a room under your name if you choose.
+Ratings you gave with `/gov trust` come with you by identity, and none of it
+changes a vote.
+
 ---
 
 ## `/gov` command reference

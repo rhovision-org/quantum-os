@@ -7,9 +7,9 @@ const app = readFileSync(join(BROWSER_ROOT, "src", "app.ts"), "utf8");
 
 await runner.test("every dyncap-verify await in onMessage checks room/identity epoch before applying", async () => {
   const awaits = app.match(/await verifyDyncapIfPresent\(from, d\);/g) ?? [];
-  assertEqual(awaits.length, 36);
+  assertEqual(awaits.length, 37);
   const guarded = app.match(/await verifyDyncapIfPresent\(from, d\); if \(!scopeCurrent\(\)\) return; setActiveRoom\(ctx\);/g) ?? [];
-  assertEqual(guarded.length, 36, "all verify results are epoch-checked");
+  assertEqual(guarded.length, 37, "all verify results are epoch-checked");
   assert(app.includes("const scopeCurrent = (): boolean => rooms.get(ctx.roomId) === ctx && identityEpoch === scopeEpoch;"));
 });
 
