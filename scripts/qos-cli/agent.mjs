@@ -141,7 +141,7 @@ Options:
                      (X-Forwarded-For is honoured); a wallet calls
                      https://<host>/faucet.
   --rnode <url>      The rnode the faucet deploys to (default: rholang-
-                     client.mjs's — the rhobot.net dev instance). The same
+                     client.mjs's — https://testnet.rhobot.net). The same
                      key holds REV separately on every chain, so a faucet
                      for the playground and one for testnet are two
                      facilitators with two --rnode values. On the node's
