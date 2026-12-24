@@ -79,7 +79,7 @@ import { applyAppearanceToDocument,
          type AppearanceState } from "./appearance.js";
 import { SettingsPreferences, type SettingsCommitResult } from "./state/owners/settings-preferences.js";
 import { mountSettings, type SettingsHandle } from "./settings.js";
-import { IdeationCommand } from "./ideation-command.js";
+import { ANONYMOUS_NOTICE, IdeationCommand } from "./ideation-command.js";
 import { utcDay } from "./decision-review.js";
 import { missingCards, submitDraft } from "./decide-cards.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
@@ -740,6 +740,10 @@ function createRoom(roomId: string): RoomContext {
     storage: localStorage,
     onEffects: (effects, commit, event) => applyPollEffects(ctx, effects, commit, event),
   });
+  // An anonymous round's commits and reveals go to its opener alone, never
+  // broadcast: a broadcast would tell every peer whose record it is.
+  ctx.ideation.direct = (peer, record) =>
+    !!ctx.qpeer?.isReachable(peer) && ctx.qpeer.send(peer, { kind: "ideation-record", record });
   return ctx;
 }
 
@@ -4892,6 +4896,12 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         },
         (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say, Date.now(), prediction);
       out.flush();
+      // An anonymous round's participants need to know where its opener is.
+      if (opening && out.published && ctx.qpeer) {
+        for (const record of ctx.ideation.routesFor(dyncapState.seed, ctx.qpeer.peerId)) {
+          ctx.qpeer.broadcast({ kind: "ideation-route", record });
+        }
+      }
       scheduleIdeation(ctx);
       // Starting a round makes this a Decide-together room: its invite links say so.
       if (out.published && /^open\b/.test(arg.trim()) && setRoomPreset(ctx.roomId, "decide")) updateShareLink();
@@ -10285,6 +10295,11 @@ async function connect(): Promise<void> {
           refreshDecideCards();
           return;
         }
+        if (d.kind === "ideation-route") {
+          // Honored only from the peer it names, signed by the round's opener.
+          ctx.ideation.acceptRoute(d.record, from);
+          return;
+        }
         if (d.kind === "ideation-record") {
           // Standalone record signatures, not the forwarding envelope, are
           // this candidate's authorship model. Do not accept sync from peers
@@ -10993,6 +11008,9 @@ async function connect(): Promise<void> {
           ctx.qpeer?.send(peerId, { kind: "decision-review", id, review, sync: true });
         }
         for (const record of ctx.ideation.records()) ctx.qpeer?.send(peerId, { kind: "ideation-record", record, sync: true });
+        if (dyncapState && ctx.qpeer) {
+          for (const record of ctx.ideation.routesFor(dyncapState.seed, ctx.qpeer.peerId)) ctx.qpeer.send(peerId, { kind: "ideation-route", record });
+        }
         // Every voice of every wiki page, in envelopes kept well under the
         // relay's frame cap (a page alone may be up to wiki.MAX_PAGE_BYTES).
         for (const batch of wikiSyncBatches()) signedSend(peerId, { kind: "sync-wiki", entries: batch });
@@ -12487,6 +12505,12 @@ function buildIdeationCard(id: string): HTMLElement | null {
     + (v.ideas.length ? ` · ${v.ideas.length} revealed` : "")
     + (live ? ` · ${decideCountdown(v.deadline)} left` : "");
   card.appendChild(stat);
+  if (v.anonymous) {
+    const note = document.createElement("div");
+    note.className = "estimate-stat";
+    note.textContent = "🕶 " + ANONYMOUS_NOTICE;
+    card.appendChild(note);
+  }
 
   if (v.canCommit) {
     card.appendChild(decideInputRow(`ideation:${id}`, "your idea, kept private until the reveal…", "seal",
