@@ -79,7 +79,7 @@ await runner.test("a closed vote's record says how it was counted", () => {
   const all = new Set(["admin", "ana", "bo"]);
   assertEqual(gov.countedByFor(eq, gov.resolveWeights(Object.keys(eq.members), {}, all, gov.trustWeightsFor(eq))), "democratic");
   const del = gov.resolveWeights(Object.keys(eq.members), { bo: "ana" }, new Set(["admin", "ana"]), gov.trustWeightsFor(eq));
-  assertEqual(gov.countedByFor(eq, del), "passed");
+  assertEqual(gov.countedByFor(eq, del), "assigned");
   const tr = group({ voteWeights: { rule: "trust", at: 5 }, trustRatings: { admin: { ana: 2 } } });
   assertEqual(gov.countedByFor(tr, gov.resolveWeights(Object.keys(tr.members), {}, all, gov.trustWeightsFor(tr))), "trust");
 });

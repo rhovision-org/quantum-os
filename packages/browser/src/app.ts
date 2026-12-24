@@ -14443,7 +14443,7 @@ function currentCountedBy(poll: Poll): CountedBy | undefined {
 const COUNTED_BY_LABEL: Record<CountedBy, { letter: string; word: string; means: string }> = {
   democratic: { letter: "E", word: "Equal", means: "one member, one vote" },
   trust: { letter: "T", word: "Trust", means: "weighted by trust ratings" },
-  passed: { letter: "P", word: "Passed on", means: "some votes passed on to another member" },
+  assigned: { letter: "A", word: "Assigned", means: "some votes assigned to another member" },
   // Reserved: a delegate must be a member today, so no vote can leave the group.
   delegated: { letter: "D", word: "Delegated", means: "some votes delegated outside the group" },
 };

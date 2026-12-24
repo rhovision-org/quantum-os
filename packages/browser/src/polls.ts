@@ -34,12 +34,12 @@ export interface Poll {
   result?: PollResult;
 }
 
-/** "passed": a vote passed on to another member of the group. "delegated":
+/** "assigned": a vote assigned to another member of the group. "delegated":
  *  a vote delegated outside the group (e.g. to a federation) — reserved, since
  *  today a delegate must be a member and a vote cannot leave the group. */
-export type CountedBy = "democratic" | "trust" | "passed" | "delegated";
+export type CountedBy = "democratic" | "trust" | "assigned" | "delegated";
 export function isCountedBy(v: unknown): v is CountedBy {
-  return v === "democratic" || v === "trust" || v === "passed" || v === "delegated";
+  return v === "democratic" || v === "trust" || v === "assigned" || v === "delegated";
 }
 
 export interface ApprovalResult { method: "approval"; counts: Record<string, number>; winners: string[]; totalBallots: number }
