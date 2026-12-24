@@ -103,7 +103,7 @@ QLF slash commands:
   /agent [add|grant|fork|revoke] — who's here, add an AI agent (your own key or plan), or fork yours into another room
   /goal [sub]      — private personal goals: add · list · done · review · share
   /probe [sub]     — joiner-local consensus probe (status|clear)
-  /room [sub]      — multi-room tabs (new [name]|name [name]|list|join <cap>|leave|ref)
+  /room [sub]      — multi-room tabs (new [name]|name [name]|setup|list|join <cap>|leave|ref)
   /share <sel> to <room>  — bridge a lemma/chat/note into another tab
   /channel [sub]   — tagged messages (listen|unlisten|send <name> <text>|list)
   /script <c1>;…   — sequential command chain (// to skip a segment)
@@ -794,6 +794,7 @@ Multi-room tabs. A single browser session can be joined to N rooms simultaneousl
 | `/room join <cap:room:…\|url>` | Open a new tab joined to the named room. Accepts a raw cap-token or a share URL. The new tab is created but does not auto-connect — click Connect to bring up signaling. |
 | `/room leave` | Close the active tab. The room's state stays in `localStorage` so re-joining picks up where you left off; the connection is dropped. Can't close the last remaining tab. |
 | `/room ref [cap:room:…]` | Print a shareable URL for the active room (or the given cap). |
+| `/room setup` | Open the **Room setup** dialog (also **+ ROOM → Room setup…**): the Experience the room suggests to joiners, whether it opens on Decide together, whether you are asked for a private prediction when you open a round, and the objection window for proposals (1 minute to 1 day; 5 minutes by default). **Copy setup link** shares those choices as `#setup=qos-setup:…`. The link holds **no room capability** (`room-setup.ts` refuses to encode or read one), so opening it, pasting it into **Join room…**, or `/room setup new <link>` opens a *new*-room dialog with the choices filled in and editable; nothing is created until **Create room**. A pasted link in the dialog's last field fills the form for the current room too. Every value is a local preference of whoever applies it: joiners are *offered* the Experience, and the window is signed into each round you open, where everyone sees it; no one else's rules change. Values a build doesn't understand are left out and named. `show` prints the setup and its link, `copy` copies the link, `apply <link>` applies one to the active room without the dialog. Pure module `room-setup.ts`, `test/room-setup.test.mjs`. |
 
 Joined rooms persist across reloads (`qos-joined-rooms` in `localStorage`); on next launch the same tabs are restored, with the URL-hash room re-activated. The `+` button on the tab bar opens a menu with **New room** (mint a fresh capability) and **Join room…** (paste a cap or URL).
 
