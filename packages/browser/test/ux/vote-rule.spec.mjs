@@ -1,0 +1,39 @@
+// vote-rule.spec.mjs — quantum-os#484: a group can let only a vote change how
+// its votes count. Once it does, the admin's own /gov weights opens a vote
+// instead, and the closed vote's winner becomes the rule.
+import { test, expect } from "@playwright/test";
+import { openUser, connectSolo } from "./helpers.mjs";
+
+const run = async (page, line) => { await page.fill("#msg-input", line); await page.press("#msg-input", "Enter"); };
+const group = (page) => page.evaluate(() => {
+  const k = Object.keys(localStorage).find((x) => x.startsWith("qos-groups-"));
+  const raw = JSON.parse(localStorage.getItem(k) ?? "{}");
+  return Object.values(raw.data ?? raw)[0] ?? null;
+});
+
+test("vote rule: once a group says so, only a group vote changes how votes count", async ({ browser }) => {
+  const a = await openUser(browser);
+  try {
+    await connectSolo(a.page, "Alice");
+    await run(a.page, "/gov new Garden");
+    await expect.poll(async () => (await group(a.page))?.voteWeights?.rule).toBe("equal");
+
+    await run(a.page, "/gov weights by vote");
+    await expect.poll(async () => (await group(a.page))?.ruleChange?.mode).toBe("vote");
+
+    // The admin can no longer change it alone: this opens a vote instead.
+    await run(a.page, "/gov weights trust");
+    await expect.poll(async () => (await group(a.page))?.issues?.filter((i) => i.rule === "weights").length).toBe(1);
+    expect((await group(a.page)).voteWeights.rule).toBe("equal");
+
+    const pollId = (await group(a.page)).issues.find((i) => i.rule === "weights").pollId;
+    await run(a.page, `/poll vote ${pollId} Weighted by trust`);
+    await run(a.page, `/poll close ${pollId}`);
+    await expect.poll(async () => (await group(a.page))?.voteWeights?.rule).toBe("trust");
+    const g = await group(a.page);
+    expect(g.voteWeights.byIssue).toBe(g.issues.find((i) => i.rule === "weights").id);
+    expect(a.errors).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});

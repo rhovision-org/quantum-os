@@ -71,6 +71,18 @@ switch; a browser pins a group with no recorded rule to what it counts by when
 it first sees it (`pinVoteWeights`, `at: 0`), so a later first rating cannot
 change the count.
 
+**Who may change the rule is the group's own choice** (Jim, 2026-12-24). By
+default an admin records it, or any member opens a group vote on it: a member
+who is not an admin running `/gov weights trust` opens one, with fixed options
+(`RULE_ISSUES` in `gov.ts`) so every peer reads the winner the same way.
+**`/gov weights by vote`** (an admin) hands the rule to the group: from then on
+no admin can change how votes count alone, and only a group vote can switch it
+back (`/gov weights by admin` opens that vote). When a vote on a rule closes,
+the closer records its single winner as `voteWeights` or `Group.ruleChange =
+{mode, at, byIssue}`, naming the vote, and each browser takes it only if its own
+copy of that closed vote, counted with the group's weights, has that winner
+(`mayChangeRule`). A tie or a vote with no ballots changes nothing.
+
 **Every closed vote records how it was counted**, frozen with its weights
 (`Poll.countedBy`, carried on `poll-close` and `sync-polls`), shown as a
 letter and a plain word: **E — Equal** (one member, one vote, cast directly),

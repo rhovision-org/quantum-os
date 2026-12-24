@@ -225,7 +225,15 @@ function ingestSeries(e, fromName, senderAnchor, requireIssuer) {
 function takeVoteWeights(g, v) {
   if (!v || (v.rule !== "equal" && v.rule !== "trust") || typeof v.at !== "number" || !(v.at >= 0)) return false;
   if (g.voteWeights && typeof g.voteWeights.at === "number" && v.at <= g.voteWeights.at) return false;
-  g.voteWeights = { rule: v.rule, at: v.at };
+  g.voteWeights = { rule: v.rule, at: v.at, ...(typeof v.byIssue === "string" ? { byIssue: v.byIssue } : {}) };
+  return true;
+}
+// Who may change how votes count (#484): admin (default) or only a group vote.
+// Stored and re-served; each browser checks a change against the vote it names.
+function takeRuleChange(g, v) {
+  if (!v || (v.mode !== "admin" && v.mode !== "vote") || typeof v.at !== "number" || !(v.at > 0)) return false;
+  if (g.ruleChange && typeof g.ruleChange.at === "number" && v.at <= g.ruleChange.at) return false;
+  g.ruleChange = { mode: v.mode, at: v.at, ...(typeof v.byIssue === "string" ? { byIssue: v.byIssue } : {}) };
   return true;
 }
 function mergeGroup(raw) {
@@ -271,6 +279,7 @@ function mergeGroup(raw) {
   if (typeof raw.treasury === "string" && !ex.treasury) { ex.treasury = raw.treasury; changed = true; }
   if (typeof raw.kudos === "string" && !ex.kudos) { ex.kudos = raw.kudos; changed = true; }
   if (takeVoteWeights(ex, raw.voteWeights)) changed = true;
+  if (takeRuleChange(ex, raw.ruleChange)) changed = true;
   // Members' encrypted identity vaults (handle -> record). LWW by `at`, same-anchor
   // overwrite only (squat-proof). Ciphertext only — the daemon can't decrypt it.
   for (const [h, v] of Object.entries((raw.vaults && typeof raw.vaults === "object") ? raw.vaults : {})) {
@@ -395,10 +404,15 @@ function applyEnvelope(from, d, silent = false) {
       persistGroups(); break;
     }
     case "group-meta": {
-      const g = groups.get(String(d.groupId ?? "")); if (!g || !groupIsAdmin(g, from)) break;
+      const g = groups.get(String(d.groupId ?? "")); if (!g) break;
+      const admin = groupIsAdmin(g, from);
+      // A rule decided by a group vote may be recorded by any member; it names the vote.
+      const member = !!g.members?.[from];
+      if (admin || (member && typeof d.voteWeights?.byIssue === "string")) takeVoteWeights(g, d.voteWeights);
+      if (admin || (member && typeof d.ruleChange?.byIssue === "string")) takeRuleChange(g, d.ruleChange);
+      if (!admin) { persistGroups(); break; }
       if (typeof d.treasury === "string") g.treasury = d.treasury;
       if (typeof d.kudos === "string") g.kudos = d.kudos;
-      takeVoteWeights(g, d.voteWeights);
       persistGroups(); break;
     }
     case "gov-delegate": {

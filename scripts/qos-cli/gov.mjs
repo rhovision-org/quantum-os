@@ -120,5 +120,6 @@ export function normalizeGroup(g) {
     members: g.members ?? {}, trustRatings: g.trustRatings ?? {}, censures: g.censures ?? {},
     delegations: g.delegations ?? {}, issues: g.issues ?? [],
     ...(g.voteWeights ? { voteWeights: g.voteWeights } : {}),
+    ...(g.ruleChange ? { ruleChange: g.ruleChange } : {}),
   };
 }
