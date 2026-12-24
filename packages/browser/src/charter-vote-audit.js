@@ -66,16 +66,13 @@ export function auditCharterVoteV2(issue, artifact, projectLegacy, verifyWallet,
       || Object.values(tallies).some(v => v > tallies[native.winner]))
     throw new Error("inconsistent native tally winner");
 
-  // Jim approved the settings shape, not abstention or equality semantics.
-  // Keep those inputs explicit and inconclusive until specified.
-  if (entries.some(([, [vote]]) => vote === "abstain"))
-    return result("unverified", "abstention-policy-unselected");
-  if (yes === no) return result("unverified", "no-unique-weighted-winner");
+  // Abstentions count as participation for quorum, but are excluded from the
+  // approve/reject denominator. A quorum exactly at its signed threshold is
+  // met (>=); only a value below it fails.
   if (ref.rule.id === "majority-with-quorum") {
     const { numerator, denominator } = ref.rule.settings.quorum;
     const den = BigInt(cast) * BigInt(denominator), num = BigInt(eligible) * BigInt(numerator);
     if (den < num) return result("no-quorum", "below-signed-share");
-    if (den === num) return result("unverified", "quorum-equality-policy-unselected");
   }
-  return result(yes * 2n > total ? "majority" : "no-majority", "diagnostic-only");
+  return result(yes > no ? "majority" : "no-majority", "diagnostic-only");
 }
