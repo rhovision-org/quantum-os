@@ -24,7 +24,7 @@ import { executeRhoProcessAsync, countRhoProcessCommands, type RhoFlatProcess } 
 import { formatRhoQuProcess, openRhoQuPackageUI } from "./rhoqu-package-ui.js";
 import { allowsRhoQuCommand, rhoquCommandProducesId } from "./rhoqu-dispatch.js";
 import { tally, liveCounts, summarizeWinners, decisionFor, optionId, sortedOptions,
-         tallyApproval, type Poll, type PollMethod, type PollOption } from "./polls.js";
+         tallyApproval, isCountedBy, type CountedBy, type Poll, type PollMethod, type PollOption } from "./polls.js";
 import { PollStore } from "./state/owners/poll-store.js";
 import { loadNoteLedger, saveNoteLedger,
          type NoteLedgerState } from "./state/persist/note-ledger.js";
@@ -41,7 +41,7 @@ import { projectPollCard, projectPollListLine, projectPollSidebar } from "./ui/p
 import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from "./lemma-parse.js";
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
-         rekeyMember, memberKeyFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
+         rekeyMember, memberKeyFor, countedByFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
          type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
@@ -10590,9 +10590,11 @@ async function connect(): Promise<void> {
           if (!poll || poll.status === "closed") return;               // idempotent
           if (from !== poll.creator) return;                           // only creator closes
           const weights = syncedGroupWeights(d.groupWeights) ?? currentGroupWeights(poll);
+          const countedBy = isCountedBy(d.countedBy) ? d.countedBy : currentCountedBy(poll);
           dispatchPoll({
             type: "close", source: "remote", pollId, actor: from,
             ...(weights !== undefined ? { groupWeights: weights } : {}),
+            ...(weights !== undefined && countedBy ? { countedBy } : {}),
           }, { id: dyncapEventId(d) }, ctx);
           return;
         }
@@ -13252,7 +13254,8 @@ function lockNominations(poll: Poll): void {
 // the 500-line card cap, export). Idempotent callers ensure it logs once.
 function postPollClosedMessage(poll: Poll): void {
   const result = poll.result ?? tally(poll);
-  addMessage("", `🗳 poll closed — “${poll.question}” · ${summarizeWinners(poll, result)} (${result.totalBallots} vote${result.totalBallots === 1 ? "" : "s"})`, "system");
+  const how = poll.countedBy ? ` · ${countedByText(poll.countedBy)}` : "";
+  addMessage("", `🗳 poll closed — “${poll.question}” · ${summarizeWinners(poll, result)} (${result.totalBallots} vote${result.totalBallots === 1 ? "" : "s"})${how}`, "system");
 }
 
 function closePoll(poll: Poll): Poll {
@@ -13260,9 +13263,11 @@ function closePoll(poll: Poll): Poll {
   if (current.status !== "open") return current;
   if (current.creator !== myPeerId()) { addMessage("", "only the poll creator can close it", "system"); return current; }
   const weights = currentGroupWeights(current);
+  const countedBy = currentCountedBy(current);
   dispatchPoll({
     type: "close", source: "local", pollId: current.id, actor: myPeerId(),
     ...(weights !== undefined ? { groupWeights: weights } : {}),
+    ...(weights !== undefined && countedBy ? { countedBy } : {}),
   });
   return pollStore.get(current.id) ?? current;
 }
@@ -14417,6 +14422,22 @@ function syncedGroupWeights(value: unknown): Record<string, number> | undefined 
     typeof weight === "number" && Number.isFinite(weight) && weight >= 0));
 }
 
+function govResolution(g: Group, issue: Issue, poll: Poll) {
+  const members = Object.keys(g.members);
+  const deleg = delegationMapFor(g, issue.id);
+  const direct = new Set(members.filter(p =>
+    (poll.ballots[p]?.length ?? 0) > 0 && g.members[p].admission === poll.ballotAdmissions?.[p]));
+  return resolveWeights(members, deleg, direct, trustWeightsFor(g));
+}
+/** How this group poll's votes are counted right now (frozen into the record on close). */
+function currentCountedBy(poll: Poll): CountedBy | undefined {
+  const linked = groupPoll(poll);
+  return linked ? countedByFor(linked.group, govResolution(linked.group, linked.issue, poll)) : undefined;
+}
+/** The word a record shows for how its votes were counted. */
+function countedByText(c: CountedBy): string {
+  return c === "trust" ? "counted by trust ratings" : c === "delegated" ? "counted with delegated votes" : "counted democratically, one member one vote";
+}
 function govWeights(g: Group, issue: Issue, poll: Poll): Record<string, number> {
   const members = Object.keys(g.members);
   const deleg = delegationMapFor(g, issue.id);
@@ -14694,7 +14715,8 @@ function issueResultText(g: Group, issue: Issue): string {
   const weights = govWeights(g, issue, poll);
   const res = poll.status === "closed" && poll.groupWeights && poll.result ? poll.result : tally(poll, weights);
   const verb = poll.status === "closed" ? "winner" : "leading";
-  return `${verb}: ${summarizeWinners(poll, res).replace(/^.*?: /, "")} · ${res.totalBallots} weight`;
+  const how = poll.status === "closed" ? poll.countedBy : countedByFor(g, govResolution(g, issue, poll));
+  return `${verb}: ${summarizeWinners(poll, res).replace(/^.*?: /, "")} · ${res.totalBallots} weight${how ? ` · ${countedByText(how)}` : ""}`;
 }
 
 function buildGroupCard(g: Group): HTMLElement {
