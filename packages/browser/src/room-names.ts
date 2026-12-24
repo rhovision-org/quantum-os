@@ -156,7 +156,7 @@ export type ForecastMode = "off" | "ask" | "required";
 export function parseForecastMode(value: unknown): ForecastMode | null {
   return value === "off" || value === "ask" || value === "required" ? value : null;
 }
-export interface RoomPresetChoice { preset: RoomPreset; forecast?: ForecastMode; }
+export interface RoomPresetChoice { preset: RoomPreset; forecast?: ForecastMode; window?: number; }
 
 /** The old string-valued preset remains readable; malformed values do not enable a prompt. */
 export function readRoomPreset(value: unknown): RoomPresetChoice | null {
@@ -164,8 +164,12 @@ export function readRoomPreset(value: unknown): RoomPresetChoice | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   if (v.preset !== "decide") return null;
+  const out: RoomPresetChoice = { preset: "decide" };
   const forecast = parseForecastMode(v.forecast);
-  return forecast ? { preset: "decide", forecast } : { preset: "decide" };
+  if (forecast) out.forecast = forecast;
+  // The objection window for proposals this browser opens (a room setup).
+  if (typeof v.window === "number" && Number.isInteger(v.window) && v.window >= 10 && v.window <= 86_400) out.window = v.window;
+  return out;
 }
 
 /** An invite can suggest a local opener preference, not set another peer's policy.

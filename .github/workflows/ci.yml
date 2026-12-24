@@ -325,6 +325,11 @@ jobs:
       - name: Room names test
         run: node packages/browser/test/room-names.test.mjs
 
+      # Room setups: a decision room's choices as a link with no room key,
+      # validated on the way in, applied only to a new room the reader creates.
+      - name: Room setup test
+        run: node packages/browser/test/room-setup.test.mjs
+
       # Experience tiers (Simple / Advanced / Expert): legacy migration is never
       # silent, pack defaults, fail-closed command mapping (every SLASH_COMMANDS /
       # CMD_HELP / handleCommand case has a tier), help filtering, and the rule
