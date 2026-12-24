@@ -28,7 +28,18 @@ export interface Poll {
   /** dyncap sequence of the accepted ballot per peer — ordering metadata, not arrival order. */
   ballotSeqs?: Record<string, number>;
   groupWeights?: Record<string, number>;       // group's weights frozen at closure
+  /** How the group's votes were counted when it closed (#484): one member,
+   *  one vote; by trust ratings; or with delegated votes. Frozen with the weights. */
+  countedBy?: CountedBy;
   result?: PollResult;
+}
+
+/** "assigned": a vote assigned to another member of the group. "delegated":
+ *  a vote delegated outside the group (e.g. to a federation) — reserved, since
+ *  today a delegate must be a member and a vote cannot leave the group. */
+export type CountedBy = "democratic" | "trust" | "assigned" | "delegated";
+export function isCountedBy(v: unknown): v is CountedBy {
+  return v === "democratic" || v === "trust" || v === "assigned" || v === "delegated";
 }
 
 export interface ApprovalResult { method: "approval"; counts: Record<string, number>; winners: string[]; totalBallots: number }

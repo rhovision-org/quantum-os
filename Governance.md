@@ -69,7 +69,16 @@ from before this rule that already held ratings keeps counting by trust, the
 rule it had, and its card and `/gov status` ask an admin to confirm it or
 switch; a browser pins a group with no recorded rule to what it counts by when
 it first sees it (`pinVoteWeights`, `at: 0`), so a later first rating cannot
-change the count. The defining rule (per Jim): **you can only confer a
+change the count.
+
+**Every closed vote records how it was counted**, frozen with its weights
+(`Poll.countedBy`, carried on `poll-close` and `sync-polls`), shown as a
+letter and a plain word: **E — Equal** (one member, one vote, cast directly),
+**T — Trust** (the group counts by trust ratings), or **A — Assigned** (some
+member's vote assigned to another member). **D — Delegated** (a vote
+delegated outside the group, e.g. to a federation) is reserved: today a
+delegate must be a member, so no vote can leave the group. The wire ids are
+`democratic`, `trust`, `assigned` and `delegated`; the wording lives in one table (`COUNTED_BY_LABEL`). The defining rule (per Jim): **you can only confer a
 level strictly below your own.** Admins are the trust root (level `5`); trust
 descends hop-by-hop, strictly decreasing, so two untrusted members cannot bootstrap
 each other — the hierarchy, not just admin gating, is the Sybil boundary. And
@@ -187,6 +196,19 @@ Example: members A, B, C; B delegates A; C delegates B. If only **A** votes, A
 carries weight **3** (self + B + C transitively). If **C** then votes directly, C
 reclaims weight 1 and A drops to 2 (self + B). A delegation cycle with no direct
 voter abstains.
+
+### What a level is, and your own view
+
+The levels `/gov trust` works out are **worked out from the admins' ratings,
+not decided by the group** ([#484](https://github.com/rhovision-org/quantum-os/issues/484)
+step 2), and the card and `/gov status` say so. A group's rating is what the
+group decided, and nothing else; deciding one is a later step of #484.
+
+Your own trust is yours: `/rate` (see [commands](docs/commands.md#rate-sub))
+rates a person, file, group or lemma privately, shows your view with the reason
+for each level, and publishes a rating to a room under your name if you choose.
+Ratings you gave with `/gov trust` come with you by identity, and none of it
+changes a vote.
 
 ---
 

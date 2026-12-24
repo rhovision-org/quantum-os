@@ -6,8 +6,8 @@
 // owner/integration layer. Decisions clone the touched state and never mutate
 // their inputs.
 
-import type { Poll, PollMethod, PollOption, PollResult, } from "../../polls.js";
-import { optionId, sortedOptions, tally } from "../../polls.js";
+import type { CountedBy, Poll, PollMethod, PollOption, PollResult, } from "../../polls.js";
+import { isCountedBy, optionId, sortedOptions, tally } from "../../polls.js";
 import { MEMBERSHIP_RECEIPT } from "../../group-membership-core.mjs";
 import type { Decision } from "../kernel.js";
 import type { EffectIntent } from "../effects.js";
@@ -76,6 +76,7 @@ export interface PollCloseEvent {
   pollId: string;
   actor: string;
   groupWeights?: Record<string, number>;
+  countedBy?: CountedBy;
 }
 
 export interface PollSyncEvent {
@@ -505,12 +506,14 @@ function closeEvent(state: PollDomainState, event: PollCloseEvent): PollDecision
   const next = clonePoll(poll);
   next.status = "closed";
   if (weights !== undefined) next.groupWeights = weights;
+  if (weights !== undefined && isCountedBy(event.countedBy)) next.countedBy = event.countedBy;
   next.result = tally(next, next.groupWeights);
   const effects: PollEffect[] = [];
   if (event.source === "local") {
     effects.push({
       kind: "broadcast",
-      payload: { kind: "poll-close", pollId, ...(weights !== undefined ? { groupWeights: weights } : {}) },
+      payload: { kind: "poll-close", pollId, ...(weights !== undefined ? { groupWeights: weights } : {}),
+        ...(next.countedBy ? { countedBy: next.countedBy } : {}) },
     });
   }
   effects.push({ kind: "repaint", payload: { pollId } });
@@ -571,6 +574,7 @@ function syncEvent(state: PollDomainState, event: PollSyncEvent): PollDecision {
   }
   const inClosed = raw.status === "closed";
   const weights = inClosed ? sanitizeGroupWeights(raw.groupWeights) : undefined;
+  const countedBy = inClosed && weights !== undefined && isCountedBy(raw.countedBy) ? raw.countedBy : undefined;
 
   const existing = state.polls[id];
   if (!existing) {
@@ -588,6 +592,7 @@ function syncEvent(state: PollDomainState, event: PollSyncEvent): PollDecision {
       ...(Object.keys(admissions).length > 0 ? { ballotAdmissions: sortedRecord(admissions) } : {}),
       ...(Object.keys(seqs).length > 0 ? { ballotSeqs: sortedRecord(seqs) } : {}),
       ...(inClosed && weights !== undefined ? { groupWeights: weights } : {}),
+      ...(countedBy ? { countedBy } : {}),
     };
     for (const opt of inOpts) poll = mergeOption(poll, opt).poll;
     for (const peer of Object.keys(inBallots).sort(compareStrings)) {
@@ -643,6 +648,7 @@ function syncEvent(state: PollDomainState, event: PollSyncEvent): PollDecision {
     next.status = "closed";
     const resolved = weights ?? event.fallbackWeights;
     if (resolved !== undefined) next.groupWeights = sortedRecord(resolved);
+    if (countedBy) next.countedBy = countedBy;
     next.result = tally(next, next.groupWeights);
     changed = true;
   }

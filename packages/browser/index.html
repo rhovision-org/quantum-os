@@ -1330,6 +1330,9 @@
     .row-remove { opacity:0.55; background:none; border:none; color:var(--danger); cursor:pointer; font-size: var(--fs-base); line-height:1; padding:0 0.3rem; flex:none; }
     .row-item:hover .row-remove { opacity:1; }
     .row-remove:hover { color:var(--danger); opacity:1; }
+    .row-rate { opacity:0.6; background:none; border:none; color:var(--muted); cursor:pointer; font-size: var(--fs-sm); line-height:1; padding:0 0.3rem; flex:none; }
+    .row-rate:hover:not(:disabled) { opacity:1; color:var(--text); }
+    .row-rate:disabled { opacity:0.3; cursor:default; }
     .poll-add { display:flex; gap:0.4rem; margin:0.35rem 0 0.1rem; }
     .poll-add-input { flex:1; background:var(--chrome); border:1px solid var(--border); border-radius: var(--radius-sm); color:var(--text); font-family:inherit; font-size: var(--fs-sm); padding:0.25rem 0.45rem; }
     .poll-add-input:focus { outline:none; border-color:var(--accent-border); }
