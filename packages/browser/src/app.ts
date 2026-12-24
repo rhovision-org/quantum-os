@@ -83,6 +83,7 @@ import { mountSettings, type SettingsHandle } from "./settings.js";
 import { IdeationCommand } from "./ideation-command.js";
 import { utcDay } from "./decision-review.js";
 import { missingCards, submitDraft } from "./decide-cards.js";
+import { pollSource, proposalOpened, stepLine, type ClosedRound, type DecideStep } from "./decide-path.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
 import { ideationScope } from "./sealed-ideation.js";
@@ -10296,6 +10297,8 @@ async function connect(): Promise<void> {
         }
         if (d.kind === "consent-record") {
           const accepted = ctx.consent.receive(d.record, d.sync === true);
+          // A poll's "check the winner for objections" turns into "started".
+          if (accepted && isUiActive()) for (const p of pollStore.values()) if (p.status === "closed") refreshPollCard(p);
           if (accepted) renderLemmas();
           if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<ConsentEvent>;
@@ -12390,6 +12393,26 @@ function decideButton(label: string, onClick: () => void, cls = ""): HTMLButtonE
   return b;
 }
 
+/** The "Step N of 4" line that ties the Decide-together cards into one path. */
+function decideStepEl(step: DecideStep, done = false): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "decide-step";
+  el.textContent = stepLine(step, done);
+  return el;
+}
+
+/** This room's closed ideation rounds, for finding the round a poll came from. */
+function closedIdeationRounds(): ClosedRound[] {
+  if (!dyncapState) return [];
+  const out: ClosedRound[] = [];
+  for (const r of activeRoom.ideation.records()) {
+    if (r.data.kind !== "open") continue;
+    const v = activeRoom.ideation.view(r.data.id, dyncapState.seed);
+    if (v && v.phase === "closed") out.push({ id: v.id, question: v.question, phase: v.phase, ideas: v.ideas });
+  }
+  return out;
+}
+
 /**
  * A text box with one button; Enter submits. Returns the row. Its text survives
  * a rebuild, and a refused submission: `onSubmit` says whether the action was
@@ -12484,7 +12507,7 @@ const IDEATION_PHASE_TEXT: Record<string, string> = {
   commit: "Everyone writes an idea privately. Nobody sees anyone else's until the reveal.",
   waiting: "Writing time is over. Waiting for the reveal to start.",
   reveal: "Reveal time: share the idea you sealed.",
-  closed: "Ideas are revealed. Discuss, then propose one or vote.",
+  closed: "Ideas are revealed. Discuss, then vote on them, or propose one straight to the objection round.",
   expired: "This round ran out of time before it was closed.",
   contested: "Peers hold conflicting records for this round.",
 };
@@ -12497,6 +12520,7 @@ function buildIdeationCard(id: string): HTMLElement | null {
   const q = document.createElement("div");
   q.className = "estimate-q";
   q.textContent = `🤝 ${v.question}`;
+  card.appendChild(decideStepEl(1, v.phase === "closed"));
   card.appendChild(q);
 
   const rounds = activeRoom.ideation;
@@ -12751,6 +12775,8 @@ function buildConsentCard(id: string): HTMLElement | null {
   const q = document.createElement("div");
   q.className = "estimate-q";
   q.textContent = `✋ Proposal: ${v.proposal}`;
+  const recorded = lemmaStore.get(canonLemma(v.proposal))?.decision === true || !!activeRoom.consent.review(id);
+  card.appendChild(v.status === "safe enough to try" ? decideStepEl(4, recorded) : decideStepEl(3));
   card.appendChild(q);
 
   const stat = document.createElement("div");
@@ -12808,8 +12834,15 @@ function buildConsentCard(id: string): HTMLElement | null {
   if (v.status === "safe enough to try") {
     if (activeRoom.consent.review(id)) card.appendChild(reviewSummary(id, false));
     else {
-      if (v.opener) ctrls.appendChild(decideButton("record with prediction", () => void editReview(id, false)));
-      ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+      if (recorded) {
+        const done = document.createElement("span");
+        done.className = "poll-you";
+        done.textContent = "✓ recorded as a decision";
+        ctrls.appendChild(done);
+      } else {
+        if (v.opener) ctrls.appendChild(decideButton("record with prediction", () => void editReview(id, false)));
+        ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+      }
     }
     if (experience.tier === "simple") {
       const fund = decideButton("Test REV / funding status", () => { void openTrialFunding(); });
@@ -13143,6 +13176,9 @@ function buildPollCard(poll: Poll): HTMLElement {
   card.className = "poll-card";
   card.dataset.poll = poll.id;
   if (view.kind !== "card") return card;
+  // A poll made from a sealed-ideas round is step 2 of the Decide-together path.
+  const source = pollSource(poll, closedIdeationRounds());
+  if (source) card.appendChild(decideStepEl(2, poll.status === "closed"));
 
   const q = document.createElement("div");
   q.className = "poll-q";
@@ -13244,7 +13280,31 @@ function buildPollCard(poll: Poll): HTMLElement {
     cl.addEventListener("click", () => closePoll(poll));
     ctrls.appendChild(cl);
   }
-  if (view.decision) {
+  // Once the winner is in an objection round, the record comes from that card.
+  let objectionStarted = false;
+  if (source && poll.status === "closed") {
+    if (source.winner === null) {
+      const why = document.createElement("span");
+      why.className = "poll-you";
+      why.textContent = `No objection round yet: ${source.reason}.`;
+      ctrls.appendChild(why);
+    } else if (proposalOpened(activeRoom.consent.records(), source.winner)) {
+      objectionStarted = true;
+      const started = document.createElement("span");
+      started.className = "poll-you";
+      started.textContent = "✓ objection round started — see the proposal card";
+      ctrls.appendChild(started);
+    } else {
+      const winner = source.winner;
+      const go = document.createElement("button");
+      go.className = "poll-ctlbtn poll-close";
+      go.textContent = "Next: check the winner for objections";
+      go.title = `Anyone may object to “${winner}”, with a reason, before it is recorded`;
+      go.addEventListener("click", () => { proposeIdea(source.roundId, winner); refreshPollCard(poll); });
+      ctrls.appendChild(go);
+    }
+  }
+  if (view.decision && !objectionStarted) {
     const decision = view.decision;
     if (decision.recorded) {
       const done = document.createElement("span");

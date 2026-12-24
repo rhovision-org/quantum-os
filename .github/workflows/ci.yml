@@ -305,6 +305,11 @@ jobs:
       - name: Decide together cards test
         run: node --test packages/browser/test/decide-cards.test.mjs
 
+      # The guided path: a poll made from sealed ideas knows its round, and a
+      # single winner goes on to an objection round on its exact text.
+      - name: Decide together path test
+        run: node --test packages/browser/test/decide-path.test.mjs
+
       # `/ask` routes to a facilitator when present, else the lowest peer id;
       # no agent means a clear refusal rather than a fake answer.
       - name: Ask agent routing test

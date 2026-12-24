@@ -98,10 +98,13 @@ The "quantum magic" in Simple is click-through, and only where a group needs it:
 - **Decide together** — the trial flow ([#420](https://github.com/rhovision-org/quantum-os/issues/420) A2).
   Pose a question; everyone seals an idea privately (sealed ideation, #369) so the
   first speaker cannot anchor the rest. The opener starts and finishes the
-  reveal, then any revealed idea can be **proposed**: it is safe enough to try
-  unless someone raises a reasoned objection before the window closes (#372).
-  Objection reasons, withdrawn ones included, stay on the card after the
-  decision, and a safe-enough proposal can be recorded as the room's decision.
+  reveal, then votes on the revealed ideas or **proposes** one directly. A closed
+  vote's single winner goes on with one click to an objection round: it is safe
+  enough to try unless someone raises a reasoned objection before the window
+  closes (#372). Objection reasons, withdrawn ones included, stay on the card
+  after the decision, and a safe-enough proposal can be recorded as the room's
+  decision. Each card says which of the four steps it is (ideas, vote,
+  objections, record). Run sheet: [decide-together-session.md](decide-together-session.md).
   For a trial, the proposal opener chooses **record with prediction**, enters
   an expected result and selects a future UTC date. The signed prediction
   references the exact consent close. Everyone can see it under **Decisions**.
