@@ -24,7 +24,7 @@ const ok = (label, cond, detail = "") => {
 };
 const b64 = (obj) => m.SETUP_PREFIX + Buffer.from(JSON.stringify(obj)).toString("base64url");
 
-const full = { name: "Design review", tier: "simple", decide: true, forecast: "ask", window: 900 };
+const full = { name: "Design review", tier: "simple", decide: true, forecast: "ask", objectionSeconds: 900 };
 
 // Round trips: code, link, and a link pasted with a #/slug in front.
 const code = m.encodeSetup(full);
@@ -34,9 +34,9 @@ ok("code round-trips", back.ok && JSON.stringify(back.setup) === JSON.stringify(
 const link = m.setupLink("https://example.org/quantum-os/", full);
 ok("link has the setup param", link.startsWith("https://example.org/quantum-os/#setup="));
 const fromLink = m.decodeSetup(link);
-ok("link round-trips", fromLink.ok && fromLink.setup.window === 900 && fromLink.setup.name === "Design review");
+ok("link round-trips", fromLink.ok && fromLink.setup.objectionSeconds === 900 && fromLink.setup.name === "Design review");
 ok("slug-shaped link is read too", m.decodeSetup("https://x/#/some-room?setup=" + encodeURIComponent(code)).ok);
-ok("encoding is stable (fixed key order)", m.encodeSetup({ window: 900, forecast: "ask", decide: true, tier: "simple", name: "Design review" }) === code);
+ok("encoding is stable (fixed key order)", m.encodeSetup({ objectionSeconds: 900, forecast: "ask", decide: true, tier: "simple", name: "Design review" }) === code);
 ok("empty setup encodes", m.decodeSetup(m.encodeSetup({})).ok);
 
 // A setup never carries a room key.
@@ -49,9 +49,9 @@ ok("encode drops a cap-bearing name", m.decodeSetup(m.encodeSetup({ name: "cap:r
 ok("looksLikeSetup sees a setup link", m.looksLikeSetup(link) && !m.looksLikeSetup("https://x/#room=cap:room:0246"));
 
 // Validation: bad values are dropped and named; unknown keys are named.
-const mixed = m.decodeSetup(b64({ v: 1, tier: "wizard", decide: "yes", forecast: "maybe", window: 5, quorum: 0.5, name: "ok" }));
-ok("bad values dropped", mixed.ok && mixed.setup.tier === undefined && mixed.setup.decide === undefined && mixed.setup.window === undefined);
-ok("dropped keys are reported", mixed.ok && ["tier", "decide", "forecast", "window", "quorum"].every((k) => mixed.dropped.includes(k)), JSON.stringify(mixed));
+const mixed = m.decodeSetup(b64({ v: 1, tier: "wizard", decide: "yes", forecast: "maybe", objectionSeconds: 5, quorum: 0.5, name: "ok" }));
+ok("bad values dropped", mixed.ok && mixed.setup.tier === undefined && mixed.setup.decide === undefined && mixed.setup.objectionSeconds === undefined);
+ok("dropped keys are reported", mixed.ok && ["tier", "decide", "forecast", "objectionSeconds", "quorum"].every((k) => mixed.dropped.includes(k)), JSON.stringify(mixed));
 ok("good values kept alongside", mixed.ok && mixed.setup.name === "ok");
 ok("window bounds", m.validWindow(10) && m.validWindow(86400) && !m.validWindow(9) && !m.validWindow(86401) && !m.validWindow(60.5));
 
@@ -67,11 +67,11 @@ ok("too long refused", !m.decodeSetup(m.SETUP_PREFIX + "A".repeat(2000)).ok);
 const lines = m.describeSetup(full);
 ok("describe names the window", lines.some((l) => l.includes("15 minutes")));
 ok("describe defaults", m.describeSetup({}).some((l) => l.includes("5 minutes")) && m.describeSetup({}).some((l) => l.includes("their own choice")));
-ok("sameSetup ignores names and defaults", m.sameSetup({ name: "a", window: 300 }, { forecast: "off" }) && !m.sameSetup({ decide: true }, {}));
+ok("sameSetup ignores names and defaults", m.sameSetup({ name: "a", objectionSeconds: 300 }, { forecast: "off" }) && !m.sameSetup({ decide: true }, {}));
 
 // The stored room preset carries the window.
-ok("preset keeps a valid window", m.readRoomPreset({ preset: "decide", window: 900 })?.window === 900);
-ok("preset drops a bad window", m.readRoomPreset({ preset: "decide", window: 3 })?.window === undefined);
+ok("preset keeps a valid window", m.readRoomPreset({ preset: "decide", objectionSeconds: 900 })?.objectionSeconds === 900);
+ok("preset drops a bad window", m.readRoomPreset({ preset: "decide", objectionSeconds: 3 })?.objectionSeconds === undefined);
 ok("legacy preset still reads", m.readRoomPreset("decide")?.preset === "decide");
 
 console.log(`\n${pass} passed, ${fail} failed`);

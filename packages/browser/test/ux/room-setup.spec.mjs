@@ -24,7 +24,7 @@ test("ROOM-SETUP: a decision room's setup is shared as a link and customized in 
     await a.page.click(".room-setup-card .room-name-ok");
     await expect(a.page.locator("#messages")).toContainText("room setup saved");
     const presets = await a.page.evaluate(() => JSON.parse(localStorage.getItem("qos-room-presets") || "{}"));
-    expect(Object.values(presets)).toContainEqual({ preset: "decide", forecast: "ask", window: 3600 });
+    expect(Object.values(presets)).toContainEqual({ preset: "decide", forecast: "ask", objectionSeconds: 3600 });
 
     // The link carries the choices and never the room.
     expect(link).toContain("#setup=qos-setup:");
@@ -44,7 +44,7 @@ test("ROOM-SETUP: a decision room's setup is shared as a link and customized in 
     await expect(b.page.locator("#tab-list .tab.active")).toContainText("Team choices");
     await expect(b.page.locator("#messages")).toContainText("from a shared setup");
     const bPresets = await b.page.evaluate(() => JSON.parse(localStorage.getItem("qos-room-presets") || "{}"));
-    expect(Object.values(bPresets)).toContainEqual({ preset: "decide", forecast: "ask", window: 900 });
+    expect(Object.values(bPresets)).toContainEqual({ preset: "decide", forecast: "ask", objectionSeconds: 900 });
     const aCap = await a.page.evaluate(() => localStorage.getItem("qos-active-room"));
     const bRooms = await b.page.evaluate(() => JSON.parse(localStorage.getItem("qos-joined-rooms") || "[]"));
     expect(bRooms).not.toContain(aCap);

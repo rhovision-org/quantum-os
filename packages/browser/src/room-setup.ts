@@ -25,7 +25,7 @@ export interface RoomSetup {
   /** Ask for a private prediction when you open a round. */
   forecast?: SetupForecast;
   /** Objection window, in seconds, for proposals you open. */
-  window?: number;
+  objectionSeconds?: number;
 }
 
 export const SETUP_VERSION = 1;
@@ -47,7 +47,7 @@ export const WINDOW_CHOICES: ReadonlyArray<{ seconds: number; label: string }> =
   { seconds: 86_400, label: "1 day" },
 ];
 
-const KNOWN = new Set(["v", "name", "tier", "decide", "forecast", "window"]);
+const KNOWN = new Set(["v", "name", "tier", "decide", "forecast", "objectionSeconds"]);
 
 const isTier = (v: unknown): v is SetupTier => v === "simple" || v === "advanced" || v === "expert";
 const isForecast = (v: unknown): v is SetupForecast => v === "off" || v === "ask" || v === "required";
@@ -80,7 +80,7 @@ export function normalizeSetup(raw: unknown): { setup: RoomSetup; dropped: strin
   if ("tier" in r) { if (isTier(r.tier)) setup.tier = r.tier; else dropped.push("tier"); }
   if ("decide" in r) { if (typeof r.decide === "boolean") setup.decide = r.decide; else dropped.push("decide"); }
   if ("forecast" in r) { if (isForecast(r.forecast)) setup.forecast = r.forecast; else dropped.push("forecast"); }
-  if ("window" in r) { if (validWindow(r.window)) setup.window = r.window; else dropped.push("window"); }
+  if ("objectionSeconds" in r) { if (validWindow(r.objectionSeconds)) setup.objectionSeconds = r.objectionSeconds; else dropped.push("objectionSeconds"); }
   return { setup, dropped };
 }
 
@@ -104,7 +104,7 @@ function fromBase64Url(code: string): string | null {
 export function encodeSetup(setup: RoomSetup): string {
   const clean = normalizeSetup(setup)?.setup ?? {};
   const out: Record<string, unknown> = { v: SETUP_VERSION };
-  for (const k of ["name", "tier", "decide", "forecast", "window"] as const) {
+  for (const k of ["name", "tier", "decide", "forecast", "objectionSeconds"] as const) {
     if (clean[k] !== undefined) out[k] = clean[k];
   }
   return SETUP_PREFIX + toBase64Url(JSON.stringify(out));
@@ -181,7 +181,7 @@ export function describeSetup(setup: RoomSetup): string[] {
   out.push(`Experience suggested to people who join: ${setup.tier ? TIER_LABEL[setup.tier] : "their own choice"}`);
   out.push(`Opens on Decide together: ${setup.decide ? "yes" : "no"}`);
   out.push(`When you open a round: ${FORECAST_LABEL[setup.forecast ?? "off"]}`);
-  out.push(`Objection window for proposals: ${windowLabel(setup.window ?? DEFAULT_WINDOW)}`);
+  out.push(`Objection window for proposals: ${windowLabel(setup.objectionSeconds ?? DEFAULT_WINDOW)}`);
   return out;
 }
 
@@ -189,5 +189,5 @@ export function describeSetup(setup: RoomSetup): string[] {
 export function sameSetup(a: RoomSetup, b: RoomSetup): boolean {
   return (a.tier ?? null) === (b.tier ?? null) && !!a.decide === !!b.decide &&
     (a.forecast ?? "off") === (b.forecast ?? "off") &&
-    (a.window ?? DEFAULT_WINDOW) === (b.window ?? DEFAULT_WINDOW);
+    (a.objectionSeconds ?? DEFAULT_WINDOW) === (b.objectionSeconds ?? DEFAULT_WINDOW);
 }

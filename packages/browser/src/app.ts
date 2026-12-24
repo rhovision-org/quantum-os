@@ -298,7 +298,7 @@ function suggestedTierFor(roomId: string): Tier | null {
 
 /** How long an objection window this browser opens for a proposal in this room. */
 function objectionWindowFor(roomId: string): number {
-  return roomPresets.get(roomId)?.window ?? DEFAULT_WINDOW;
+  return roomPresets.get(roomId)?.objectionSeconds ?? DEFAULT_WINDOW;
 }
 
 // ---------------------------------------------------------------------------
@@ -315,7 +315,7 @@ function setupOf(roomId: string): RoomSetup {
   const preset = roomPresets.get(roomId);
   out.decide = !!preset;
   if (preset?.forecast) out.forecast = preset.forecast;
-  if (preset?.window) out.window = preset.window;
+  if (preset?.objectionSeconds) out.objectionSeconds = preset.objectionSeconds;
   return out;
 }
 
@@ -333,7 +333,7 @@ function applySetupTo(roomId: string, setup: RoomSetup): boolean {
   if (setup.decide) {
     const choice: RoomPresetChoice = { preset: "decide" };
     if (setup.forecast && setup.forecast !== "off") choice.forecast = setup.forecast;
-    if (setup.window && setup.window !== DEFAULT_WINDOW) choice.window = setup.window;
+    if (setup.objectionSeconds && setup.objectionSeconds !== DEFAULT_WINDOW) choice.objectionSeconds = setup.objectionSeconds;
     roomPresets.set(roomId, choice);
   } else {
     roomPresets.delete(roomId);
@@ -430,7 +430,7 @@ function roomSetupDialog(mode: SetupDialogMode): void {
   field("When you open a round", forecastSel, "room-setup-forecast");
 
   const windowSel = select(WINDOW_CHOICES.map((c) => [String(c.seconds), c.label]));
-  const startWindow = initial.window ?? DEFAULT_WINDOW;
+  const startWindow = initial.objectionSeconds ?? DEFAULT_WINDOW;
   if (!WINDOW_CHOICES.some((c) => c.seconds === startWindow)) {
     const o = document.createElement("option");
     o.value = String(startWindow); o.textContent = windowLabel(startWindow);
@@ -487,7 +487,7 @@ function roomSetupDialog(mode: SetupDialogMode): void {
     if (s.decide) {
       if (forecastSel.value !== "off") s.forecast = forecastSel.value as RoomSetup["forecast"];
       const w = Number(windowSel.value);
-      if (validWindow(w) && w !== DEFAULT_WINDOW) s.window = w;
+      if (validWindow(w) && w !== DEFAULT_WINDOW) s.objectionSeconds = w;
     }
     return s;
   };
@@ -495,7 +495,7 @@ function roomSetupDialog(mode: SetupDialogMode): void {
     tierSel.value = s.tier ?? "";
     decideBox.checked = !!s.decide;
     forecastSel.value = s.forecast ?? "off";
-    const w = String(s.window ?? DEFAULT_WINDOW);
+    const w = String(s.objectionSeconds ?? DEFAULT_WINDOW);
     if (![...windowSel.options].some((o) => o.value === w)) {
       const o = document.createElement("option");
       o.value = w; o.textContent = windowLabel(Number(w));

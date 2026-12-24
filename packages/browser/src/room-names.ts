@@ -156,7 +156,7 @@ export type ForecastMode = "off" | "ask" | "required";
 export function parseForecastMode(value: unknown): ForecastMode | null {
   return value === "off" || value === "ask" || value === "required" ? value : null;
 }
-export interface RoomPresetChoice { preset: RoomPreset; forecast?: ForecastMode; window?: number; }
+export interface RoomPresetChoice { preset: RoomPreset; forecast?: ForecastMode; objectionSeconds?: number; }
 
 /** The old string-valued preset remains readable; malformed values do not enable a prompt. */
 export function readRoomPreset(value: unknown): RoomPresetChoice | null {
@@ -168,7 +168,7 @@ export function readRoomPreset(value: unknown): RoomPresetChoice | null {
   const forecast = parseForecastMode(v.forecast);
   if (forecast) out.forecast = forecast;
   // The objection window for proposals this browser opens (a room setup).
-  if (typeof v.window === "number" && Number.isInteger(v.window) && v.window >= 10 && v.window <= 86_400) out.window = v.window;
+  if (typeof v.objectionSeconds === "number" && Number.isInteger(v.objectionSeconds) && v.objectionSeconds >= 10 && v.objectionSeconds <= 86_400) out.objectionSeconds = v.objectionSeconds;
   return out;
 }
 
