@@ -21,13 +21,13 @@ import { blake2b } from "@noble/hashes/blake2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 
 export const DEFAULT_CONFIG = {
-  // The rholang playground, matching the browser's default
-  // (packages/browser/src/rholang.ts) — not `testnet.rhobot.net`, which is a
-  // separate multi-validator chain. The faucet key (agent.mjs --key) is the
-  // localnet's genesis-funded deployer, so it only has REV on a chain whose
-  // genesis was built from scripts/localnet/wallet.txt. Never point --key at a
+  // The public testnet, matching the browser's default
+  // (packages/browser/src/rholang.ts). The faucet key (agent.mjs --key) must
+  // hold REV on this chain: the localnet's deployer is genesis-funded only
+  // where the genesis was built from scripts/localnet/wallet.txt, so on the
+  // testnet fund its address first (docs/testnet.md). Never point --key at a
   // key with value.
-  url: "https://rnodeapi.rhobot.net",
+  url: "https://testnet.rhobot.net",
   shard: "root",
   phloLimit: 500_000,
   phloPrice: 1,

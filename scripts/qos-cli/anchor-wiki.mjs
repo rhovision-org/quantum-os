@@ -12,7 +12,7 @@
 //   --site <dir>         site root containing system/sitemap.json and <slug>.json
 //   --site-url <url>     canonical site URL (default https://jimscarver.com)
 //   --key-file <path>    secp256k1 deploy key (default ~/.config/quantum-os/wiki-anchor.key)
-//   --node <url>         rholo node (default https://playground.rhobot.net)
+//   --node <url>         rholo node (default https://testnet.rhobot.net)
 //   --phlo-limit <n>     default 2,000,000
 //   --phlo-price <n>     default 1
 //   --faucet             request 0.3 test REV for this key before anchoring
@@ -46,7 +46,7 @@ const keyFile = arg(
   "--key-file",
   join(homedir(), ".config", "quantum-os", "wiki-anchor.key"),
 );
-const node = arg("--node", "https://playground.rhobot.net").replace(/\/+$/, "");
+const node = arg("--node", "https://testnet.rhobot.net").replace(/\/+$/, "");
 const chain = /testnet/i.test(node) ? "testnet" : "playground";
 const phloLimit = Number(arg("--phlo-limit", "2000000"));
 const phloPrice = Number(arg("--phlo-price", "1"));
@@ -261,7 +261,7 @@ function writeSnapshot({ value, previous, publicKey, registry, deploy, encoded, 
   if (faucet) await requestFaucet(revAddressOf(readKey()));
 
   const status = await (await fetch(`${node}/api/v1/status`)).json();
-  const shard = status.shardId || "/playground";
+  const shard = status.shardId || `/${chain}`;
   const cfg = { url: node, shard, phloLimit, phloPrice, key: readKey(), nonce: value.seq };
   console.log(`node: ${node} shard ${shard} block ${status.latestBlockNumber}`);
 
