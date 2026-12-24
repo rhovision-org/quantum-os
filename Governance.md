@@ -83,6 +83,18 @@ the closer records its single winner as `voteWeights` or `Group.ruleChange =
 copy of that closed vote, counted with the group's weights, has that winner
 (`mayChangeRule`). A tie or a vote with no ballots changes nothing.
 
+**Ask the group to rate something** (#484 step 5): **`/gov rate <person|file|group|@lemma>`**,
+or *Ask <group> to rate this* in the ☆ dialog, opens a group vote with fixed options (1 to 5
+stars, `RATING_OPTIONS`). Any member may ask. While it is open its median is shown as "not the
+group's until it closes"; once closed, the group's rating is the **weighted median** of the
+ballots under the weights frozen at closure (`groupRating` in `gov.ts`): a ballot counts the
+median of the stars it chose, a voter's weight carries the votes assigned to them and, where the
+group counts by trust, their trust, and an even split takes the lower median so every browser
+gets the same number. The median rather than the mean, so a few extreme ballots cannot drag the
+result (the choice `/estimate` already makes). Nothing new is sent: each browser recounts the
+group's rating from the closed vote it holds, and `/rate why` shows it beside, never inside,
+your own view, with how it was counted (E/T/A).
+
 **Every closed vote records how it was counted**, frozen with its weights
 (`Poll.countedBy`, carried on `poll-close` and `sync-polls`), shown as a
 letter and a plain word: **E — Equal** (one member, one vote, cast directly),

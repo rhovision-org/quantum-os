@@ -126,6 +126,7 @@ export const CMD_HELP: Record<string, string[]> = {
         "/gov delegate <member> [on <issue>] · undelegate [on <issue>] — your vote flows to your delegate unless you vote (per-issue overrides global).",
         "/gov trust <member> <0-5> — confer a trust level BELOW your own (0 clears); admins are the root (5). Your opinion: it changes no vote unless the group counts by trust.",
         "/gov weights [equal|trust] — show or change how the group's votes count: one member, one vote (default) or 1 + trust level. An admin records it, or a member opens a group vote on it.",
+        "/gov rate <person|file|group|@lemma> — ask the group to rate it: a vote with 1–5 stars; once closed, the weighted median is the group's rating.",
         "/gov weights by admin|vote — who may change it: an admin (default) or only a group vote. Once it's a vote, only a vote switches it back.",
         "/gov censure <member> · uncensure <member> — flag undeserved trust; a ⅔ quorum of eligible censurers (min 2, even over an admin) discredits the target and slashes their vouchers.",
         "/gov vote <issue> | opt1, opt2 [ranked] — opens a delegation- and trust-weighted poll bound to the issue.",
