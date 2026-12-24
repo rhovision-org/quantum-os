@@ -14435,9 +14435,19 @@ function currentCountedBy(poll: Poll): CountedBy | undefined {
   const linked = groupPoll(poll);
   return linked ? countedByFor(linked.group, govResolution(linked.group, linked.issue, poll)) : undefined;
 }
-/** The word a record shows for how its votes were counted. */
+/**
+ * How a record shows the way its votes were counted: a letter, its plain word,
+ * and what it means. One letter each (Jim: plain words, no two sharing a
+ * letter). The wire keeps the stable ids; only this table changes the wording.
+ */
+const COUNTED_BY_LABEL: Record<CountedBy, { letter: string; word: string; means: string }> = {
+  democratic: { letter: "E", word: "Equal", means: "one member, one vote" },
+  trust: { letter: "T", word: "Trust", means: "weighted by trust ratings" },
+  delegated: { letter: "P", word: "Passed on", means: "some votes passed on to a delegate" },
+};
 function countedByText(c: CountedBy): string {
-  return c === "trust" ? "counted by trust ratings" : c === "delegated" ? "counted with delegated votes" : "counted democratically, one member one vote";
+  const l = COUNTED_BY_LABEL[c];
+  return `[${l.letter}] ${l.word}: ${l.means}`;
 }
 function govWeights(g: Group, issue: Issue, poll: Poll): Record<string, number> {
   const members = Object.keys(g.members);
