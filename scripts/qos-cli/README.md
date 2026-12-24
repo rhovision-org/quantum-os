@@ -330,6 +330,18 @@ skills and AI; its own state under `<state>/forks/`; no room memory, no key, no 
 Keys are read from the agent machine's environment, never from the room. `bash stop-agents.sh <role>` stops
 it. Unlike `run-agents.sh` it has no default room and never turns on the faucet.
 
+**Owner update / restart.** An agent started with `QOS_AGENT_OWNER` can be updated or
+restarted from its owner's browser: `/agent update` runs `git pull --ff-only` in the agent's
+checkout and restarts it with the new code; `/agent restart` restarts it as it is (which
+re-reads the story sources). Without an owner the agent refuses — start it from `/agent add`
+or set `QOS_AGENT_OWNER` (the browser's owner capability, kept in `localStorage` under
+`qos-agent-owner`; `/agent owner` in the room copies it to carry it to another device).
+Normally the agent spawns a detached copy of itself to restart. Under a supervisor
+(systemd) set **`QOS_AGENT_SUPERVISED=1`** in the unit's environment instead: the agent
+then exits non-zero on update/restart and the unit (`Restart=on-failure`) starts the new
+process — a detached copy would be killed with the unit's cgroup when the main process
+exits.
+
 
 `agent.mjs` is a sibling daemon that joins a room as a **full member** (stable
 `cap:peer` + dyncap identity) and posts **measured** nudges according to its
@@ -446,11 +458,32 @@ the list, plus the room transcript scanned for lines that read as suggestions fo
 improving a RhoVision project (a `should`, a `would be good`, a `could you`, …) with
 their sender and time — whether or not the bot queued them — since the last review.
 The log scan needs the room transcript, which is kept when the bot runs with `--persist`.
+**Owner tasks** (`owner-tasks.mjs`) let the owner use the bot for themselves, from any browser holding the owner
+capability (`/agent owner` carries it to a phone): `/agent ask [@agent] <question>` answers from the whole saved
+conversation of the room plus the owner's notes, `/agent note <text>` keeps a private note in `<state>/owner-notes.jsonl`
+(mode 0600), `/agent notes` reads them back, and `/agent review` returns the bot-review report. Each request is a direct
+`agent-ctl` envelope with an HMAC proof keyed by the SHA-256 of the owner capability over the room, the agent, the task
+and a timestamp, so the capability never travels, the proof is good for one room and one agent, it must be within a
+minute of the agent's clock, and the agent refuses any `at` not newer than the last one it accepted (no replay).
+Answers go to the owner alone; neither requests nor notes enter the room's memory, its transcript or the persona
+visitors are answered with. Those tasks touch nothing outside the agent's state folder. **Drafts, confirmed one at a time** (Jim, 23 December
+2026): `/agent do <task>` has the model propose the exact commands, which are shown and kept as draft `#n`, and nothing
+runs; `/agent confirm <n>` runs exactly that draft's commands once (it is forgotten first, so it can't run twice),
+`/agent cancel <n>` drops it, `/agent drafts` lists them, and a draft expires after 30 minutes. Each step is a program
+and its arguments run with no shell, in a folder inside the work folder (`--workdir`, else `QOS_OWNER_WORKDIR`, else
+the home folder), with a two-minute timeout, stopping at the first failure. `node owner-tasks.mjs --selftest`
+and `node owner-tasks.e2e.mjs` test it.
 There is no
 in-room approve: a display name is self-chosen, so nothing said in a room proves it
 is Jim. Needs `--ai`
 to be more than an intro: `node agent.mjs --room <cap> --role jim --ai --ai-backend claude-code`. `facilitator.mjs` remains as a
 thin back-compat shim (`--role facilitator`, historical `--state ./.qos-facilitator`).
+
+**What a person's bot does about trust.** Jimbot and every `--role person` bot share one
+goal (`trustPersona` in `agent-roles.mjs`): help the people in the room build trust in each
+other. The bot may point out a disagreement once and ask what each side sees that the other
+does not. It never decides, never leads beside a leader, and never says whom to trust or
+scores anyone. These are instructions to the AI model, not something the code enforces.
 
 **A bot for anyone (`--role person`).** The Jim bot's rules, for any person:
 `node agent.mjs --room <cap> --role person --person "Ann Smith" --source ~/my-story.md --ai --ai-backend claude-code --state ~/.qos-annbot`.

@@ -59,7 +59,7 @@ import { AGENT_ROLES, STANDARD_SKILLS, AGENT_PROVIDERS, AGENT_DOCS_URL, parseAge
          parseGrantArgs, parseRevokeArgs, parseForkArgs, OWNER_TOKEN_RE, FORK_TOKEN_RE } from "./agent-invite.js";
 import { personalCommitmentControls } from "./issue-commitment.js";
 import { successSnapshot, renderSuccessPanel } from "./success-panel.js";
-import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes } from "./agent-role-wire.mjs";
+import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes, OWNER_TASK_MAX_TEXT, ownerTaskBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { projectCharterInput, projectLegacySuccessCharterBody, type SuccessCharter } from "./success-charter.js";
 import { buildQosCharterV2, encodeQosCharterReferenceV2 } from "./charter-v2-consumer.js";
@@ -473,6 +473,7 @@ const tabAddBtn       = document.getElementById("tab-add") as HTMLButtonElement;
 const tabMenuEl       = document.getElementById("tab-menu") as HTMLDivElement;
 const tabNewBtn       = document.getElementById("tab-new") as HTMLButtonElement;
 const tabJoinBtn      = document.getElementById("tab-join") as HTMLButtonElement;
+const tabEditBtn      = document.getElementById("tab-edit") as HTMLButtonElement;
 
 // ---------------------------------------------------------------------------
 // State
@@ -2117,16 +2118,25 @@ function findPeerByName(name: string): string | null {
 // Tabs — multi-room substrate
 // ---------------------------------------------------------------------------
 
+/** A tab name is being edited in place: renderTabs waits until it ends. */
+let tabRenaming = false;
+let tabRenderPending = false;
+
 function renderTabs(): void {
+  // A repaint (an unread mark, a peer joining) would throw away a name being
+  // typed into a tab; hold it until the edit ends.
+  if (tabRenaming) { tabRenderPending = true; return; }
   tabListEl.innerHTML = "";
   for (const ctx of rooms.values()) {
     const tab = document.createElement("div");
+    tab.dataset.roomId = ctx.roomId;
     const isActive = ctx.roomId === uiActiveRoom.roomId;
     tab.className = "tab"
       + (isActive ? " active" : "")
       + (ctx.hasUnread && !isActive ? " unread" : "");
     const named = roomNames.get(ctx.roomId);
-    tab.title = (named ?? ctx.roomId) + (ctx.hasUnread && !isActive ? " (unread)" : "");
+    tab.title = (named ?? ctx.roomId) + (ctx.hasUnread && !isActive ? " (unread)" : "")
+      + " — double-click to rename";
     const label = document.createElement("span");
     label.className = "tab-label";
     label.textContent = (ctx.hasUnread && !isActive ? "● " : "") + roomDisplayName(ctx.roomId);
@@ -2343,13 +2353,13 @@ function joinRoomDialog(): Promise<void> {
     title.textContent = "Join a room";
     const label = document.createElement("label");
     label.className = "room-name-label";
-    label.textContent = "Room link or capability";
+    label.textContent = "Invite link or room code";
     label.htmlFor = "join-room-input";
     const input = document.createElement("input");
     input.type = "text";
     input.id = "join-room-input";
     input.className = "room-name-input";
-    input.placeholder = "paste an invite link or cap:room:… token";
+    input.placeholder = "paste an invite link or a cap:room:… code";
     input.autocomplete = "off";
     input.spellcheck = false;
     const err = document.createElement("div");
@@ -2374,7 +2384,7 @@ function joinRoomDialog(): Promise<void> {
       const roomId = extractRoomCap(input.value);
       ok.disabled = !roomId;
       err.textContent = forceError && !roomId
-        ? "Paste an invite link that contains room=cap:room:…, or the cap:room:… token itself."
+        ? "Paste an invite link that contains room=cap:room:…, or the cap:room:… code itself."
         : "";
       return !!roomId;
     };
@@ -2536,6 +2546,82 @@ function renameRoom(roomId: string, name: string): void {
   setRoomName(roomId, name);
   renderTabs();
   if (roomId === activeRoom.roomId) { syncRoomHash(); updateShareLink(); }
+}
+
+/** Rename a room and say so — the one message for every way of renaming. */
+function renameRoomAndSay(roomId: string, name: string): void {
+  renameRoom(roomId, name);
+  addMessage("", `this room is now called “${name}” here — invite links carry the new name`, "system");
+}
+
+/** The rename dialog for one room (Edit room… and a bare `/room rename`). */
+function editRoomNameDialog(roomId: string): void {
+  const current = roomNames.get(roomId) ?? "";
+  void roomNameDialog(current ? "Rename room" : "Name this room", "Save", current, roomId)
+    .then((name) => { if (name && name !== current) renameRoomAndSay(roomId, name); });
+}
+
+/**
+ * Edit a tab's name where it is. Enter saves, Escape cancels, and clicking
+ * away saves if the name is valid (otherwise it reverts). The same checks as
+ * the dialog apply — non-empty, not too long, unique among joined rooms — and
+ * a problem is shown on the field rather than saved.
+ */
+function startTabRename(roomId: string): void {
+  if (tabRenaming || !rooms.has(roomId)) return;
+  const tab = [...tabListEl.querySelectorAll<HTMLElement>(".tab")].find((t) => t.dataset.roomId === roomId);
+  const label = tab?.querySelector<HTMLElement>(".tab-label");
+  if (!tab || !label) return;
+  const current = roomNames.get(roomId) ?? roomDisplayName(roomId);
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "tab-rename";
+  input.value = current;
+  input.maxLength = ROOM_NAME_MAX + 20;
+  input.spellcheck = false;
+  input.autocomplete = "off";
+  input.setAttribute("aria-label", "Room name");
+  const fit = (): void => { input.style.width = `${Math.max(6, input.value.length + 1)}ch`; };
+  fit();
+  label.replaceWith(input);
+  tabRenaming = true;
+  input.focus();
+  input.select();
+
+  let done = false;
+  const finish = (name: string | null): void => {
+    if (done) return;
+    done = true;
+    tabRenaming = false;
+    tabRenderPending = false;
+    if (name && name !== current) renameRoomAndSay(roomId, name);
+    else renderTabs();
+  };
+  const check = () => checkRoomName(input.value, roomNames, roomId);
+  const showCheck = (): void => {
+    const c = check();
+    input.setAttribute("aria-invalid", String(!c.ok));
+    input.title = c.ok ? "Enter to save · Esc to cancel"
+      : c.error + (c.suggestion ? ` Try “${c.suggestion}”.` : "");
+  };
+  showCheck();
+  input.addEventListener("input", () => { fit(); showCheck(); });
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") { e.preventDefault(); finish(null); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      const c = check();
+      if (c.ok) finish(c.name);
+      else { showCheck(); addMessage("", `⚠ ${input.title} — name unchanged`, "system"); }
+    }
+  });
+  input.addEventListener("blur", () => {
+    const c = check();
+    finish(c.ok ? c.name : null);
+  });
+  // Typing in the field must not switch tabs or start another edit.
+  for (const ev of ["click", "mousedown", "dblclick"]) input.addEventListener(ev, (e) => e.stopPropagation());
 }
 
 /**
@@ -4540,7 +4626,7 @@ function onAgentCtlReply(from: string, d: Record<string, unknown>): void {
   if (!until || until < Date.now()) return;
   pendingAgentCtl.delete(from);
   const who = peerLabel(from);
-  const text = String(d.text ?? "").slice(0, 2000);
+  const text = String(d.text ?? "").slice(0, d.op === "owner-task" ? 8000 : 2000);
   if (!d.ok) { sys(`✗ ${who}: ${text}`); return; }
   const token = typeof d.token === "string" && FORK_TOKEN_RE.test(d.token) ? d.token : null;
   if (d.op === "grant" && token) {
@@ -4566,6 +4652,27 @@ async function sendRoleControl(ctx: RoomContext, peer: string, owner: string,
   const mac = await crypto.subtle.sign("HMAC", key, roleControlBytes(ctx.roomId, peer, request) as BufferSource);
   const proof = Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, "0")).join("");
   pendingAgentCtl.set(peer, Date.now() + 30_000);
+  if (!ctx.qpeer?.send(peer, { ...request, proof })) {
+    pendingAgentCtl.delete(peer);
+    throw new Error("The agent could not be reached. Try again when it reconnects.");
+  }
+}
+
+let lastOwnerTaskAt = 0;
+/**
+ * A task for your own agent (owner-tasks.mjs): sent direct, never as chat, with
+ * an HMAC proof keyed by the SHA-256 of this browser's owner capability over
+ * the room, the agent and the request, so the capability itself never travels
+ * and nobody else in the room can make or replay one.
+ */
+async function sendOwnerTask(ctx: RoomContext, peer: string, owner: string, task: string, text?: string): Promise<void> {
+  const at = lastOwnerTaskAt = Math.max(Date.now(), lastOwnerTaskAt + 1);
+  const request = { kind: "agent-ctl", op: "owner-task", task, at, ...(text ? { text } : {}) };
+  const ownerKey = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(owner));
+  const key = await crypto.subtle.importKey("raw", ownerKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, ownerTaskBytes(ctx.roomId, peer, request) as BufferSource);
+  const proof = Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, "0")).join("");
+  pendingAgentCtl.set(peer, Date.now() + (task === "ask" || task === "do" || task === "confirm" ? 600_000 : 30_000));
   if (!ctx.qpeer?.send(peer, { ...request, proof })) {
     pendingAgentCtl.delete(peer);
     throw new Error("The agent could not be reached. Try again when it reconnects.");
@@ -7570,6 +7677,26 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         });
         break;
       }
+      if (["ask", "note", "notes", "review", "do", "drafts", "confirm", "cancel"].includes(sub)) {
+        // Your own agent working for you: answered to you alone, never posted.
+        // `/agent ask @jimbot …` names the agent when more than one is here.
+        const owner = agentOwnerCap(false);
+        if (!owner) { sys("✗ this browser isn't the owner of an agent. /agent owner on the browser that added it carries ownership here."); break; }
+        let words = restWords;
+        let which: string | undefined;
+        if (words[0]?.startsWith("@")) { which = words[0].slice(1); words = words.slice(1); }
+        const text = words.join(" ").trim();
+        const need: Record<string, string> = { ask: "question", note: "text", do: "task", confirm: "draft number", cancel: "draft number" };
+        if (need[sub] && !text) { sys(`usage: /agent ${sub} [@agent] <${need[sub]}>`); break; }
+        if (text.length > OWNER_TASK_MAX_TEXT) { sys(`✗ keep it under ${OWNER_TASK_MAX_TEXT} characters`); break; }
+        const target = pickAgentFor(which);
+        if ("error" in target) { sys(`✗ ${target.error}`); break; }
+        const ctx = activeRoom;
+        void sendOwnerTask(ctx, target.peerId, owner, sub, text || undefined).then(
+          () => { const prev = activeRoom; setActiveRoom(ctx); try { sys(`asking ${peerLabel(target.peerId)} privately…`); } finally { setActiveRoom(prev); } },
+          (error) => { const prev = activeRoom; setActiveRoom(ctx); try { sys(String(error?.message ?? error)); } finally { setActiveRoom(prev); } });
+        break;
+      }
       if (sub === "owner") {
         // Carry ownership to another device (a phone): `/agent owner` copies this
         // browser's owner capability; `/agent owner <cap>` there adopts it. The
@@ -8161,18 +8288,12 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       } else if (sub === "name" || sub === "rename") {
         const wanted = arg.trim().slice(rParts[0].length).trim();
         const roomId = activeRoom.roomId;
-        const current = roomNames.get(roomId) ?? "";
-        const renamed = (name: string): void => {
-          renameRoom(roomId, name);
-          sys(`this room is now called “${name}” here — invite links carry the new name`);
-        };
         if (wanted) {
           const check = checkRoomName(wanted, roomNames, roomId);
-          if (check.ok) renamed(check.name);
+          if (check.ok) renameRoomAndSay(roomId, check.name);
           else sys(`⚠ ${check.error}${check.suggestion ? ` Try “${check.suggestion}”.` : ""} — name unchanged`);
         } else {
-          void roomNameDialog(current ? "Rename room" : "Name this room", "Save", current, roomId)
-            .then((name) => { if (name) renamed(name); });
+          editRoomNameDialog(roomId);
         }
       } else if (sub === "leave") {
         if (rooms.size <= 1) { sys("cannot leave the last room"); break; }
@@ -14832,6 +14953,16 @@ async function init(): Promise<void> {
   if (inviteNote) addMessage("", inviteNote, "system");
   if (pendingRoomNotice) { addMessage("", pendingRoomNotice, "system"); pendingRoomNotice = null; }
   tabJoinBtn.addEventListener("click", () => { setTabMenuOpen(false); void joinRoomDialog(); });
+  tabEditBtn.addEventListener("click", () => { setTabMenuOpen(false); editRoomNameDialog(uiActiveRoom.roomId); });
+  // Double-click a tab to rename it. Listened for on the list, not each tab:
+  // the first click of a double-click on another tab switches to it, which
+  // repaints the tabs, so the element first clicked is gone by the second.
+  tabListEl.addEventListener("dblclick", (e) => {
+    const tab = (e.target as Element | null)?.closest?.<HTMLElement>(".tab");
+    if (!tab?.dataset.roomId || (e.target as Element).closest(".tab-close")) return;
+    e.preventDefault();
+    startTabRename(tab.dataset.roomId);
+  });
   document.addEventListener("click", (e) => {
     if (tabMenuEl.hidden) return;
     const target = e.target as Element | null;

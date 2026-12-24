@@ -48,6 +48,7 @@ import { createFaucetServer } from "./faucet-http.mjs";
 import { createForkHost } from "./fork-host.mjs";
 import { createAgentRoleGrants } from "./agent-role-grants.mjs";
 import { ROLE_OPERATIONS } from "../../packages/browser/src/agent-role-wire.mjs";
+import { createOwnerTasks } from "./owner-tasks.mjs";
 import { spawn, spawnSync } from "node:child_process";
 
 const DEFAULT_SIGNAL = "wss://quantum-os-signaling.onrender.com";
@@ -119,6 +120,9 @@ Options:
                      another room (fork-host.mjs). A copy gives no grants itself.
                      The owner capability comes from QOS_AGENT_OWNER (env), set by
                      the line /agent add copies — never on the command line.
+                     Under a supervisor (systemd) also set QOS_AGENT_SUPERVISED=1:
+                     /agent update and /agent restart then exit non-zero so the
+                     unit restarts the agent with the new code.
   --ai-model <m>     Model. Defaults: anthropic claude-haiku-4-5-20251001;
                      claude-code the CLI's configured model; deepseek deepseek-chat.
   --key <hex>        TEST-SYSTEM ONLY: a secp256k1 REV deploy key (64 hex
@@ -175,6 +179,7 @@ export function parseArgs(argv) {
     else if (x === "--source") (a.sources ??= []).push(argv[++i]);
     else if (x === "--add-source") (a.addSources ??= []).push(argv[++i]);
     else if (x === "--addressed-only") a.addressedOnly = true;
+    else if (x === "--workdir") a.workdir = argv[++i];
     else if (x === "--person") a.person = argv[++i];
     else if (x === "--cmd") a.cmd = argv[++i];
     else if (x === "--turn") a.turn = true;
@@ -1268,7 +1273,9 @@ export async function run(args) {
     onPeerLeft: (id) => { present.delete(id); introduced.delete(id); agents.delete(id); nameAnnouncedAt.delete(id); mem?.forgetPeer?.(id); checkCrowd(); },
     onError: (e) => noteError("peer", e),
     onChannelOpen: (id) => { onChannelOpen(id); mem?.serveStateTo(id); },
-    onMessage: (from, d) => { onMessage(from, d); void mem?.ingest(from, d); },
+    // Owner control (and its proofs, private questions and notes) is direct and
+    // private: it never goes into the room's memory or transcript.
+    onMessage: (from, d) => { onMessage(from, d); if (d?.kind !== "agent-ctl") void mem?.ingest(from, d); },
   });
 
   // ---- fork grants (fork-host.mjs): the owner lets another room have a copy ----
@@ -1492,6 +1499,7 @@ export async function run(args) {
         // the owner capability: `/agent update` (git pull --ff-only, then
         // restart) or `/agent restart` (restart only: reloads the story).
         if (d.op === "update" || d.op === "restart") { peer.send(from, ownerRestart(d)); break; }
+        if (d.op === "owner-task") { void ownerTasks.handle(d).then((out) => peer.send(from, out)); break; }
         // Private fork-owner commands and room-scoped role control proofs
         // have separate handlers and stores.
         const out = ROLE_OPERATIONS.includes(d.op)
@@ -1608,6 +1616,40 @@ export async function run(args) {
   }
 
   const roleGrants = createAgentRoleGrants({ stateDir, roomId, agentId: identity.peerId, owner: forkHost?.roleSponsor });
+  // Tasks for the owner alone (owner-tasks.mjs): proven per request, answered
+  // only to the owner, and kept out of the room and the visitors' persona.
+  const ownerTasks = createOwnerTasks({
+    stateDir, roomId, agentId: identity.peerId, owner: forkHost?.roleSponsor,
+    transcriptFile: memDir ? path.join(memDir, "rooms", roomHex, "transcript.jsonl") : null,
+    ask: advisor.enabled ? (q, context) => advisor.advise("ask", {
+      question: "[This is your owner, asking privately; the request is verified by the owner key. Here you are their helper, "
+        + "not their voice: help them with their work and projects and their life, using the saved conversation and their notes. "
+        + "Nothing you say here goes to the room.] " + q,
+      transcript: context,
+    }) : null,
+    // `/agent do` drafts; only `/agent confirm <id>` runs a draft's commands,
+    // with no shell, inside the work folder (--workdir, else QOS_OWNER_WORKDIR,
+    // else the home folder).
+    workdir: path.resolve(args.workdir ?? process.env.QOS_OWNER_WORKDIR ?? (process.env.HOME || ".")),
+    draft: advisor.enabled ? (task, workdir) => advisor.advise("ask", {
+      question: "[This is your owner, asking privately; verified by the owner key. Draft, do not do: propose the exact commands "
+        + `that would carry out this task on their computer, in folders inside ${workdir}. Your owner will read them and run them only by confirming. `
+        + "Reply with ONE fenced json block and nothing else: {\"summary\": \"<one sentence>\", \"steps\": [{\"cwd\": \"<folder relative to the work folder>\", "
+        + "\"argv\": [\"program\", \"arg\", …]}]}. No shell: each step is one program and its arguments, so no pipes, redirects, globs or &&. "
+        + "At most 8 steps. Prefer reversible steps (a branch, a draft issue, a new file) to destructive ones. If it can't be done with commands, give a summary and no steps.] Task: " + task,
+      transcript: [],
+    }) : null,
+    run: (argv, cwd, timeout) => new Promise((resolve) => {
+      let output = "";
+      let child;
+      try { child = spawn(argv[0], argv.slice(1), { cwd, shell: false, timeout, stdio: ["ignore", "pipe", "pipe"] }); }
+      catch (e) { resolve({ code: -1, output: String(e?.message ?? e) }); return; }
+      const keep = (b) => { output = (output + b).slice(-4000); };
+      child.stdout.on("data", keep); child.stderr.on("data", keep);
+      child.on("error", (e) => resolve({ code: -1, output: String(e?.message ?? e) }));
+      child.on("close", (code) => resolve({ code: code ?? -1, output }));
+    }),
+  });
   peer.connect();
   forkHost?.start();
   console.log(`${TAG} running as "${myName}" [role=${role.name}]  budget=${MAX_POSTS}/5min  min-gap=${Math.round(MIN_GAP_MS / 1000)}s  silent=${Math.round(SILENT_MS / 60000)}min  AI=${advisor.enabled ? advisor.model : "off"}  ask=faq+diagnostics. Ctrl-C to stop.`);
@@ -1620,6 +1662,12 @@ export async function run(args) {
   }
   // ---- owner update / restart -------------------------------------------------
   const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  // Under a supervisor (systemd) the unit owns the restart: with
+  // QOS_AGENT_SUPERVISED=1 the process exits non-zero and Restart=on-failure
+  // brings it back with the new code. A detached child would fight the unit —
+  // systemd tears down the unit's cgroup when the main process exits 0, taking
+  // the child with it.
+  const SUPERVISED = process.env.QOS_AGENT_SUPERVISED === "1";
   let restarting = false;
   function ownerRestart(d) {
     const reply = (ok, text) => ({ kind: "agent-ctl-reply", op: d.op, ok, text });
@@ -1640,7 +1688,12 @@ export async function run(args) {
   }
   // Start a fresh copy with the same command line, environment and log, then
   // exit; a pidfile from add-agent.sh / run-agents.sh follows the new process.
+  // Supervised (systemd): exit non-zero and let the unit do it instead.
   function respawn() {
+    if (SUPERVISED) {
+      console.log(`${TAG} supervised — exiting non-zero so the unit restarts the agent with the new code`);
+      process.exit(1);
+    }
     const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { cwd: process.cwd(), env: process.env, detached: true, stdio: "inherit" });
     child.unref();
     try {
