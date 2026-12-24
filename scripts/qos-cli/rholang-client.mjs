@@ -139,9 +139,23 @@ export function encodeDeployData(d) {
   ]);
 }
 
-/** Sign deploy data the way rnode verifies it: DER secp256k1 over blake2b256. */
-export function signDeployData(d, secretHex) {
-  const digest = blake2b(encodeDeployData(d), { dkLen: 32 });
+const DEPLOY_SIGNATURE_TAG = new TextEncoder().encode("rchain-deploy-signature-v1");
+
+/** Sign deploy data the way rnode verifies it: DER secp256k1 over blake2b256.
+ * With `genesisHash`, over the D-1 genesis-bound preimage the testnet and the
+ * playground require; without it, the legacy one. Port of rholang.ts's. */
+export function signDeployData(d, secretHex, genesisHash) {
+  let preimage = encodeDeployData(d);
+  if (genesisHash !== undefined) {
+    if (!/^[a-f0-9]{64}$/i.test(genesisHash)) throw new Error("deploy signing requires a 32-byte genesis hash");
+    const tag = DEPLOY_SIGNATURE_TAG;
+    preimage = new Uint8Array([
+      tag.length >> 8, tag.length & 0xff, ...tag,
+      1, // DeployDomain::Chain
+      ...unhex(genesisHash), ...preimage,
+    ]);
+  }
+  const digest = blake2b(preimage, { dkLen: 32 });
   const sig = secp256k1.sign(digest, unhex(secretHex), { prehash: false, format: "der" });
   return { deployer: publicKeyOf(secretHex), signature: hex(sig) };
 }
@@ -347,6 +361,14 @@ async function readResultsFresh(cfg, minNonce, attempts = 6) {
   return null;
 }
 
+/** The shard's genesis hash when the node advertises one (D-1), else undefined:
+ * an older node keeps the legacy signature. Port of rholang.ts's. */
+async function deploySigningGenesis(cfg, shardId) {
+  const topology = await getJson(cfg, "/api/v1/shards").catch(() => null);
+  const hash = topology?.shards?.find((row) => row.shardId === shardId)?.genesisHash;
+  return typeof hash === "string" && /^[a-f0-9]{64}$/i.test(hash) ? hash : undefined;
+}
+
 // A workflow can outlive the process, but the agent restarts rarely and the
 // registry slot is the source of truth anyway — one in-memory nonce per rnode
 // URL, seeded from that node's own slot on first use, mirrors rholang.ts's
@@ -381,7 +403,7 @@ export async function deployTerm(cfg, term, { waitAttempts = 6, canSubmit = () =
     validAfterBlockNumber: Math.max(0, (status.latestBlockNumber ?? 0) - 1),
     shardId: status.shardId || cfg.shard,
   };
-  const { deployer, signature } = signDeployData(data, cfg.key);
+  const { deployer, signature } = signDeployData(data, cfg.key, await deploySigningGenesis(cfg, data.shardId));
   if (!canSubmit()) return { ok: false, message: "Deploy authorization expired or was revoked before submission." };
   const reply = await postJson(cfg, "/api/deploy", { data, deployer, signature, sigAlgorithm: "secp256k1" });
   const text = typeof reply === "string" ? reply : JSON.stringify(reply);
