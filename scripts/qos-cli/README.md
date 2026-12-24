@@ -645,12 +645,12 @@ stub `send` — no chain, no key.
 **Which chain (`--rnode <url>`, `FACIL_RNODE=` in `run-agents.sh`).** The
 same key holds REV separately on every chain its address was funded on, so a
 faucet is always a faucet *for one chain*: the one it deploys to. Default is
-`rholang-client.mjs`'s (the rhobot.net dev instance); the playground and
+`rholang-client.mjs`'s (`https://testnet.rhobot.net`); the playground and
 testnet are two chains, so they are two facilitators with two `--rnode`
 values, and `/health` reports which (`rnode`) so a wallet can tell them
 apart. On the node's own host `--rnode http://127.0.0.1:40403` skips the
 proxy. The shard needs no flag — the deploy path asks the node its `shardId`
-first (`/root` on rhobot.net) and signs for that.
+first (`/testnet` on the testnet) and signs for that.
 
 **Chaired deliberation (`/facil chair <topic>`, needs `--ai`).** The facilitator
 becomes the room's **single neutral chair** and walks the group through six phases —

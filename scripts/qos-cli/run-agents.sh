@@ -51,12 +51,11 @@ STAGGER="${STAGGER:-15}"
 
 # TEST REV faucet (dev shard only — see scripts/qos-cli/README.md's "Test REV
 # faucet" section). The facilitator's --key deploys against the rnode in
-# rholang-client.mjs's DEFAULT_CONFIG — the dev instance at rnodeapi.rhobot.net,
-# no longer loopback. The key is still the localnet's genesis-funded deployer
-# from scripts/localnet/pk.txt (committed, documented as throwaway), so it has
-# REV on that node only if its genesis was built from scripts/localnet/
-# wallet.txt — and defaulting it on is as safe as pk.txt being committed only
-# for as long as that node stays a dev instance. FACIL_KEY overrides it;
+# rholang-client.mjs's DEFAULT_CONFIG — the public testnet. The key is the
+# localnet's genesis-funded deployer from scripts/localnet/pk.txt (committed,
+# documented as throwaway), so on the testnet its address has to be funded
+# before the faucet can pay out; FACIL_RNODE= points it at another chain.
+# Defaulting it on is safe only because test REV has no value. FACIL_KEY overrides it;
 # FACIL_KEY= (set to empty) disables the faucet without touching this file.
 # Only ever passed to the `facilitator` role — one key in one process, not
 # one per agent.

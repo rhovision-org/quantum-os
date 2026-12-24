@@ -461,6 +461,9 @@
       --hover: #303030;
       --accent: #7fdbca;
       --accent-border: #2f6a63;
+      /* The "experimental" badge: amber on the dark bar, the same on every scheme. */
+      --experimental: #ffcf8a;
+      --experimental-border: #8a6a3a;
     }
     html[data-style="consumer"] header { --accent: #a5b4fc; --accent-border: #4a5275; }
     html[data-style="standard"] header { --accent: #7fdbca; --accent-border: #2f6a63; }
@@ -521,6 +524,12 @@
     header h1 { font-size: var(--fs-lg); color: var(--accent); letter-spacing: 0.05em; line-height: 0; }
     header h1 .logo { height: 1.9rem; width: auto; display: block; }
     header .tag { font-size: var(--fs-sm); color: var(--faint); flex: 1; }
+    /* On screen at every tier: the whole app is experimental, not one feature. */
+    header .experimental {
+      font-size: var(--fs-xs); color: var(--experimental); border: 1px solid var(--experimental-border);
+      border-radius: 999px; padding: 0.1rem 0.5rem; text-transform: uppercase; letter-spacing: 0.06em;
+      white-space: nowrap; cursor: help;
+    }
     .header-link { font-size: var(--fs-xs); color: var(--faint); text-decoration: none; white-space: nowrap; }
     .header-link + .header-link { margin-left: 0.6rem; }
     .header-link:hover { color: var(--accent); }
@@ -1409,6 +1418,7 @@
   <header>
     <button id="sidebar-toggle" aria-label="Toggle sidebar">☰</button>
     <h1><img class="logo" src="/qos-logo.svg" alt="QuantumOS" width="2350" height="500"></h1>
+    <span class="experimental" title="QuantumOS is experimental software: features change, and a room's data can be lost. Don't rely on it for anything you can't afford to lose.">experimental</span>
     <span class="tag" data-feature="chrome" data-tier-min="advanced" title="An intelligent gateway to each other and everything — a rho ZFA-inspired p2p layer.">gateway to each other and everything · rho ZFA-inspired p2p</span>
     <a href="https://github.com/rhovision-org/quantum-os#readme" class="header-link" data-feature="chrome" data-tier-min="advanced"
        target="_blank" rel="noopener">readme ↗</a>
