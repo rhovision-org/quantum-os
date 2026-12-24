@@ -410,13 +410,13 @@ export function trustWeightsFor(g: Group): Record<string, number> {
 
 /**
  * How a closed vote's weights were counted (#484), for its record: "trust" when
- * the group counts by trust ratings, else "delegated" when any member's vote
+ * the group counts by trust ratings, else "passed" when any member's vote
  * flowed to someone else, else "democratic" (one member, one vote, cast
  * directly). Trust wins the label when both apply: it is the rule.
  */
-export function countedByFor(g: Group, res: WeightResolution): "democratic" | "trust" | "delegated" {
+export function countedByFor(g: Group, res: WeightResolution): "democratic" | "trust" | "passed" {
   if (Object.values(trustWeightsFor(g)).some((w) => w !== 1)) return "trust";
-  if (Object.entries(res.flow).some(([m, d]) => m !== d)) return "delegated";
+  if (Object.entries(res.flow).some(([m, d]) => m !== d)) return "passed";
   return "democratic";
 }
 

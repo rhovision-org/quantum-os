@@ -146,9 +146,9 @@ await runner.test("a group vote's record keeps how it was counted, with its weig
   let state = decidePoll(emptyPollState(), open({ options: [opt("o1", "Park", 1)] })).state;
   state = decidePoll(state, { type: "ballot", source: "remote", pollId: "p1", peer: "a", choices: ["o1"], seq: 1 }).state;
   const closed = decidePoll(state, { type: "close", source: "local", pollId: "p1", actor: "alice",
-    groupWeights: { a: 2 }, countedBy: "delegated" });
-  assertEqual(closed.state.polls.p1.countedBy, "delegated");
-  assertEqual(closed.effects[0].payload, { kind: "poll-close", pollId: "p1", groupWeights: { a: 2 }, countedBy: "delegated" });
+    groupWeights: { a: 2 }, countedBy: "passed" });
+  assertEqual(closed.state.polls.p1.countedBy, "passed");
+  assertEqual(closed.effects[0].payload, { kind: "poll-close", pollId: "p1", groupWeights: { a: 2 }, countedBy: "passed" });
   const bogus = decidePoll(state, { type: "close", source: "remote", pollId: "p1", actor: "alice", groupWeights: { a: 1 }, countedBy: "loudest" });
   assertEqual(bogus.state.polls.p1.countedBy, undefined, "an unknown method is not recorded");
   const plain = decidePoll(state, { type: "close", source: "remote", pollId: "p1", actor: "alice", countedBy: "trust" });

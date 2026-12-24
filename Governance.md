@@ -75,8 +75,10 @@ change the count.
 (`Poll.countedBy`, carried on `poll-close` and `sync-polls`), shown as a
 letter and a plain word: **E — Equal** (one member, one vote, cast directly),
 **T — Trust** (the group counts by trust ratings), or **P — Passed on** (some
-member's vote passed on to their delegate). The wire ids are `democratic`,
-`trust` and `delegated`; the wording lives in one table (`COUNTED_BY_LABEL`). The defining rule (per Jim): **you can only confer a
+member's vote passed on to another member). **D — Delegated** (a vote
+delegated outside the group, e.g. to a federation) is reserved: today a
+delegate must be a member, so no vote can leave the group. The wire ids are
+`democratic`, `trust`, `passed` and `delegated`; the wording lives in one table (`COUNTED_BY_LABEL`). The defining rule (per Jim): **you can only confer a
 level strictly below your own.** Admins are the trust root (level `5`); trust
 descends hop-by-hop, strictly decreasing, so two untrusted members cannot bootstrap
 each other — the hierarchy, not just admin gating, is the Sybil boundary. And
