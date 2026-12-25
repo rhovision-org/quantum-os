@@ -79,3 +79,22 @@ test("blind poll: counts stay hidden until you vote", async ({ browser }) => {
     await a.context.close();
   }
 });
+
+test("openness: a closed group's question is asked under that setting, and says so on the card", async ({ browser }) => {
+  const a = await openUser(browser);
+  try {
+    await connectSolo(a.page, "Alice");
+    await run(a.page, "/gov new Garden");
+    await run(a.page, "/gov openness closed partly");
+    await expect.poll(async () => (await group(a.page))?.openness?.whileDeciding).toBe("closed");
+    await run(a.page, "/gov vote Paint the shed? | yes, no");
+    await expect.poll(async () => (await group(a.page))?.issues?.[0]?.openness?.onceDecided).toBe("partly");
+    await expect(a.page.locator(".poll-card").last()).toContainText("non-members see nothing");
+    // the member still sees the counts
+    await a.page.locator(".poll-card").last().locator(".poll-opt button").first().click();
+    await expect(a.page.locator(".poll-card").last().locator(".poll-count")).toHaveText(["1", "0"]);
+    expect(a.errors).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});
