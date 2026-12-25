@@ -108,6 +108,76 @@ export function shownTo(o: GroupOpenness | undefined, decided: boolean, member: 
   const level = (o ?? OPEN)[decided ? "onceDecided" : "whileDeciding"];
   return level === "open" ? "all" : level === "partly" ? "count" : "nothing";
 }
+/**
+ * Connecting groups (#484 step 9). Each side records its own word, by the other
+ * group's id; two groups are connected only while both say so. An admin of
+ * each side records it (a vote on it is not built), latest `at` wins.
+ */
+export interface GroupLink { name: string; on: boolean; at: number }
+export function isGroupLink(v: unknown): v is GroupLink {
+  const o = v as GroupLink | null;
+  return !!o && typeof o === "object" && typeof o.name === "string" && o.name.length <= 128 &&
+    typeof o.on === "boolean" && typeof o.at === "number" && Number.isFinite(o.at);
+}
+export function mergeLink(g: Group, otherId: string, link: GroupLink): boolean {
+  const cur = g.links?.[otherId];
+  if (cur && cur.at >= link.at) return false;
+  (g.links ??= {})[otherId] = { name: link.name, on: link.on, at: link.at };
+  return true;
+}
+export function connected(a: Group, b: Group): boolean {
+  return a.id !== b.id && a.links?.[b.id]?.on === true && b.links?.[a.id]?.on === true;
+}
+
+/**
+ * A decision one group released to a connected group. What it carries is the
+ * sending group's choice, by its openness once decided: `open` sends the whole
+ * record (the ballots and the weights they were counted with); `partly` and
+ * `closed` ("nothing, until released") send the result and the count. A release
+ * cannot be taken back from those who already have it.
+ */
+export interface Release {
+  from: string; fromName: string; to: string;
+  issueId: string; title: string;
+  winners: string[]; count: number;
+  record?: { ballots: Record<string, string[]>; weights: Record<string, number> };
+  by: string; at: number;
+}
+export function isRelease(v: unknown): v is Release {
+  const r = v as Release | null;
+  return !!r && typeof r === "object" && typeof r.from === "string" && typeof r.to === "string" &&
+    typeof r.fromName === "string" && typeof r.issueId === "string" && typeof r.title === "string" &&
+    r.title.length <= 300 && Array.isArray(r.winners) && r.winners.every((w) => typeof w === "string") &&
+    typeof r.count === "number" && Number.isFinite(r.count) && typeof r.by === "string" &&
+    typeof r.at === "number" && Number.isFinite(r.at) &&
+    (r.record === undefined || (!!r.record && typeof r.record === "object" &&
+      typeof r.record.ballots === "object" && typeof r.record.weights === "object"));
+}
+/** What releasing a closed question sends, by the group's openness once decided. */
+export function releasePayload(
+  g: Group, issue: Issue, closed: { winners: string[]; count: number; ballots: Record<string, string[]>; weights: Record<string, number> },
+  to: Group, by: string, at: number,
+): Release {
+  const whole = (issue.openness ?? OPEN).onceDecided === "open";
+  return {
+    from: g.id, fromName: g.name, to: to.id, issueId: issue.id, title: issue.title,
+    winners: [...closed.winners], count: closed.count,
+    ...(whole ? { record: { ballots: closed.ballots, weights: closed.weights } } : {}),
+    by, at,
+  };
+}
+const RECEIVED_MAX = 50;
+/** Keep one release per (sending group, question), the latest; at most RECEIVED_MAX. */
+export function mergeRelease(g: Group, r: Release): boolean {
+  const list = g.received ?? [];
+  const i = list.findIndex((x) => x.from === r.from && x.issueId === r.issueId);
+  if (i >= 0 && list[i].at >= r.at) return false;
+  const next = i >= 0 ? list.filter((_, k) => k !== i) : [...list];
+  next.push(r);
+  g.received = next.sort((a, b) => a.at - b.at).slice(-RECEIVED_MAX);
+  return true;
+}
+
 /** Whether a question's ballots may be published on a public chain: only when it is open both ways. */
 export function chainPublishable(o: GroupOpenness | undefined): boolean {
   const x = o ?? OPEN;
@@ -332,6 +402,10 @@ export interface Group {
   ruleChange?: RuleChange;
   /** How open the group is to non-members; absent = open. See GroupOpenness. */
   openness?: GroupOpenness;
+  /** What this group says about connecting to other groups (#484 step 9), by their id. */
+  links?: Record<string, GroupLink>;
+  /** Decisions other groups have released to this one, newest last. See Release. */
+  received?: Release[];
   // Optional `/note` currencies the group uses: a treasury (group funds) and a
   // kudos (reputation) currency. The admin declares them; balances are bearer
   // notes held privately by each member.

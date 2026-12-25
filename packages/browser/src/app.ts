@@ -42,7 +42,7 @@ import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from ".
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
          rekeyMember, memberKeyFor, countedByFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
-         ruleChangeMode, mayChangeRule, mergeRuleChange, opennessOf, mergeOpenness, isGroupOpenness, shownTo, chainPublishable, type Openness, type GroupOpenness, type Shown, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
+         ruleChangeMode, mayChangeRule, mergeRuleChange, opennessOf, mergeOpenness, isGroupOpenness, isGroupLink, mergeLink, connected, isRelease, releasePayload, mergeRelease, type Release, shownTo, chainPublishable, type Openness, type GroupOpenness, type Shown, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
          type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
@@ -5552,6 +5552,51 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         if (discredited.size) sys("  (⚠ discredited = censured for undeserved trust; their vouchers were slashed)");
         for (const i of g.issues) sys(`  ▸ ${i.title} — ${issueResultText(g, i)}`);
         showGroupCard(g);
+        break;
+      }
+      if (gsub === "connect" || gsub === "disconnect") {
+        // /gov connect <group> — this group's side of a connection (#484 step 9).
+        // Connected only while both groups say so; an admin of each records it.
+        const other = findGroup(grest.trim());
+        if (!other || other.id === g.id) { sys(`usage: /gov ${gsub} <another group in this room>`); break; }
+        if (!isAdmin(g, meId, meAnchor)) { sys(`only an admin of ${g.name} records its connections`); break; }
+        const link = { name: other.name.slice(0, 128), on: gsub === "connect", at: Date.now() };
+        mergeLink(g, other.id, link);
+        saveGroups(); renderGroups(); refreshGroupCard(g);
+        signedBroadcast({ kind: "group-meta", groupId: g.id, link: { to: other.id, ...link } });
+        if (gsub === "disconnect") { sys(`🔗 ${g.name} is no longer connected to ${other.name}. Decisions already released stay with them.`); break; }
+        sys(connected(g, other)
+          ? `🔗 ${g.name} and ${other.name} are connected. An admin can now /gov release <issue> to ${other.name}.`
+          : `🔗 ${g.name} offers to connect with ${other.name}. They are connected once an admin of ${other.name} runs /gov connect ${g.name}.`);
+        break;
+      }
+      if (gsub === "release") {
+        // /gov release <issue> to <group> [confirm] — send one closed decision to a
+        // connected group (#484 step 9). The first run is the preview.
+        const m = /^(.*?)\s+to\s+(.+?)(\s+confirm)?$/i.exec(grest.trim());
+        if (!m) { sys("usage: /gov release <issue> to <connected group> — shows what would be sent; add confirm to send it"); break; }
+        const want = m[1].trim().toLowerCase();
+        const iss = g.issues.find((i) => i.id.toLowerCase().startsWith(want) || i.title.toLowerCase().includes(want));
+        const other = findGroup(m[2].trim());
+        if (!iss) { sys(`no issue matching “${m[1].trim()}” in ${g.name}`); break; }
+        if (!other || !connected(g, other)) { sys(`${g.name} isn't connected to ${m[2].trim()} — both groups' admins run /gov connect`); break; }
+        if (!isAdmin(g, meId, meAnchor)) { sys(`a release speaks for ${g.name}, so an admin sends it`); break; }
+        const poll = iss.pollId ? pollStore.get(iss.pollId) : undefined;
+        if (!poll || poll.status !== "closed" || !poll.result || !poll.groupWeights) { sys(`“${iss.title}” isn't decided yet — release it once its vote closes`); break; }
+        const r = releasePayload(g, iss, { winners: poll.result.winners.map((w) => poll.options.find((o) => o.id === w)?.text ?? w),
+          count: poll.result.totalBallots, ballots: poll.ballots, weights: poll.groupWeights }, other, govLabel(), Date.now());
+        if (!m[3]) {
+          sys(`Preview — releasing “${iss.title}” from ${g.name} to ${other.name} would send:`);
+          sys(`  the result: ${r.winners.join(", ") || "no winner"} · ${r.count} vote${r.count === 1 ? "" : "s"}`);
+          sys(r.record ? `  the whole record: each member's ballot and the weights it was counted with (${g.name} is open once decided)`
+                       : `  not the ballots: ${g.name} shows only the result and the count once decided`);
+          sys(`  to everyone in ${other.name}. It can't be taken back from those who have it. To send it: /gov release ${m[1].trim()} to ${other.name} confirm`);
+          break;
+        }
+        mergeRelease(other, r);
+        saveGroups(); renderGroups(); refreshGroupCard(other);
+        signedBroadcast({ kind: "group-release", release: r });
+        sys(`📤 released “${iss.title}” to ${other.name}`);
         break;
       }
       if (gsub === "openness" || gsub === "open") {
@@ -11408,6 +11453,12 @@ async function connect(): Promise<void> {
           if (!senderAdmin) { if (ruled) { saveGroups(); renderGroups(); refreshGroupCard(g); } return; }    // only admins set the rest
           if (typeof d.treasury === "string") g.treasury = d.treasury;
           if (typeof d.kudos === "string") g.kudos = d.kudos;
+          const lk = d.link as Record<string, unknown> | undefined;
+          if (lk && typeof lk.to === "string" && isGroupLink(lk) && lk.to !== g.id && mergeLink(g, lk.to, lk)) {
+            const other = groupStore.get(lk.to);
+            addMessage("", `🔗 ${g.name} ${lk.on ? (other && connected(g, other) ? `and ${other.name} are connected` : `offers to connect with ${lk.name}`) : `is no longer connected to ${lk.name}`}`, "system");
+            if (other) refreshGroupCard(other);
+          }
           if (isGroupOpenness(d.openness) && ruleChangeMode(g) === "admin" && mergeOpenness(g, d.openness)) {
             addMessage("", `🏛 ${g.name} is now open to non-members: ${opennessText(opennessOf(g))} (recorded by ${peerLabel(from)})`, "system");
           }
@@ -11420,6 +11471,20 @@ async function connect(): Promise<void> {
         // A member's own REV address — the id the on-chain contracts key by.
         // Self-signed only: nobody publishes somebody else's chain identity,
         // and a wrong one would silently misdirect a delegation.
+        // A decision released by an admin of a group to a group it is connected to (#484 step 9).
+        if (d.kind === "group-release") {
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          const r = d.release;
+          if (!isRelease(r)) return;
+          const src = groupStore.get(r.from), dst = groupStore.get(r.to);
+          if (!src || !dst || !connected(src, dst) || !isAdmin(src, from, dyncapChains.get(from)?.anchor)) return;
+          if (mergeRelease(dst, r)) {
+            saveGroups(); renderGroups(); refreshGroupCard(dst);
+            if (isMember(dst, myPeerId(), dyncapState?.anchor)) addMessage("", `📥 ${src.name} released “${r.title}” to ${dst.name}: ${r.winners.join(", ") || "no winner"} (${r.count} vote${r.count === 1 ? "" : "s"})`, "system");
+          }
+          return;
+        }
         if (d.kind === "gov-chain") {
           const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
@@ -12907,6 +12972,10 @@ function mergeGroupFromSync(raw: unknown): boolean {
   if (isVoteWeights(vw) && (isNew || ruleChangeMode(existing) === "admin" ||
       ruleDecision(existing, "weights", vw.byIssue) === vw.rule) && mergeVoteWeights(existing, vw)) changed = true;
   if (isGroupOpenness(r.openness) && (isNew || ruleChangeMode(existing) === "admin") && mergeOpenness(existing, r.openness)) changed = true;
+  if (r.links && typeof r.links === "object") {
+    for (const [to, l] of Object.entries(r.links as Record<string, unknown>)) if (to !== existing.id && isGroupLink(l) && mergeLink(existing, to, l)) changed = true;
+  }
+  if (Array.isArray(r.received)) for (const rel of r.received) if (isRelease(rel) && rel.to === existing.id && mergeRelease(existing, rel)) changed = true;
   if (pinVoteWeights(existing)) changed = true;
   return changed;
 }
@@ -15254,6 +15323,30 @@ const OPENNESS_WORDS: Record<Openness, [string, string]> = {
 function opennessText(o: GroupOpenness): string {
   return `while deciding, ${OPENNESS_WORDS[o.whileDeciding][0]}; once decided, ${OPENNESS_WORDS[o.onceDecided][1]}`;
 }
+/** "connected with A, B · offered to C · C offers to connect" */
+function connectionsText(g: Group): string {
+  const conn: string[] = [], offered: string[] = [], asking: string[] = [];
+  for (const [id, l] of Object.entries(g.links ?? {})) {
+    const o = groupStore.get(id);
+    if (!l.on) continue;
+    if (o && connected(g, o)) conn.push(o.name); else offered.push(l.name);
+  }
+  for (const o of groupStore.values()) if (o.id !== g.id && o.links?.[g.id]?.on && !g.links?.[o.id]?.on) asking.push(o.name);
+  return [conn.length ? `connected with ${conn.join(", ")}` : "", offered.length ? `offered to ${offered.join(", ")}` : "",
+    asking.length ? `${asking.join(", ")} offer${asking.length === 1 ? "s" : ""} to connect (/gov connect <name>)` : ""].filter(Boolean).join(" · ");
+}
+/**
+ * A received decision, with what it would weigh here (#484, Jim: a group is
+ * rated like anyone, by people outside it). Your view of the sending group —
+ * which leaves out its own members' ratings — gives its level L; where this
+ * group counts by trust that decision would weigh 1 + L, otherwise 1. Shown,
+ * not counted: a released decision is information, not a ballot (step 10).
+ */
+function releaseLine(g: Group, r: Release): string {
+  const level = myView().get(subjectKey({ kind: "group", id: r.from }))?.level ?? 0;
+  const weigh = voteWeightRule(g).rule === "trust" ? `would weigh 1 + ${level} = ${1 + level} here (by trust; your view of ${r.fromName})` : "would weigh 1 here (one member, one vote)";
+  return `${r.fromName}: “${r.title}” — ${r.winners.join(", ") || "no winner"} · ${r.count} vote${r.count === 1 ? "" : "s"}${r.record ? " · whole record" : ""} · ${weigh}`;
+}
 /** What the setting does and doesn't do — said wherever it is set or shown. */
 const OPENNESS_LIMIT = "Members always see everything. This decides what non-members are shown and what goes on a public chain; every browser in this room still receives the votes, so for votes nobody else can read use sealed ballots.";
 /** How much of a group poll this viewer is shown (#484 step 8). */
@@ -15590,6 +15683,13 @@ function buildGroupCard(g: Group): HTMLElement {
     const mode = ruleChangeMode(g);
     vn.textContent = `votes count ${voteRuleSummary(g)} · ${ruleChangeText(mode)} · non-members see: ${opennessText(opennessOf(g))}`;
     card.appendChild(vn);
+    const links = connectionsText(g);
+    if (links) { const ln = document.createElement("div"); ln.className = "poll-you"; ln.textContent = links; card.appendChild(ln); }
+    for (const r of [...(g.received ?? [])].reverse().slice(0, 5)) {
+      const rn = document.createElement("div"); rn.className = "poll-you";
+      rn.textContent = `📥 ${releaseLine(g, r)}`;
+      card.appendChild(rn);
+    }
     const direct = admin && mode === "admin";
     if (!direct && member) {
       const b = document.createElement("button"); b.className = "poll-ctlbtn";

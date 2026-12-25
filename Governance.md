@@ -129,6 +129,21 @@ any question that wasn't open both ways (`chainPublishable`). For votes nobody e
 [docs/secret-ballots.md](docs/secret-ballots.md) is the sealed mode. Releasing a decision to
 connected groups is step 9.
 
+**Connecting groups and releasing a decision** (#484 step 9). **`/gov connect <group>`** records
+this group's side (`Group.links`, by the other group's id, admin-recorded on `group-meta`); two groups
+are connected only while both say so, and either can `/gov disconnect`. **`/gov release <issue> to
+<group>`** first shows a preview (what will be sent, to whom, and that it can't be taken back); adding
+`confirm` sends it as a signed `group-release`, accepted only from an admin of the sending group while
+the two are connected, and kept on the receiving group (`Group.received`, one per question, the
+latest). What it carries is the sending group's own choice: the whole record (ballots and the weights
+they were counted with) if it is open once decided, otherwise the result and the count. A release
+speaks for the group, so an admin sends it; approval by a group vote is not built yet. The receiving
+card shows each release with what it **would weigh there**: a group is rated like anyone, by people
+outside it, so your view of the sending group (which leaves out its own members' ratings) gives its
+level L, and a group that counts by trust would weigh it 1 + L, one that counts equally 1. It is shown,
+not counted: turning a release into a linked ballot is step 10. Groups connect within a room; the room
+bridge (`bridge.mjs --gov`) relays `group-release` between rooms.
+
 **Counts hidden until you vote, an option for trials** (#484): votes are transparent by default,
 and a group's running votes are shown to everyone (Jim, 25 December). Hiding them is an opt-in
 for trials, never the default: ending `/poll new`, `/gov vote` or `/gov rate` with

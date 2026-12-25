@@ -244,6 +244,25 @@ function takeOpenness(g, v) {
   g.openness = { whileDeciding: v.whileDeciding, onceDecided: v.onceDecided, at: v.at };
   return true;
 }
+// Connections and released decisions (#484 step 9): latest `at` per link; one
+// release per (sending group, question), the latest, at most 50.
+function takeLink(g, to, l) {
+  if (!l || typeof to !== "string" || to === g.id || typeof l.name !== "string" || typeof l.on !== "boolean" || typeof l.at !== "number") return false;
+  if (g.links?.[to] && g.links[to].at >= l.at) return false;
+  (g.links ??= {})[to] = { name: l.name.slice(0, 128), on: l.on, at: l.at };
+  return true;
+}
+function takeRelease(g, r) {
+  if (!r || r.to !== g.id || typeof r.from !== "string" || typeof r.issueId !== "string" || typeof r.at !== "number") return false;
+  const list = g.received ?? [];
+  const i = list.findIndex((x) => x.from === r.from && x.issueId === r.issueId);
+  if (i >= 0 && list[i].at >= r.at) return false;
+  const next = i >= 0 ? list.filter((_, k) => k !== i) : [...list];
+  next.push(r);
+  g.received = next.sort((a, b) => a.at - b.at).slice(-50);
+  return true;
+}
+const linked = (a, b) => a.links?.[b.id]?.on === true && b.links?.[a.id]?.on === true;
 function mergeGroup(raw) {
   if (!raw || typeof raw !== "object") return false;
   const id = String(raw.id ?? ""); if (!id || retracted.has("group:" + id)) return false;
@@ -289,6 +308,8 @@ function mergeGroup(raw) {
   if (takeVoteWeights(ex, raw.voteWeights)) changed = true;
   if (takeRuleChange(ex, raw.ruleChange)) changed = true;
   if (takeOpenness(ex, raw.openness)) changed = true;
+  for (const [to, l] of Object.entries(raw.links && typeof raw.links === "object" ? raw.links : {})) if (takeLink(ex, to, l)) changed = true;
+  for (const r of Array.isArray(raw.received) ? raw.received : []) if (takeRelease(ex, r)) changed = true;
   // Members' encrypted identity vaults (handle -> record). LWW by `at`, same-anchor
   // overwrite only (squat-proof). Ciphertext only — the daemon can't decrypt it.
   for (const [h, v] of Object.entries((raw.vaults && typeof raw.vaults === "object") ? raw.vaults : {})) {
@@ -412,6 +433,11 @@ function applyEnvelope(from, d, silent = false) {
       else g.members[pid] = { peerId: pid, role: d.role === "admin" ? "admin" : "member", label: String(d.label ?? pid.slice(0, 8)), at: 0 };
       persistGroups(); break;
     }
+    case "group-release": {
+      const r = d.release; const src = groups.get(String(r?.from ?? "")), dst = groups.get(String(r?.to ?? ""));
+      if (src && dst && linked(src, dst) && groupIsAdmin(src, from) && takeRelease(dst, r)) persistGroups();
+      break;
+    }
     case "group-meta": {
       const g = groups.get(String(d.groupId ?? "")); if (!g) break;
       const admin = groupIsAdmin(g, from);
@@ -423,6 +449,7 @@ function applyEnvelope(from, d, silent = false) {
       if (typeof d.treasury === "string") g.treasury = d.treasury;
       if (typeof d.kudos === "string") g.kudos = d.kudos;
       if (g.ruleChange?.mode !== "vote") takeOpenness(g, d.openness);
+      if (d.link) takeLink(g, d.link.to, d.link);
       persistGroups(); break;
     }
     case "gov-delegate": {
