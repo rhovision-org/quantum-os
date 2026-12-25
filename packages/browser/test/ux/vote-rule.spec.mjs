@@ -130,3 +130,50 @@ test("connect two groups and release a decision, with a preview first", async ({
     await a.context.close();
   }
 });
+
+test("a vote delegated to a connected group comes back as one linked ballot", async ({ browser }) => {
+  const a = await openUser(browser);
+  const groups = () => a.page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith("qos-groups-"));
+    const raw = JSON.parse(localStorage.getItem(k) ?? "{}");
+    return Object.values(raw.data ?? raw);
+  });
+  const polls = () => a.page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith("qos-polls-"));
+    const raw = JSON.parse(localStorage.getItem(k) ?? "{}");
+    return Object.values(raw.data?.polls ?? raw.polls ?? raw.data ?? raw);
+  });
+  try {
+    await connectSolo(a.page, "Alice");
+    await run(a.page, "/gov new Elm");
+    await run(a.page, "/gov new Oak");
+    await run(a.page, "/gov connect Elm");
+    await run(a.page, "/gov delegate Elm");                // off by default
+    await expect(a.page.locator("#messages")).toContainText("doesn't count votes delegated outside");
+    await run(a.page, "/gov outside on");
+    await run(a.page, "/gov show Elm");
+    await run(a.page, "/gov connect Oak");
+    await run(a.page, "/gov show Oak");
+    await run(a.page, "/gov delegate Elm for 7 days");
+    await run(a.page, "/gov vote Paint the door? | red, blue");
+    await run(a.page, "/gov ask Paint to Elm");
+    await expect(a.page.locator("#messages")).toContainText("asked Elm to decide");
+    await run(a.page, "/gov show Elm");
+    await run(a.page, "/gov answer Paint");
+    const elm = (await groups()).find((g) => g.name === "Elm");
+    const elmPoll = elm.issues.find((i) => i.askedBy).pollId;
+    await run(a.page, `/poll vote ${elmPoll} blue`);
+    await run(a.page, `/poll close ${elmPoll}`);
+    await run(a.page, "/gov release Paint to Oak confirm");
+    const oak = (await groups()).find((g) => g.name === "Oak");
+    expect(oak.received[0].forIssue).toBe(oak.issues[0].id);
+    await run(a.page, `/poll close ${oak.issues[0].pollId}`);
+    await expect.poll(async () => {
+      const p = (await polls()).find((x) => x.id === oak.issues[0].pollId);
+      return p && [p.status, p.countedBy, Object.keys(p.ballots), p.groupWeights[`group:${elm.id}`]];
+    }).toEqual(["closed", "delegated", [`group:${elm.id}`], 1]);
+    expect(a.errors).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});

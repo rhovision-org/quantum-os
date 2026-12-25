@@ -78,6 +78,8 @@ export interface PollCloseEvent {
   actor: string;
   groupWeights?: Record<string, number>;
   countedBy?: CountedBy;
+  /** Linked ballots frozen at closure (#484 step 10): voter `group:<id>` -> choices. */
+  linkedBallots?: Record<string, string[]>;
 }
 
 export interface PollSyncEvent {
@@ -499,6 +501,19 @@ function lockEvent(state: PollDomainState, event: PollLockEvent): PollDecision {
   };
 }
 
+/** Only `group:` voters a peer can't be, only this poll's options, never replacing a ballot. */
+function cleanLinkedBallots(raw: unknown, poll: Poll): Record<string, string[]> {
+  if (!isObject(raw)) return {};
+  const ids = new Set(poll.options.map((o) => o.id));
+  const out: Record<string, string[]> = {};
+  for (const [voter, choices] of Object.entries(raw).slice(0, 20)) {
+    if (!voter.startsWith("group:") || voter.length > 200 || poll.ballots[voter] || !Array.isArray(choices)) continue;
+    const c = [...new Set(choices.filter((x): x is string => typeof x === "string" && ids.has(x)))];
+    if (c.length) out[voter] = c;
+  }
+  return out;
+}
+
 function closeEvent(state: PollDomainState, event: PollCloseEvent): PollDecision {
   const pollId = String(event.pollId ?? "");
   const poll = state.polls[pollId];
@@ -510,12 +525,15 @@ function closeEvent(state: PollDomainState, event: PollCloseEvent): PollDecision
   next.status = "closed";
   if (weights !== undefined) next.groupWeights = weights;
   if (weights !== undefined && isCountedBy(event.countedBy)) next.countedBy = event.countedBy;
+  const linked = weights !== undefined ? cleanLinkedBallots(event.linkedBallots, next) : {};
+  if (Object.keys(linked).length) next.ballots = sortedRecord({ ...next.ballots, ...linked });
   next.result = tally(next, next.groupWeights);
   const effects: PollEffect[] = [];
   if (event.source === "local") {
     effects.push({
       kind: "broadcast",
       payload: { kind: "poll-close", pollId, ...(weights !== undefined ? { groupWeights: weights } : {}),
+        ...(Object.keys(linked).length ? { linkedBallots: linked } : {}),
         ...(next.countedBy ? { countedBy: next.countedBy } : {}) },
     });
   }

@@ -144,6 +144,24 @@ level L, and a group that counts by trust would weigh it 1 + L, one that counts 
 not counted: turning a release into a linked ballot is step 10. Groups connect within a room; the room
 bridge (`bridge.mjs --gov`) relays `group-release` between rooms.
 
+**Delegating a decision outside the group** (#484 step 10). Off unless the group turns it on:
+**`/gov outside on`** (an admin, or a vote where the group changes rules only by vote). A member then
+runs **`/gov delegate <connected group> [on <issue>] [for <days>]`**: their vote goes to that group's
+own decision, for every question or one, until the end date, and **`/gov undelegate`** takes it back.
+A member asks the other group with **`/gov ask <issue> to <group>`**; a member there opens the vote
+with **`/gov answer <question>`**, it decides its own way, and an admin releases the answer
+(`/gov release`, which now carries the question it answers). Back in the asking group the answer is
+**one linked ballot** (voter `group:<id>`), frozen into the record when the vote closes and counted as
+**[D] Delegated**. A question opened with `members-only` refuses it.
+
+It is counted once, by construction: a member who votes directly is counted by that ballot, never also
+through the other group; there is one linked ballot per answering group per question, its latest
+release; the linked ballot carries only the weight of the members whose votes landed on it, and the
+group adds none of its own, because it isn't a member and a viewer's rating of it differs between
+browsers, which a count must not; and a question one group asked can't be asked onward, so no answer
+returns through a chain or a cycle. Where a member has both, the more specific delegation wins (one
+question over standing), and at the same scope the later one.
+
 **Counts hidden until you vote, an option for trials** (#484): votes are transparent by default,
 and a group's running votes are shown to everyone (Jim, 25 December). Hiding them is an opt-in
 for trials, never the default: ending `/poll new`, `/gov vote` or `/gov rate` with

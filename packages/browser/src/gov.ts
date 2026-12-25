@@ -66,6 +66,10 @@ export interface Issue {
   ratingMethod?: RatingMethod;
   /** How open the group was when this was asked, fixed at open (#484 step 8). Absent = open. */
   openness?: GroupOpenness;
+  /** Kept for the group's members (#484 step 10): no vote delegated outside counts on it. */
+  membersOnly?: true;
+  /** Another group asked this one to decide it, and its answer goes back there (#484 step 10). */
+  askedBy?: { group: string; groupName: string; issueId: string };
 }
 
 /**
@@ -142,6 +146,8 @@ export interface Release {
   winners: string[]; count: number;
   record?: { ballots: Record<string, string[]>; weights: Record<string, number> };
   by: string; at: number;
+  /** The question in the receiving group this answers, when that group asked (#484 step 10). */
+  forIssue?: string;
 }
 export function isRelease(v: unknown): v is Release {
   const r = v as Release | null;
@@ -151,7 +157,8 @@ export function isRelease(v: unknown): v is Release {
     typeof r.count === "number" && Number.isFinite(r.count) && typeof r.by === "string" &&
     typeof r.at === "number" && Number.isFinite(r.at) &&
     (r.record === undefined || (!!r.record && typeof r.record === "object" &&
-      typeof r.record.ballots === "object" && typeof r.record.weights === "object"));
+      typeof r.record.ballots === "object" && typeof r.record.weights === "object")) &&
+    (r.forIssue === undefined || typeof r.forIssue === "string");
 }
 /** What releasing a closed question sends, by the group's openness once decided. */
 export function releasePayload(
@@ -163,6 +170,7 @@ export function releasePayload(
     from: g.id, fromName: g.name, to: to.id, issueId: issue.id, title: issue.title,
     winners: [...closed.winners], count: closed.count,
     ...(whole ? { record: { ballots: closed.ballots, weights: closed.weights } } : {}),
+    ...(issue.askedBy && issue.askedBy.group === to.id ? { forIssue: issue.askedBy.issueId } : {}),
     by, at,
   };
 }
@@ -176,6 +184,120 @@ export function mergeRelease(g: Group, r: Release): boolean {
   next.push(r);
   g.received = next.sort((a, b) => a.at - b.at).slice(-RECEIVED_MAX);
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Delegating a decision outside the group (#484 step 10)
+//
+// A member of group A may delegate their vote to a connected group B, for every
+// question or one, until an end date, and take it back at any time. A asks B
+// the question; B decides it its own way and releases the answer; in A it is
+// one linked ballot, voter `group:<B>`, carrying exactly the weight of the A
+// members whose votes landed on it. Off unless A turns it on.
+//
+// Counted once, by construction:
+//   1. a member who votes in A directly is counted by that ballot, never also
+//      through B (the override every delegation already has);
+//   2. one linked ballot per sending group per question, its latest release;
+//   3. the linked ballot carries only the delegators' own weights; the group is
+//      not a member, so it adds none of its own (a viewer's rating of B differs
+//      from browser to browser, and a count must not);
+//   4. a question asked by another group can't be asked onward, so no answer
+//      returns through a chain or a cycle.
+// ---------------------------------------------------------------------------
+export interface OutsideDelegation { group: string; groupName: string; at: number; until?: number; fromAdmission?: string }
+export function isOutsideDelegation(v: unknown): v is OutsideDelegation {
+  const o = v as OutsideDelegation | null;
+  return !!o && typeof o === "object" && typeof o.group === "string" && typeof o.groupName === "string" &&
+    o.groupName.length <= 128 && typeof o.at === "number" && Number.isFinite(o.at) &&
+    (o.until === undefined || (typeof o.until === "number" && Number.isFinite(o.until)));
+}
+export interface Ask {
+  from: string; fromName: string; to: string; issueId: string; title: string;
+  options: string[]; method: "approval" | "ranked"; by: string; at: number;
+}
+export function isAsk(v: unknown): v is Ask {
+  const a = v as Ask | null;
+  return !!a && typeof a === "object" && typeof a.from === "string" && typeof a.fromName === "string" &&
+    typeof a.to === "string" && typeof a.issueId === "string" && typeof a.title === "string" && a.title.length <= 300 &&
+    Array.isArray(a.options) && a.options.length <= 50 && a.options.every((o) => typeof o === "string" && o.length <= 300) &&
+    (a.method === "approval" || a.method === "ranked") && typeof a.by === "string" &&
+    typeof a.at === "number" && Number.isFinite(a.at);
+}
+/** One ask per (asking group, question), the latest; at most RECEIVED_MAX. */
+export function mergeAsk(g: Group, a: Ask): boolean {
+  const list = g.asked ?? [];
+  const i = list.findIndex((x) => x.from === a.from && x.issueId === a.issueId);
+  if (i >= 0 && list[i].at >= a.at) return false;
+  const next = i >= 0 ? list.filter((_, k) => k !== i) : [...list];
+  next.push(a);
+  g.asked = next.sort((x, y) => x.at - y.at).slice(-RECEIVED_MAX);
+  return true;
+}
+export const linkedVoter = (groupId: string): string => `group:${groupId}`;
+export const outsideOn = (g: Group): boolean => g.outside?.on === true;
+/** Set or clear (null) a member's outside delegation in one scope; latest `at` wins. */
+export function mergeOutsideDelegation(g: Group, member: string, scope: string, d: OutsideDelegation | null, at: number): boolean {
+  const rows = g.outsideDelegations?.[member] ?? {};
+  const cur = rows[scope];
+  if (cur && cur.at >= at) return false;
+  if (!d && !cur) return false;
+  const next = { ...rows };
+  if (d) next[scope] = d; else delete next[scope];
+  g.outsideDelegations ??= {};
+  if (Object.keys(next).length) g.outsideDelegations[member] = next; else delete g.outsideDelegations[member];
+  return true;
+}
+/** The connected group a member's vote on this question goes to, if any is in force at `now`. */
+export function outsideDelegateFor(g: Group, member: string, issueIdStr: string, now: number): OutsideDelegation | undefined {
+  const rows = g.outsideDelegations?.[member];
+  if (!rows) return undefined;
+  const live = (d: OutsideDelegation | undefined) => d && (d.until === undefined || d.until > now) ? d : undefined;
+  return live(rows[issueIdStr]) ?? live(rows["*"]);
+}
+/**
+ * The delegation map with outside delegations folded in (#484 step 10). The more
+ * specific wins (a question over standing); at the same scope, the later one.
+ */
+export function delegationMapWithOutside(g: Group, issueIdStr: string, now: number): Record<string, string> {
+  const out = delegationMapFor(g, issueIdStr);
+  if (!outsideOn(g)) return out;
+  for (const m of Object.keys(g.members)) {
+    const d = outsideDelegateFor(g, m, issueIdStr, now);
+    if (!d) continue;
+    const scopeOut = g.outsideDelegations?.[m]?.[issueIdStr] === d ? 1 : 0;
+    const inTopic = g.topicDelegations?.[issueIdStr]?.[m];
+    const inside = inTopic ?? g.delegations[m];
+    const scopeIn = inTopic ? 1 : 0;
+    if (!inside || scopeOut > scopeIn || (scopeOut === scopeIn && d.at >= inside.at)) out[m] = linkedVoter(d.group);
+  }
+  return out;
+}
+/** Why a release would not count as a linked ballot here, or null if it would. */
+export function linkRefusal(g: Group, issue: Issue | undefined, r: Release, src: Group | undefined): string | null {
+  if (!r.forIssue) return "not an answer to a question this group asked";
+  if (!issue) return "the question it answers isn't here";
+  if (!outsideOn(g)) return `${g.name} doesn't count votes delegated outside`;
+  if (issue.membersOnly) return "the question is kept for members";
+  if (!src || !connected(g, src)) return "the groups aren't connected";
+  return null;
+}
+/**
+ * The linked ballots for a question: one per connected group that answered it,
+ * its winners mapped onto this poll's options by their text (an answer naming
+ * no option here is not a ballot).
+ */
+export function linkedBallots(
+  g: Group, issue: Issue, options: { id: string; text: string }[], groups: (id: string) => Group | undefined,
+): Record<string, string[]> {
+  const norm = (t: string) => t.trim().toLowerCase();
+  const out: Record<string, string[]> = {};
+  for (const r of g.received ?? []) {
+    if (r.forIssue !== issue.id || r.to !== g.id || linkRefusal(g, issue, r, groups(r.from))) continue;
+    const ids = r.winners.map((w) => options.find((o) => norm(o.text) === norm(w))?.id).filter((x): x is string => !!x);
+    if (ids.length) out[linkedVoter(r.from)] = [...new Set(ids)];
+  }
+  return out;
 }
 
 /** Whether a question's ballots may be published on a public chain: only when it is open both ways. */
@@ -406,6 +528,12 @@ export interface Group {
   links?: Record<string, GroupLink>;
   /** Decisions other groups have released to this one, newest last. See Release. */
   received?: Release[];
+  /** Whether members may delegate a vote to a connected group (#484 step 10); absent = off. */
+  outside?: { on: boolean; at: number };
+  /** Members' votes delegated to connected groups: member -> scope ("*" or an issue id) -> delegation. */
+  outsideDelegations?: Record<string, Record<string, OutsideDelegation>>;
+  /** Questions connected groups asked this one to decide (#484 step 10), newest last. */
+  asked?: Ask[];
   // Optional `/note` currencies the group uses: a treasury (group funds) and a
   // kudos (reputation) currency. The admin declares them; balances are bearer
   // notes held privately by each member.
@@ -534,6 +662,7 @@ export function resolveWeights(
   delegations: Record<string, string>,
   directVoters: Set<string>,
   trustWeights: Record<string, number> = {},
+  outside: Set<string> = new Set(),   // linked ballots (#484 step 10): a landing, never a hop
 ): WeightResolution {
   const memberSet = new Set(members);
   const weightByVoter: Record<string, number> = {};
@@ -554,6 +683,10 @@ export function resolveWeights(
       if (seen.has(node)) break;                             // cycle, no direct voter
       seen.add(node);
       const next: string | undefined = delegations[node];
+      if (next !== undefined && outside.has(next)) {           // a linked ballot, if it was cast
+        if (directVoters.has(next)) landed = next;
+        break;
+      }
       if (next === undefined || !memberSet.has(next)) break; // dead-end (no / non-member delegate)
       node = next;
     }

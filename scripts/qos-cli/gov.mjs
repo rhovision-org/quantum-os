@@ -123,6 +123,9 @@ export function normalizeGroup(g) {
     ...(g.ruleChange ? { ruleChange: g.ruleChange } : {}),
     ...(g.openness ? { openness: g.openness } : {}),
     ...(g.links ? { links: g.links } : {}),
+    ...(g.outside ? { outside: g.outside } : {}),
+    ...(g.outsideDelegations ? { outsideDelegations: g.outsideDelegations } : {}),
+    ...(g.asked ? { asked: g.asked } : {}),
     ...(g.received ? { received: g.received } : {}),
   };
 }

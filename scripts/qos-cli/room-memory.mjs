@@ -262,6 +262,34 @@ function takeRelease(g, r) {
   g.received = next.sort((a, b) => a.at - b.at).slice(-50);
   return true;
 }
+// Step 10: outside delegations (member -> scope -> row, latest at) and asks (one per asking group + question).
+function takeOutsideDelegation(g, member, scope, row, at) {
+  if (!g.members?.[member] || typeof scope !== "string" || !scope || typeof at !== "number") return false;
+  if (row !== null && (!row || typeof row.group !== "string" || typeof row.groupName !== "string" || typeof row.at !== "number")) return false;
+  const rows = g.outsideDelegations?.[member] ?? {};
+  if (rows[scope] && rows[scope].at >= at) return false;
+  if (!row && !rows[scope]) return false;
+  const next = { ...rows };
+  if (row) next[scope] = row; else delete next[scope];
+  g.outsideDelegations ??= {};
+  if (Object.keys(next).length) g.outsideDelegations[member] = next; else delete g.outsideDelegations[member];
+  return true;
+}
+function takeAsk(g, a) {
+  if (!a || a.to !== g.id || typeof a.from !== "string" || typeof a.issueId !== "string" || typeof a.at !== "number" || !Array.isArray(a.options)) return false;
+  const list = g.asked ?? [];
+  const i = list.findIndex((x) => x.from === a.from && x.issueId === a.issueId);
+  if (i >= 0 && list[i].at >= a.at) return false;
+  const next = i >= 0 ? list.filter((_, k) => k !== i) : [...list];
+  next.push(a);
+  g.asked = next.sort((x, y) => x.at - y.at).slice(-50);
+  return true;
+}
+function takeOutside(g, o) {
+  if (!o || typeof o.on !== "boolean" || typeof o.at !== "number" || (g.outside && g.outside.at >= o.at)) return false;
+  g.outside = { on: o.on, at: o.at };
+  return true;
+}
 const linked = (a, b) => a.links?.[b.id]?.on === true && b.links?.[a.id]?.on === true;
 function mergeGroup(raw) {
   if (!raw || typeof raw !== "object") return false;
@@ -310,6 +338,11 @@ function mergeGroup(raw) {
   if (takeOpenness(ex, raw.openness)) changed = true;
   for (const [to, l] of Object.entries(raw.links && typeof raw.links === "object" ? raw.links : {})) if (takeLink(ex, to, l)) changed = true;
   for (const r of Array.isArray(raw.received) ? raw.received : []) if (takeRelease(ex, r)) changed = true;
+  if (ex.ruleChange?.mode !== "vote" && takeOutside(ex, raw.outside)) changed = true;
+  for (const [m, rows] of Object.entries(raw.outsideDelegations && typeof raw.outsideDelegations === "object" ? raw.outsideDelegations : {})) {
+    for (const [scope, row] of Object.entries(rows && typeof rows === "object" ? rows : {})) if (takeOutsideDelegation(ex, m, scope, row, row?.at)) changed = true;
+  }
+  for (const a of Array.isArray(raw.asked) ? raw.asked : []) if (takeAsk(ex, a)) changed = true;
   // Members' encrypted identity vaults (handle -> record). LWW by `at`, same-anchor
   // overwrite only (squat-proof). Ciphertext only — the daemon can't decrypt it.
   for (const [h, v] of Object.entries((raw.vaults && typeof raw.vaults === "object") ? raw.vaults : {})) {
@@ -438,6 +471,16 @@ function applyEnvelope(from, d, silent = false) {
       if (src && dst && linked(src, dst) && groupIsAdmin(src, from) && takeRelease(dst, r)) persistGroups();
       break;
     }
+    case "group-ask": {
+      const a = d.ask; const src = groups.get(String(a?.from ?? "")), dst = groups.get(String(a?.to ?? ""));
+      if (src && dst && linked(src, dst) && src.outside?.on && src.members?.[from] && takeAsk(dst, a)) persistGroups();
+      break;
+    }
+    case "gov-delegate-out": {
+      const g = groups.get(String(d.groupId ?? ""));
+      if (g && takeOutsideDelegation(g, from, String(d.scope ?? ""), d.delegation ?? null, d.at)) persistGroups();
+      break;
+    }
     case "group-meta": {
       const g = groups.get(String(d.groupId ?? "")); if (!g) break;
       const admin = groupIsAdmin(g, from);
@@ -450,6 +493,7 @@ function applyEnvelope(from, d, silent = false) {
       if (typeof d.kudos === "string") g.kudos = d.kudos;
       if (g.ruleChange?.mode !== "vote") takeOpenness(g, d.openness);
       if (d.link) takeLink(g, d.link.to, d.link);
+      if (g.ruleChange?.mode !== "vote") takeOutside(g, d.outside);
       persistGroups(); break;
     }
     case "gov-delegate": {
@@ -491,7 +535,8 @@ function applyEnvelope(from, d, silent = false) {
       const g = groups.get(String(d.groupId ?? "")); if (!g || !g.members?.[from]) break;
       const iss = d.issue; if (!iss || typeof iss !== "object" || !iss.title) break;
       const iid = String(iss.id ?? ""); if (!iid) break;
-      if (!(g.issues ??= []).find((x) => x.id === iid)) { g.issues.push({ id: iid, title: String(iss.title), by: String(iss.by ?? fromName), at: typeof iss.at === "number" ? iss.at : 0, status: iss.status === "closed" ? "closed" : "open", pollId: iss.pollId ? String(iss.pollId) : undefined }); persistGroups(); }
+      if (!(g.issues ??= []).find((x) => x.id === iid)) { g.issues.push({ id: iid, title: String(iss.title), by: String(iss.by ?? fromName), at: typeof iss.at === "number" ? iss.at : 0, status: iss.status === "closed" ? "closed" : "open", pollId: iss.pollId ? String(iss.pollId) : undefined,
+        ...(iss.membersOnly === true ? { membersOnly: true } : {}), ...(iss.askedBy && typeof iss.askedBy === "object" ? { askedBy: iss.askedBy } : {}) }); persistGroups(); }
       break;
     }
     case "group-vote": {
