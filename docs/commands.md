@@ -749,6 +749,16 @@ already gave with `/gov trust` come in by identity.
 | `/rate clear <target>` | Clear your rating; one you published here is withdrawn too. |
 | `/rate list` | Everything you rated, with your view of each. |
 
+**Bots that rate** (#484 step 11). A room agent publishes ratings only when its
+owner turns it on (`/agent rate on [agent]` from the owner's browser, or the
+agent's `--rate` flag; `/agent rate off` stops it), and every rating it sends
+carries its reason; a bot's rating with no reason is not heard. Today an agent
+rates each lemma against QLF's closure: 5 if it closes pairwise, 2 if it passes
+only the room's aggregate check, 1 if it doesn't close, each with the signed
+action. It counts in your view like anyone's, only as far as you trust the bot,
+and the reason shows in `/rate why`. `scripts/qos-cli/bot-ratings.mjs`,
+`rating.e2e.mjs`.
+
 The ☆ beside a person in the roster or a file in the library opens the same
 choices, at every Experience. `src/trust-view.ts`, `test/state/trust-view.test.mjs`.
 

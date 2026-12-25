@@ -159,6 +159,9 @@ jobs:
       - name: Owner tasks selftest
         run: node scripts/qos-cli/owner-tasks.mjs --selftest
 
+      - name: Bot ratings selftest
+        run: node scripts/qos-cli/bot-ratings.mjs --selftest
+
       - name: Person bot role selftest
         run: node scripts/qos-cli/agent-roles.selftest.mjs
 
