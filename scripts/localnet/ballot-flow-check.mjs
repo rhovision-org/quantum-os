@@ -92,15 +92,24 @@ const talliers = ["alice", "bob", "carol"];
 await write("open issue", key.alice, C.openIssueProgram(ISSUE, iid, "g", "Lunch", "approval", options, names.map((n) => addr[n])), has("opened"));
 check("start secret", has("secret-started")(await flow.alice.start(iid, talliers.map((n) => addr[n]), 2)));
 
-// Talliers announce keys (in the app, a dyncap-signed room envelope).
+// Talliers make keys; announcing them in the room is the app's job, the chain says which is theirs.
 const keys = Object.fromEntries(talliers.map((n) => [addr[n], flow[n].tallierKey(iid).publicKey]));
 let early;
-try { await flow.dave.vote(iid, ["Pizza"], { [addr.alice]: keys[addr.alice] }); } catch (e) { early = e.message; }
-check("vote refused until every tallier has a key", /no key yet/.test(early ?? ""), early);
+try { await flow.dave.vote(iid, ["Pizza"], keys); } catch (e) { early = e.message; }
+check("vote refused until every tallier records its key on chain", /not recorded a key on chain/.test(early ?? ""), early);
+for (const n of talliers) await flow[n].recordKey(iid);
+const twice = await write("a tallier cannot record a second key", key.alice, C.secretKeyProgram(ISSUE, iid, "e".repeat(64)), (v) => JSON.stringify(v).includes("gov-error"));
+const notTallier = await write("a non-tallier cannot record a key", key.dave, C.secretKeyProgram(ISSUE, iid, "e".repeat(64)), (v) => JSON.stringify(v).includes("gov-error"));
+// Someone announces a substitute key for alice; the vote uses only the one alice recorded.
+const { publicKey: impostor } = flow.dave.tallierKey("impostor-" + iid);
+let swapped;
+try { await flow.dave.vote(iid, ["Pizza"], { ...keys, [addr.alice]: impostor }); } catch (e) { swapped = e.message; }
+check("a key that does not match the chain is not used", /no key matching the chain/.test(swapped ?? ""), swapped);
+const withBoth = { ...keys, [addr.alice]: [impostor, keys[addr.alice]] };
 
 const choices = { alice: ["Pizza", "Salad"], bob: ["Salad"], carol: ["Salad", "Soup"], dave: [] };
 for (const n of names) {
-  const envs = await flow[n].vote(iid, choices[n], keys);
+  const envs = await flow[n].vote(iid, choices[n], n === "bob" ? withBoth : keys);
   for (const [j, t] of talliers.entries()) await flow[t].receive(envs[j]);
 }
 // dave changes his vote: a new commitment replaces the old one on chain.

@@ -31,16 +31,19 @@ export const BALLOT_HELP = [
   "/ballot — a secret ballot (experimental draft; shares are ML-KEM encrypted to each tallier)",
   "  /ballot use <rho:id:…>                  — the Issue/5 contract the ballots live in",
   "  /ballot start <issue> <t> <addr> <addr> … — opener: make an open, empty issue secret (t of the listed talliers)",
-  "  /ballot key <issue>                     — tallier: make your key for the issue and announce it",
+  "  /ballot key <issue>                     — tallier: make your key, record its fingerprint on chain, announce it",
   "  /ballot vote <issue> <choice>[, <choice>…] — commit on chain, send each tallier its share",
   "  /ballot tally <issue>                   — tallier: do the next tallying step (repeat until done)",
   "  /ballot result <issue>                  — anyone: the totals, rebuilt from the chain",
   "  /ballot status <issue>                  — committee, keys heard, commitments, posts",
-  "  Needs: every tallier online to receive shares before close. A tallier key heard in the room is",
-  "  trusted on first sight; two different keys for one tallier stop the vote.",
+  "  Needs: every tallier online to receive shares before close. A vote seals only to the key whose",
+  "  fingerprint that tallier recorded on chain; other keys heard in the room are ignored.",
 ];
 
-type HeardKeys = Record<string, Record<string, { publicKey: string; from: string; conflict?: boolean }>>;
+/** Keys heard per tallier: every distinct one, since the chain (not arrival order) says which is theirs. */
+type HeardKeys = Record<string, Record<string, { publicKeys?: string[]; publicKey?: string; from?: string }>>;
+const HEARD_MAX = 4;
+const candidates = (k?: { publicKeys?: string[]; publicKey?: string }): string[] => k?.publicKeys ?? (k?.publicKey ? [k.publicKey] : []);
 
 export function createBallotCommand(env: BallotEnv) {
   const contract = () => env.store.get(CONTRACT) as string | undefined;
@@ -78,16 +81,18 @@ export function createBallotCommand(env: BallotEnv) {
           if (!d) { say("that issue has no secret round"); return; }
           if (!d.talliers.includes(env.me)) { say("you are not a tallier on this issue"); return; }
           const { publicKey, announcement } = f.tallierKey(iid);
+          const fp = await keyFingerprint(publicKey);
+          const recorded = ((d.record.keys ?? {}) as Record<string, string>)[env.me as string];
+          if (recorded === undefined) await f.recordKey(iid);
+          else if (recorded !== fp) { say(`✗ the chain already records a different key for you on ${iid} (${recorded.slice(0, 16)}…); this browser's key cannot be used`); return; }
           env.broadcast({ ...announcement, issue: contract() });
-          say(`🔑 announced your tallier key for ${iid} (fingerprint ${(await keyFingerprint(publicKey)).slice(0, 16)}…)`);
+          say(`🔑 recorded your tallier key on chain and announced it for ${iid} (fingerprint ${fp.slice(0, 16)}…)`);
           return;
         }
         case "vote": {
           const choice = rest.slice(rest.indexOf(iid) + iid.length).split(",").map((s) => s.trim()).filter(Boolean);
           const keys = heard()[slot(iid)] ?? {};
-          const conflicts = Object.entries(keys).filter(([, k]) => k.conflict).map(([a]) => a);
-          if (conflicts.length) { say(`✗ two different keys were announced for ${conflicts.join(", ")} — ask them which is theirs before voting`); return; }
-          const envs = await f.vote(iid, choice, Object.fromEntries(Object.entries(keys).map(([a, k]) => [a, k.publicKey])));
+          const envs = await f.vote(iid, choice, Object.fromEntries(Object.entries(keys).map(([a, k]) => [a, candidates(k)])));
           for (const e of envs) env.broadcast({ kind: "ballot-share", envelope: e });
           say(`🗳 your secret ballot on ${iid} is committed, and its ${envs.length} shares are sent (each opens only for its tallier)`);
           return;
@@ -111,9 +116,11 @@ export function createBallotCommand(env: BallotEnv) {
           const keys = heard()[slot(iid)] ?? {};
           say(`🔒 ${iid}: ${d.status}, ${d.committee.t} of ${d.committee.n} talliers, ${Object.keys(d.record.commits).length} committed`);
           for (const a of d.talliers) {
-            const k = keys[a];
+            const onChain = (d.record.keys ?? {})[a] as string | undefined;
+            let match = false;
+            for (const pk of candidates(keys[a])) if (onChain && await keyFingerprint(pk) === onChain) match = true;
             const posts = Object.keys(d.record.posts?.[a] ?? {}).join(", ") || "none";
-            say(`  ${a.slice(0, 12)}… key ${k ? (k.conflict ? "⚠ conflicting" : "heard") : "not heard"} · posted ${posts}`);
+            say(`  ${a.slice(0, 12)}… key ${!onChain ? "not on chain" : match ? "on chain, heard" : "on chain, not heard"} · posted ${posts}`);
           }
           return;
         }
@@ -129,9 +136,8 @@ export function createBallotCommand(env: BallotEnv) {
       if (!iid || !tallier || !/^[0-9a-f]{2368}$/.test(pk) || d.issue !== contract()) return;
       const all = heard();
       const s = (all[slot(iid)] ??= {});
-      const prev = s[tallier];
-      if (prev && prev.publicKey !== pk) { prev.conflict = true; env.say(`⚠ a second, different tallier key for ${tallier.slice(0, 12)}… on ${iid} — voting on it is stopped`); }
-      else if (!prev) s[tallier] = { publicKey: pk, from };
+      const list = candidates(s[tallier]);
+      if (!list.includes(pk) && list.length < HEARD_MAX) s[tallier] = { publicKeys: [...list, pk], from };
       env.store.set(KEYS, all);
       return;
     }

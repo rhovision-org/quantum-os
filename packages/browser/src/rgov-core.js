@@ -1191,7 +1191,10 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
   // check the sums: anyone does that with secret-ballot.js openTotals. Opt-in
   // per issue, opener-only, before the first ballot; it cannot be undone, so
   // an issue never mixes open and secret ballots. The roll stays open.
-  // Tallier j of the committee list holds the shares at x = j + 1.
+  // Tallier j of the committee list holds the shares at x = j + 1. Each
+  // tallier records the SHA-256 fingerprint of its share-delivery key itself
+  // (key, once, while open), so the key is bound to the tallier's own
+  // derived address rather than to whoever announced it in a room.
   contract councilSecret(@me, @iid, @action, @args, @i, ret) = {
     let @r <- i.getOrElse("secret", {}) in {
       match [action, args] {
@@ -1207,6 +1210,18 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
                 "options": i.get("options"), "commits": {}, "posts": {}}), ("secret-started", iid)))
             }
             _ => { ret!((i, ("gov-error", "only the opener can make an empty issue secret, with t >= 2 of at most 32 distinct talliers", iid))) }
+          }
+        }
+        ["key", [fingerprint /\ String]] => {
+          match [
+            r != {} and i.get("status") == "open",
+            r.getOrElse("committee", []).toSet().contains(me),
+            fingerprint.length() == 64 and r.getOrElse("keys", {}).contains(me) == false
+          ] {
+            [true, true, true] => {
+              ret!((i.set("secret", r.set("keys", r.getOrElse("keys", {}).set(me, fingerprint))), ("secret-key", iid, me)))
+            }
+            _ => { ret!((i, ("gov-error", "only a tallier records its key fingerprint, once, while the issue is open", iid))) }
           }
         }
         ["commit", [digests /\ String]] => {
@@ -2390,6 +2405,10 @@ export const secretStartProgram = (uri, iid, committee, t) => {
 export const secretCommitProgram = (uri, iid, commitments) => {
   if (!Array.isArray(commitments) || !commitments.length || !commitments.every((c) => HEX64.test(c))) throw new Error("one 64-hex commitment per tallier");
   return writeProgram(uri, "self", "secret", [q(iid), q("commit"), `[${q(commitments.join(""))}]`]);
+};
+export const secretKeyProgram = (uri, iid, fingerprint) => {
+  if (!HEX64.test(String(fingerprint))) throw new Error("fingerprint: the 64-hex SHA-256 of the tallier's public key");
+  return writeProgram(uri, "self", "secret", [q(iid), q("key"), `[${q(fingerprint)}]`]);
 };
 export const secretWithdrawProgram = (uri, iid) => writeProgram(uri, "self", "secret", [q(iid), q("withdraw"), "[]"]);
 export const secretPublishProgram = (uri, iid, kind, payload) => {

@@ -78,20 +78,40 @@ export function createBallotFlow({ deploy, read, store, me, issueUri }) {
       return { publicKey: k.publicKey, announcement: { kind: "ballot-key", issue: issueUri, iid, tallier: me, publicKey: k.publicKey } };
     },
 
+    /**
+     * Tallier: record this key's fingerprint on chain, signed by this identity,
+     * so voters seal only to the key the tallier's own address vouches for.
+     */
+    async recordKey(iid) {
+      const { publicKey } = this.tallierKey(iid);
+      const v = await deploy(C.secretKeyProgram(issueUri, iid, await D.keyFingerprint(publicKey)));
+      if (!v?.some?.((x) => Array.isArray(x) && x[0] === "secret-key")) throw new Error("the key fingerprint was not recorded: " + JSON.stringify(v));
+      return publicKey;
+    },
+
     /** Tallier: forget the key once the tally is published, so the packets can no longer be opened. */
     forgetKey(iid) { store.set(keyName(iid), null); },
 
     /**
      * Voter: commit on chain, then seal one envelope per tallier. `keys` maps
-     * tallier address → public key, from signed announcements. Returns the
-     * envelopes to send; nothing is sent here.
+     * tallier address → the public key(s) heard for it; only a key whose
+     * fingerprint the tallier recorded on chain is used. Returns the envelopes
+     * to send; nothing is sent here.
      */
     async vote(iid, choice, keys) {
       const d = describe(await issueOf(iid));
       if (!d) throw new Error("this issue has no secret round");
       if (d.status !== "open") throw new Error("this issue is closed");
-      const missing = d.talliers.filter((a) => !keys[a]);
-      if (missing.length) throw new Error(`no key yet from ${missing.length} tallier(s): ${missing.join(", ")}`);
+      const onChain = d.record.keys ?? {};
+      const unrecorded = d.talliers.filter((a) => !onChain[a]);
+      if (unrecorded.length) throw new Error(`${unrecorded.length} tallier(s) have not recorded a key on chain: ${unrecorded.join(", ")}`);
+      const chosen = {};
+      for (const a of d.talliers) {
+        for (const pk of [keys[a] ?? []].flat()) if (await D.keyFingerprint(pk) === onChain[a]) { chosen[a] = pk; break; }
+      }
+      const missing = d.talliers.filter((a) => !chosen[a]);
+      if (missing.length) throw new Error(`no key matching the chain heard yet from ${missing.length} tallier(s): ${missing.join(", ")}`);
+      keys = chosen;
       const b = await S.makeBallot({ iid, voter: me, spec: d.spec, choice, committee: d.committee });
       const done = await deploy(C.secretCommitProgram(issueUri, iid, b.commitments));
       if (!done?.some?.((v) => Array.isArray(v) && v[0] === "secret-committed")) throw new Error("the commitment was not recorded: " + JSON.stringify(done));

@@ -36,8 +36,8 @@
 //   - a tallier key is per issue.
 //
 // Not enforced here, and so the caller's and the tallier's job:
-//   - authenticating the tallier's public key (the /ballot draft takes the
-//     first dyncap-signed announcement; a fingerprint on chain is not built);
+//   - authenticating the tallier's public key (ballot-flow.js seals only to a
+//     key whose fingerprint the tallier recorded on chain, Issue/5 secret key);
 //   - keeping the seed private and deleting it once the tally is published
 //     (ballot-flow.js forgetKey exists; nothing calls it automatically);
 //   - deciding what to do with a packet that fails its commitment.

@@ -262,10 +262,11 @@ does), that the round is the authorized one, or who the tallier is.
 
 **Not implemented or not enforced, and so not claimed:**
 
-- *Recipient-key authentication.* The `/ballot` draft takes the first dyncap-signed `ballot-key`
-  announcement for an address and stops the vote on a conflicting one. That binds the key to a
-  dyncap identity, not to the tallier's REV address. A fingerprint recorded on chain at `start`
-  is not built.
+- *Recipient-key authentication, beyond the tallier's own address.* Each tallier records its key's
+  SHA-256 fingerprint on chain (Issue/5 `secret` `key`, tallier only, once, while open), signed by
+  its own deploy key, and `ballot-flow.js` seals only to a heard key whose fingerprint matches.
+  That binds the key to the tallier's REV address. It does not cover a tallier whose deploy key is
+  compromised, or a tallier who records a key someone else holds.
 - *Key custody and deletion.* The tallier's seed opens every packet sealed to it. It is stored in
   this browser's localStorage under the identity, unencrypted. `forgetKey` exists, but nothing
   deletes the seed automatically after the tally, and nothing can delete copies a tallier made.
@@ -276,8 +277,9 @@ does), that the round is the authorized one, or who the tallier is.
 `/ballot`) is not production-qualified, and must not be described as qualified, until each of
 these has evidence:
 
-1. recipient-key authorization bound to the tallier's chain identity (for example a fingerprint
-   recorded at `start`), not only to a dyncap identity;
+1. recipient-key authorization bound to the tallier's chain identity: built (the tallier records its
+   key fingerprint on chain; `ballot-flow-check.mjs` shows a substitute key is refused), and still
+   to be reviewed as part of this gate;
 2. seed custody and deletion after the tally;
 3. a packet-retention rule;
 4. an independent review of the pinned `@noble/post-quantum` dependency;

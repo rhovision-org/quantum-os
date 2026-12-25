@@ -41,6 +41,7 @@ holds commitments and what talliers publish, never a choice or a share.
 | Verb (`self` facet, `secret`) | Who | When | What it does |
 | --- | --- | --- | --- |
 | `start [committee, t]` | the opener | open, no ballots yet, no sealed or consent round | records the tallier list (entry *j* holds the shares at *x* = *j* + 1), *t* (2 ≤ *t* ≤ *n* ≤ 32, addresses distinct) and the options |
+| `key [fingerprint]` | a tallier | while open, once | records the SHA-256 fingerprint (64 hex) of that tallier's share-delivery key, under the tallier's own derived address |
 | `commit [digests]` | a voter or enrolled guest | while open | stores one 64-hex digest per tallier, concatenated; a re-vote replaces it |
 | `withdraw []` | that voter | while open | removes their commitment |
 | `publish [kind, payload]` | a tallier | after close | `nonce`, `round1`, `round2` or `sums`, once each; base64 text up to 64 KB |
@@ -137,9 +138,10 @@ What it needs, and what it does not give:
 - **Talliers must be reachable before close.** A tallier who never receives a packet cannot sum
   it; the voter can re-send, or publish that one packet in a complaint.
 - **The tallier's public key must be authentic.** Whoever swaps it reads that tallier's shares.
-  The `/ballot` draft takes the first dyncap-signed announcement and stops on a conflict, which
-  binds the key to a dyncap identity, not to the tallier's REV address. Recording fingerprints on
-  chain at `start` would be stronger and is not built.
+  Each tallier records its key's fingerprint on chain with `key`, signed by its own deploy key,
+  and a voter seals only to a heard key whose fingerprint matches (`ballot-flow.js` `vote`). That
+  binds the key to the tallier's REV address. It does not protect a tallier whose deploy key is
+  taken, and it does not stop a tallier from recording a key someone else controls.
 - **Key custody is the tallier's.** The seed opens every packet sealed to it. It sits in this
   browser's localStorage, unencrypted, under the identity. It should be deleted once the tally is
   published; `forgetKey` does that, but nothing calls it automatically, and nothing can delete a
@@ -163,16 +165,18 @@ channel to carry the envelopes.
    Issue/4, which has no secret round).
 2. The opener opens the issue as usual and runs `/ballot start <issue> <t> <addr> …`.
 3. Each tallier runs `/ballot key <issue>`: a key is made for that issue, kept in this browser
-   under its identity, and its public half is announced in a dyncap-signed `ballot-key`.
+   under its identity, its fingerprint is recorded on chain from the tallier's own address, and
+   its public half is announced in a dyncap-signed `ballot-key`.
 4. A voter runs `/ballot vote <issue> A, B`: the commitment goes on chain, and one `ballot-share`
    envelope per tallier goes to the room. Every peer receives every envelope; only its tallier
-   can open it. A vote is refused until every tallier's key has been heard, and refused if two
-   different keys were heard for one tallier.
+   can open it. A vote is refused until every tallier has recorded a key on chain and a matching
+   key has been heard.
 5. After close, each tallier runs `/ballot tally <issue>` until it says done (nonce, round 1,
    round 2, sums). Anyone runs `/ballot result <issue>`.
 
-A key heard in the room is trusted on first sight and is bound to the announcer's dyncap identity,
-not to their REV address; a fingerprint on chain at `start` would close that gap. `/ballot` output
+`/ballot key` records the key's fingerprint on chain before announcing it, and `/ballot vote`
+uses only a heard key that matches the fingerprint each tallier recorded, ignoring any other key
+announced for that tallier. `/ballot` output
 is never rebroadcast to the room. [`scripts/localnet/ballot-flow-check.mjs`](../scripts/localnet/ballot-flow-check.mjs)
 runs the flow for four voters and three talliers, with a changed vote, on a disposable local
 chain, in the *Council native* workflow (which runs when the ballot files change). It is one
