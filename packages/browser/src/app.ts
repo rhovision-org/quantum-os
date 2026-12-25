@@ -51,6 +51,7 @@ import { installProgram, registerProgram, bindProgram, resolveProgram,
 // the locker's, so rgov-core's call-site builders come in under a namespace.
 import * as rgov from "./rgov-core.js";
 import { firstValue, errorOf, postsOf, infoOf, channelIdFrom, validName, channelLabel, authorLabel, answerError, policyFrom, cursorKey, cursorsIn, type ChannelVerb, type CursorScope } from "./chain-channel.js";
+import { recountProgram, readRecount, compareRecount } from "./chain-recount.js";
 import { parseDefinition, parseInvocation, expandCommand, expandCallSites,
          formatDefinition, findMacros, bodyKind, MacroError,
          MACRO_NAME_RE, MAX_BODY } from "./macro-lang.js";
@@ -5840,7 +5841,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
                      : "  you have no deploy key — /rholang key generate");
           const known = Object.values(g.members).filter((m) => m.revAddr).length;
           sys(`  ${known}/${Object.keys(g.members).length} members have published a chain address`);
-          sys("  /gov chain install · push · pull · <inbox|group|issue> <uri> · charter prepare|handoff-v2|status");
+          sys("  /gov chain install · push · pull · check [issue] · <inbox|group|issue> <uri> · charter prepare|handoff-v2|status");
           break;
         }
 
@@ -6235,6 +6236,49 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
               addMessage("", `  ${what}: ${(answer ?? ["(no answer)"]).join(" ")}`, "system");
             }
             addMessage("", "✓ pushed — /gov chain pull to read it back", "system");
+          })();
+          break;
+        }
+
+        if (verb === "check") {
+          // #484 step 6: check how a decision on chain was reached. One read-only
+          // query has the node's own natives recount the ballots stored on chain;
+          // we compare their winner with the opener's claim there and with the
+          // room's closed poll. Nothing is counted here, and nothing is written.
+          if (!refs.group || !refs.issue) { sys("no group or issue contract recorded — an admin: /gov chain install"); break; }
+          const want = parts.slice(1).join(" ").trim().toLowerCase();
+          const candidates = g.issues.filter((i) => i.pollId).sort((a, b) => b.at - a.at);
+          const iss = want
+            ? candidates.find((i) => i.id.toLowerCase().startsWith(want) || i.title.toLowerCase().includes(want))
+            : candidates.find((i) => pollStore.get(i.pollId!)?.status === "closed") ?? candidates[0];
+          if (!iss) { sys(want ? `no issue matching “${want}” in ${g.name}` : `${g.name} has no voted issues to check`); break; }
+          const poll = pollStore.get(iss.pollId!);
+          const rule = voteWeightRule(g).rule;
+          sys(`checking “${iss.title}” on chain — the node's natives recount its ballots…`);
+          void (async () => {
+            const say = (l: string) => addMessage("", l, "system");
+            const nameOf = new Map<string, string>();
+            for (const m of Object.values(g.members)) if (m.revAddr) nameOf.set(m.revAddr, m.label || m.peerId.slice(0, 8));
+            const who = (a: string) => nameOf.get(a) ?? `${a.slice(0, 8)}…${a.slice(-4)}`;
+            const opt = (id: string | null) => id === null ? "no winner" : `“${poll?.options.find((o) => o.id === id)?.text ?? id}”`;
+            let r;
+            try { r = readRecount(firstValue((await evalTerm(cfg, recountProgram(refs.group!, refs.issue!, g.id, iss.id, rule))).values)); }
+            catch (e) { say(`✗ couldn't read the chain: ${(e as Error).message}`); return; }
+            if (!r) { say("✗ the chain gave no recount — is this issue pushed? (/gov chain push)"); return; }
+            const closed = poll && poll.status === "closed" && poll.result;
+            const v = compareRecount(r, closed ? { winners: poll!.result!.winners, ballots: poll!.result!.totalBallots } : null);
+            say(`  recount on chain: ${opt(r.winner)} · ${v.chainBallots} ballot${v.chainBallots === 1 ? "" : "s"} · ${rule === "trust" ? "weighted by trust" : "one member, one vote"} (that rule is the room's; the chain doesn't record it)`);
+            const ws = Object.entries(r.weights).filter(([, n]) => n > 0).map(([a, n]) => `${who(a)} ${n}`).join(", ");
+            if (ws) say(`  weights: ${ws}`);
+            const claimers = Object.keys(r.claims);
+            say(v.claim === "none" ? "  opener's claim on chain: none recorded"
+              : v.claim === "agrees" ? `  opener's claim on chain: ${opt(r.winner)} — agrees with the recount`
+              : `  ⚠ opener's claim on chain: ${claimers.map((a) => `${who(a)} said ${opt(r.claims[a])}`).join("; ")} — the recount says ${opt(r.winner)}`);
+            say(v.room === "none" ? "  the room's poll isn't closed, so there is no room result to compare"
+              : v.room === "agrees" ? `  the room's result: ${opt(r.winner)} — agrees`
+              : v.room === "tie" ? `  the room's result: a tie; the natives break it as ${opt(r.winner)}`
+              : `  ⚠ the room's result: ${poll!.result!.winners.map((w) => opt(w)).join(", ") || "no winner"} — differs from the recount${v.roomBallots !== null && v.roomBallots !== v.chainBallots ? ` (room ${v.roomBallots} ballots, chain ${v.chainBallots}: not everyone has pushed — /gov chain push)` : ""}`);
+            say("  (anyone can run this; it reads the chain and writes nothing)");
           })();
           break;
         }

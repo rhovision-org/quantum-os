@@ -377,6 +377,7 @@ verb is named after the argument of the native it feeds. Full design: [RGov_Core
 | `/gov chain inbox\|group\|issue <uri>` | *(admin)* record one somebody already deployed |
 | `/gov chain push` | write **your own** rows: join, your delegation, ratings, censures, the issues you opened, and your ballots |
 | `/gov chain pull` | report what the contracts hold, including each issue's ballots — a report, never a merge |
+| `/gov chain check [issue]` | **check how a decision was reached** (#484 step 6): one read-only query hands the chain's ballots, ratings, admins, delegations and censures to the node's own natives, which recount the winner, and the report compares it with the opener's claim on chain (`resultsOf`) and with the room's closed poll. It flags a claim that disagrees, a room result that differs (often because not everyone has pushed), and a room tie that the natives break. Anyone can run it, and it writes nothing. The chain doesn't record the group's vote-weight rule (one member, one vote or by trust), so the room's rule is used, and the report says so. `scripts/localnet/recount-check.mjs` runs it against a local node |
 | `/gov chain inbox` | open your locker if needed and **receive** — which *consumes*, because a capability read twice by two holders is the bug an inbox of capabilities must not have |
 | `/gov chain send <peer> <msg>` | put a message in a member's locker. Unlike `/gov say`, this reaches somebody who was not in the room — and a body may be a capability, so it hands over authority rather than text |
 
