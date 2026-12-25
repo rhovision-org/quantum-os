@@ -1620,6 +1620,19 @@ function ballots(): ReturnType<typeof createBallotCommand> {
     async read(program) { return (await evalTerm(cfg(), program)).values.map(parseRendered); },
     broadcast: (e) => signedBroadcast(e),
     say: (t) => addMessage("", t, "system"),
+    // The group's rule is the room's record of it (#498), as for /gov chain check;
+    // under "trust" the natives compute the weights from the group on chain.
+    async weightsOf(gid, iid, voters) {
+      const g = [...groupStore.values()].find((x) => x.id === gid);
+      if (!g) return null;
+      const rule = voteWeightRule(g).rule;
+      if (rule !== "trust") return { rule: "equal", weights: {} };
+      const groupUri = g.chain?.group;
+      if (!groupUri) throw new Error(`${g.name} counts by trust, but no group contract is recorded for it — an admin: /gov chain install`);
+      const w = rgov.secretWeightsOf(firstValue((await evalTerm(cfg(), rgov.secretWeightsProgram(groupUri, gid, iid, voters))).values));
+      if (!w) throw new Error("the chain gave no weights for this group");
+      return { rule: "trust", weights: w };
+    },
     store: {
       get(key) { try { const v = localStorage.getItem(`qos-ballot:${anchor}:${key}`); return v ? JSON.parse(v) : undefined; } catch { return undefined; } },
       set(key, value) { try { if (value === null || value === undefined) localStorage.removeItem(`qos-ballot:${anchor}:${key}`); else localStorage.setItem(`qos-ballot:${anchor}:${key}`, JSON.stringify(value)); } catch { /* storage refused */ } },

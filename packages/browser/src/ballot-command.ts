@@ -21,6 +21,8 @@ export interface BallotEnv {
   /** A dyncap-signed room broadcast. */
   broadcast(envelope: Record<string, unknown>): void;
   say(line: string): void;
+  /** The group's rule and, under "trust", the natives' weights; null if this room does not know the group. */
+  weightsOf?(gid: string, iid: string, voters: string[]): Promise<{ rule: string; weights: Record<string, number> } | null>;
   store: { get(key: string): unknown; set(key: string, value: unknown): void };
 }
 
@@ -49,7 +51,14 @@ export function createBallotCommand(env: BallotEnv) {
   const contract = () => env.store.get(CONTRACT) as string | undefined;
   const heard = (): HeardKeys => (env.store.get(KEYS) as HeardKeys | undefined) ?? {};
   const slot = (iid: string) => `${contract()}|${iid}`;
-  const flow = () => createBallotFlow({ deploy: env.deploy, read: env.read, store: env.store, me: env.me, issueUri: contract() });
+  const flow = () => createBallotFlow({ deploy: env.deploy, read: env.read, store: env.store, me: env.me, issueUri: contract(), weightsOf: env.weightsOf ?? null });
+  type Preview = { rule: string; weights: Record<string, number>; warnings: string[]; collusion: { text: string } };
+  const showPreview = (p: Preview | null, say: (l: string) => void) => {
+    if (!p) return;
+    say(`  ${p.collusion.text}`);
+    say(p.rule === "trust" ? "  Votes count by trust, with the weights frozen on chain right after close." : "  Every vote counts 1.");
+    for (const w of p.warnings) say(`  ⚠ ${w}`);
+  };
 
   async function run(args: string[], rest: string): Promise<void> {
     const verb = (args[0] ?? "").toLowerCase();
@@ -73,7 +82,9 @@ export function createBallotCommand(env: BallotEnv) {
           const t = Number(args[2]);
           const talliers = args.slice(3);
           const v = await f.start(iid, talliers, t);
-          say(v?.some((x: unknown) => Array.isArray(x) && x[0] === "secret-started") ? `🔒 ${iid} is a secret ballot: ${t} of ${talliers.length} talliers` : `✗ ${JSON.stringify(v)}`);
+          const started = v?.some((x: unknown) => Array.isArray(x) && x[0] === "secret-started");
+          say(started ? `🔒 ${iid} is a secret ballot: ${t} of ${talliers.length} talliers` : `✗ ${JSON.stringify(v)}`);
+          if (started) showPreview(await f.preview(iid) as Preview | null, say);
           return;
         }
         case "key": {
@@ -91,6 +102,7 @@ export function createBallotCommand(env: BallotEnv) {
         }
         case "vote": {
           const choice = rest.slice(rest.indexOf(iid) + iid.length).split(",").map((s) => s.trim()).filter(Boolean);
+          showPreview(await f.preview(iid) as Preview | null, say);
           const keys = heard()[slot(iid)] ?? {};
           const envs = await f.vote(iid, choice, Object.fromEntries(Object.entries(keys).map(([a, k]) => [a, candidates(k)])));
           for (const e of envs) env.broadcast({ kind: "ballot-share", envelope: e });
@@ -103,9 +115,18 @@ export function createBallotCommand(env: BallotEnv) {
           return;
         }
         case "result": {
-          const r = (await f.result(iid)) as { ok: boolean; reason?: string; published?: number; counted?: number; committed?: number; labels?: string[][]; totals?: number[]; warnings?: string[] };
-          if (!r.ok) { say(`no result yet: ${r.reason}${r.published !== undefined ? ` (${r.published} tallier sums published)` : ""}`); return; }
-          say(`📊 ${iid}: ${r.counted} of ${r.committed} committed ballots counted`);
+          const r = (await f.result(iid)) as { ok: boolean; reason?: string; published?: number; counted?: number; committed?: number; labels?: string[][]; totals?: number[]; warnings?: string[]; rule?: string; tallier?: number; missing?: string[]; extra?: string[]; wrong?: string[] };
+          if (!r.ok) {
+            if (r.missing || r.extra || r.wrong) {
+              say(`✗ ${iid}: ${r.reason} (tallier ${r.tallier})`);
+              if (r.missing?.length) say(`  left out: ${r.missing.join(", ")}`);
+              if (r.extra?.length) say(`  not valid, but counted: ${r.extra.join(", ")}`);
+              if (r.wrong?.length) say(`  counted with the wrong weight: ${r.wrong.join(", ")}`);
+              return;
+            }
+            say(`no result yet: ${r.reason}${r.published !== undefined ? ` (${r.published} tallier sums published)` : ""}`); return;
+          }
+          say(`📊 ${iid}: ${r.counted} of ${r.committed} committed ballots counted, ${r.rule === "trust" ? "weighted by trust (frozen on chain after close)" : "one vote each"}`);
           (r.labels ?? []).forEach((l, i) => say(`  ${l.join(" > ")}: ${r.totals?.[i]}`));
           for (const w of r.warnings ?? []) say(`  ⚠ ${w}`);
           return;
@@ -115,6 +136,7 @@ export function createBallotCommand(env: BallotEnv) {
           if (!d) { say("that issue has no secret round"); return; }
           const keys = heard()[slot(iid)] ?? {};
           say(`🔒 ${iid}: ${d.status}, ${d.committee.t} of ${d.committee.n} talliers, ${Object.keys(d.record.commits).length} committed`);
+          showPreview(await f.preview(iid) as Preview | null, say);
           for (const a of d.talliers) {
             const onChain = (d.record.keys ?? {})[a] as string | undefined;
             let match = false;

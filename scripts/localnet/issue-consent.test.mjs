@@ -87,6 +87,7 @@ test('secret ballot call sites validate before they reach the chain', () => {
   const b64 = prog.match(/"sums", "([A-Za-z0-9+/=]+)"/)[1];
   assert.deepEqual(secretPostOf(b64), post, 'a quote or backslash survives the trip');
   assert.throws(() => secretPublishProgram('rho:id:x', 'i', 'other', 'x'), /kind/);
+  assert.match(secretPublishProgram('rho:id:x', 'i', 'weights', { rule: 'trust', weights: { a: 4 } }), /"weights", "/);
   assert.throws(() => secretKeyProgram('rho:id:x', 'i', 'abc'), /fingerprint/);
   assert.match(secretKeyProgram('rho:id:x', 'i', 'c'.repeat(64)), new RegExp('"key", \\["' + 'c'.repeat(64) + '"\\]'));
 });

@@ -44,7 +44,7 @@ holds commitments and what talliers publish, never a choice or a share.
 | `key [fingerprint]` | a tallier | while open, once | records the SHA-256 fingerprint (64 hex) of that tallier's share-delivery key, under the tallier's own derived address |
 | `commit [digests]` | a voter or enrolled guest | while open | stores one 64-hex digest per tallier, concatenated; a re-vote replaces it |
 | `withdraw []` | that voter | while open | removes their commitment |
-| `publish [kind, payload]` | a tallier | after close | `nonce`, `round1`, `round2` or `sums`, once each; base64 text up to 64 KB |
+| `publish [kind, payload]` | a tallier | after close | `weights`, `nonce`, `round1`, `round2` or `sums`, once each; base64 text up to 64 KB |
 | read `secretOf [iid]` | anyone | any time | the whole round; `secretSupported` probes for it |
 
 Once a round starts, an open `cast` (including an enrolled guest's) and `addOption` are refused,
@@ -171,15 +171,23 @@ channel to carry the envelopes.
    envelope per tallier goes to the room. Every peer receives every envelope; only its tallier
    can open it. A vote is refused until every tallier has recorded a key on chain and a matching
    key has been heard.
-5. After close, each tallier runs `/ballot tally <issue>` until it says done (nonce, round 1,
-   round 2, sums). Anyone runs `/ballot result <issue>`.
+5. After close, each tallier runs `/ballot tally <issue>` until it says done (weights, nonce,
+   round 1, round 2, sums). Anyone runs `/ballot result <issue>`.
+
+`/ballot start`, `/ballot status` and `/ballot vote` say plainly how many talliers it would take
+to break the committee (`secret-ballot.js` `collusion`): any *t* together could read every vote,
+and any *n* − *t* + 1 together could change the totals without it showing, or stop the result by
+refusing to publish. With the default 2 of 3 that is two either way; 3 of 5 makes it three. They
+also show, before anyone commits, how votes will count and the warnings that follow from it
+(`beforeVoteWarnings`): fewer than five on the roll, or, when votes count by trust, someone whose
+weight is unlike anyone else's.
 
 `/ballot key` records the key's fingerprint on chain before announcing it, and `/ballot vote`
 uses only a heard key that matches the fingerprint each tallier recorded, ignoring any other key
 announced for that tallier. `/ballot` output
 is never rebroadcast to the room. [`scripts/localnet/ballot-flow-check.mjs`](../scripts/localnet/ballot-flow-check.mjs)
-runs the flow for four voters and three talliers, with a changed vote, on a disposable local
-chain, in the *Council native* workflow (which runs when the ballot files change). It is one
+runs the flow for four voters and three talliers, with a changed vote, then again in a group that
+counts by trust (one member rated 3), on a disposable local chain, in the *Council native* workflow (which runs when the ballot files change). It is one
 fixture, not governance assurance.
 
 #### What a `/ballot` result does and does not establish
@@ -191,9 +199,16 @@ fixture, not governance assurance.
   the opener could record them.
 - **Who counts, and with what weight.** The voters are the addresses with a commitment on chain
   when the issue closed; the contract admits voters and guests of the issue, one commitment per
-  address, the latest replacing earlier ones. `/ballot` sums every valid ballot with **weight 1**.
-  The group's trust or delegation weights are not applied, and the result says nothing about
-  them.
+  address, the latest replacing earlier ones. The weight follows the group's rule as this room
+  records it (#498). Where the group counts **by trust**, each tallier's first step after close
+  reads the weights from the node's natives (`rgov-core.js` `secretWeightsProgram`: trust levels
+  after censure, then `rho:gov:resolveWeights` with the committed voters as the direct voters,
+  as `/gov chain check` recounts an open vote) and publishes them as its `weights` post. Every
+  tallier must have published the same weights before anyone sums, and the result is opened only
+  with them; if the group changed between two talliers' reads, they differ and the round cannot
+  be summed. Everywhere else every vote counts **1**, and delegation is not applied. Different
+  browsers could record different rules for one group; the frozen `weights` posts are what every
+  reader checks against.
 - **Opening, acceptance and the result are three different things.** Opening an envelope shows
   it is well formed and sealed to this tallier for this issue. A tallier accepts a packet only if
   it matches the voter's commitment as recorded at close, and counts it only if the voter passed
@@ -205,11 +220,18 @@ fixture, not governance assurance.
   tallier is not counted by that tallier, and with *t* = *n* that drops the voter.
 - **Consistency, not independent verification.** `openTotals` checks that the published sums of
   different tallier subsets agree, and the validity check is recomputed from public posts by
-  anyone. That shows the talliers are consistent with each other and that counted ballots were
-  0/1. It does not show that a tallier summed every packet it received: *t* colluding talliers
-  can omit or alter ballots consistently, and with *t* = *n* there is no second subset to
-  compare. The only independent evidence a voter has is their own packet and commitment, which
-  they can publish in a complaint; complaints are not built.
+  anyone. `result` also refuses unless each tallier's sums cover exactly the voters who passed
+  the public check, with the frozen weights (`checkSummedVoters`), so a voter cannot be left out
+  or added without it showing. That shows the talliers are consistent with each other and that
+  counted ballots were 0/1. It does not show that the sums are the true sums of the committed
+  shares: the commitments are hashes, so nobody can add them up. Any *n* − *t* + 1 colluding
+  talliers can publish sums that open to a total of their choosing, and with *t* = *n* a single
+  tallier can. The only independent evidence a voter has is their own packet and commitment,
+  which they can publish in a complaint; complaints are not built.
+- **Closing that gap, later.** A tallier could publish a proof that its sums are the weighted
+  sums of shares that open its commitments. Keeping to hash-only cryptography, that means a
+  hash-based (STARK-style) proof, which is a new primitive and dependency: an option recorded
+  here, not built, and it would need Aria's concurrence first.
 
 ## Guarantees and limits
 

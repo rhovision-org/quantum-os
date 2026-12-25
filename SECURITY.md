@@ -284,7 +284,9 @@ these has evidence:
 3. a packet-retention rule;
 4. an independent review of the pinned `@noble/post-quantum` dependency;
 5. ballot acceptance and tally qualified beyond one fixture: the authoritative round,
-   membership and weights, availability, and independently checkable results (see
+   membership and weights (trust weights are now read from the natives and frozen on chain
+   after close), availability, and independently checkable results; today any *n* − *t* + 1
+   colluding talliers can change the totals undetected (see
    `docs/secret-ballots.md`, "What a `/ballot` result does and does not establish").
 
 The ACVP vectors check selected outputs of the primitive. They do not establish the security of

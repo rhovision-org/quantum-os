@@ -11,7 +11,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as C from "../../packages/browser/src/rgov-core.js";
-import { createBallotFlow } from "../../packages/browser/src/ballot-flow.js";
+import { createBallotFlow, describe, validVoters, agreedWeights } from "../../packages/browser/src/ballot-flow.js";
+import * as S from "../../packages/browser/src/secret-ballot.js";
 import { DEFAULT_CONFIG, deployTerm, revAddressOf } from "../qos-cli/rholang-client.mjs";
 
 const arg = (flag, dflt) => {
@@ -123,7 +124,7 @@ for (const [j, t] of talliers.entries()) await flow[t].receive(revote[j]);
 check("tallying waits for close", /still open/.test((await flow.alice.step(iid)).waiting ?? ""));
 await write("close", key.alice, C.closeIssueProgram(ISSUE, iid), has("closed"));
 // Each step publishes one post per tallier, or waits; run rounds until all are done.
-for (let round = 0; round < 6; round++) {
+for (let round = 0; round < 8; round++) {
   const out = [];
   for (const t of talliers) out.push(await flow[t].step(iid));
   console.log(`  round ${round}: ${out.map((o) => o.did ?? o.waiting).join(" · ")}`);
@@ -134,6 +135,58 @@ const expected = options.map((o) => names.filter((n) => choices[n].includes(o)).
 check("result from the chain", res.ok && JSON.stringify(res.totals) === JSON.stringify(expected), JSON.stringify(res.totals ?? res.reason) + " expected " + JSON.stringify(expected));
 check("counted matches committed", res.counted === res.committed && res.committed === 4, `${res.counted}/${res.committed}`);
 console.log(`  warnings: ${JSON.stringify(res.warnings)}`);
+check("equal rule: weights frozen on chain are 1 each", res.rule === "equal" && Object.values(res.weights ?? {}).every((w) => w === 1), JSON.stringify(res.weights));
+
+// A tallier who leaves a valid voter out is caught by the voter-set check.
+{
+  const d = describe(await flow.alice.issueOf(iid));
+  const valid = Object.keys(validVoters(d)).filter((v) => validVoters(d)[v].valid);
+  const sums = d.talliers.map((a) => C.secretPostOf(d.record.posts[a].sums));
+  const dropped = { ...sums[0], weights: Object.fromEntries(Object.entries(sums[0].weights).filter(([v]) => v !== addr.dave)) };
+  const off = S.checkSummedVoters(dropped, valid, agreedWeights(d).agreed.weights);
+  check("voter-set check names a left-out voter", off?.missing?.[0] === addr.dave, JSON.stringify(off));
+}
+
+// --- The same ballot in a group that counts by trust ---------------------
+console.log("\n-- weighted by trust --");
+const gv = await write("install Group", key.alice, C.installGroupProgram());
+const GROUP = JSON.stringify(gv ?? "").match(/rho:id:[a-z0-9]+/)?.[0];
+const gid = "tg-" + Date.now().toString(36);
+await write("alice creates the group", key.alice, C.createGroupProgram(GROUP, gid, "Trusty", "open"), has("created"));
+for (const n of ["bob", "carol", "dave"]) await write(`${n} joins`, key[n], C.joinGroupProgram(GROUP, gid, n), has("joined"));
+await write("alice rates bob 3", key.alice, C.rateProgram(GROUP, gid, addr.bob, 3), (v) => !JSON.stringify(v).includes("gov-error"));
+const weightsOf = async (g, i, voters) => ({ rule: "trust", weights: C.secretWeightsOf((await read(C.secretWeightsProgram(GROUP, g, i, voters)))[0]) });
+const tflow = Object.fromEntries(names.map((n) => [n, createBallotFlow({
+  deploy: (program) => write(`${n} deploys`, key[n], program, () => true),
+  read, store: mem(), me: addr[n], issueUri: ISSUE, weightsOf,
+})]));
+const tiid = "trust-" + Date.now().toString(36);
+await write("open issue", key.alice, C.openIssueProgram(ISSUE, tiid, gid, "Lunch", "approval", options, names.map((n) => addr[n])), has("opened"));
+check("start secret", has("secret-started")(await tflow.alice.start(tiid, talliers.map((n) => addr[n]), 2)));
+const pv = await tflow.carol.preview(tiid);
+console.log(`  preview: ${JSON.stringify(pv.weights)} ${JSON.stringify(pv.warnings)}`);
+check("before voting: trust weights and a warning are shown", pv.rule === "trust" && pv.weights[addr.bob] > pv.weights[addr.carol] && pv.warnings.length > 0, JSON.stringify(pv.warnings));
+check("before voting: the collusion numbers are stated", /Any 2 talliers working together could read every vote\. Any 2 talliers/.test(pv.collusion.text), pv.collusion.text);
+for (const n of talliers) await tflow[n].recordKey(tiid);
+const tkeys = Object.fromEntries(talliers.map((n) => [addr[n], tflow[n].tallierKey(tiid).publicKey]));
+const tchoices = { alice: ["Pizza"], bob: ["Salad"], carol: ["Salad", "Soup"], dave: ["Pizza"] };
+for (const n of names) {
+  const envs = await tflow[n].vote(tiid, tchoices[n], tkeys);
+  for (const [j, t] of talliers.entries()) await tflow[t].receive(envs[j]);
+}
+await write("close", key.alice, C.closeIssueProgram(ISSUE, tiid), has("closed"));
+for (let round = 0; round < 8; round++) {
+  const out = [];
+  for (const t of talliers) out.push(await tflow[t].step(tiid));
+  console.log(`  round ${round}: ${out.map((o) => o.did ?? o.waiting).join(" · ")}`);
+  if (out.every((o) => /done/.test(o.waiting ?? ""))) break;
+}
+const tres = await tflow.dave.result(tiid);
+const tw = tres.weights ?? {};
+const texpected = options.map((o) => names.filter((n) => tchoices[n].includes(o)).reduce((a, n) => a + (tw[addr[n]] ?? 0), 0));
+check("trust rule: frozen weights match the natives' preview", tres.rule === "trust" && JSON.stringify(tw) === JSON.stringify(pv.weights), JSON.stringify(tw));
+check("trust rule: weighted totals from the chain", tres.ok && JSON.stringify(tres.totals) === JSON.stringify(texpected), JSON.stringify(tres.totals ?? tres.reason) + " expected " + JSON.stringify(texpected));
+check("trust rule: bob's trust counts", texpected[1] > 2, JSON.stringify(texpected));
 
 console.log(`\nballot-flow check: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

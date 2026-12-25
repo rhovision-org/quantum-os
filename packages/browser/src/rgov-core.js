@@ -1247,7 +1247,7 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
             match [
               r != {} and i.get("status") == "closed",
               r.getOrElse("committee", []).toSet().contains(me),
-              ["nonce", "round1", "round2", "sums"].toSet().contains(kind)
+              ["weights", "nonce", "round1", "round2", "sums"].toSet().contains(kind)
                 and mine.contains(kind) == false and payload.length() > 0 and payload.length() <= 65536
             ] {
               [true, true, true] => {
@@ -2412,7 +2412,7 @@ export const secretKeyProgram = (uri, iid, fingerprint) => {
 };
 export const secretWithdrawProgram = (uri, iid) => writeProgram(uri, "self", "secret", [q(iid), q("withdraw"), "[]"]);
 export const secretPublishProgram = (uri, iid, kind, payload) => {
-  if (!["nonce", "round1", "round2", "sums"].includes(kind)) throw new Error("kind is nonce, round1, round2 or sums");
+  if (!["weights", "nonce", "round1", "round2", "sums"].includes(kind)) throw new Error("kind is weights, nonce, round1, round2 or sums");
   const text = typeof payload === "string" ? payload : JSON.stringify(payload, (_, v) => (typeof v === "bigint" ? v.toString(16) : v));
   // A rholang string has no escapes, so a quote in JSON cannot be carried as
   // typed. Base64 has no quote or backslash; secretPostOf reads it back.
@@ -2431,6 +2431,62 @@ export const secretPostOf = (stored) => {
   if (typeof stored !== "string") return null;
   const text = new TextDecoder().decode(Uint8Array.from(atob(stored), (c) => c.charCodeAt(0)));
   try { return JSON.parse(text); } catch { return text; }
+};
+/**
+ * The weights a secret ballot counts with, from the natives, for a group that
+ * counts by trust: the given voters are the direct voters, delegation flows to
+ * them, trust after censure is the base weight (as /gov chain check recounts an
+ * open vote). Read-only. A tallier publishes the answer as its "weights" post.
+ */
+export const secretWeightsProgram = (groupUri, gid, iid, voters) => {
+  const list = `[${voters.map(q).join(", ")}]`;
+  return `new return, lookup(\`rho:registry:lookup\`), stored,
+    trustLevels(\`rho:gov:trustLevels\`), censure(\`rho:gov:censure\`),
+    resolveWeights(\`rho:gov:resolveWeights\`), r1, r2, r3, r4, lv, cs, trustCh, w in {
+  lookup!(\`${groupUri}\`, *stored) |
+  for (@record <- stored) {
+    new capsCh in {
+      ${unwrapLookup} |
+      for (@caps <- capsCh) {
+        match caps {
+          {"read": gRead, ..._} => {
+            @gRead!("ratingsOf", [${q(gid)}], *r1) |
+            @gRead!("adminsOf", [${q(gid)}], *r2) |
+            @gRead!("censuresOf", [${q(gid)}], *r3) |
+            @gRead!("delegationsOf", [${q(gid)}, ${q(iid)}], *r4) |
+            for (@ratings <- r1; @admins <- r2; @censures <- r3; @deleg <- r4) {
+              trustLevels!(ratings, admins, *lv) |
+              for (@levels <- lv) {
+                censure!(censures, levels, ratings, *cs) |
+                for (@(_, levels2) <- cs) {
+                  match ratings.length() == 0 {
+                    true  => { trustCh!({}) }
+                    false => { trustCh!(levels2) }
+                  } |
+                  for (@trust <- trustCh) {
+                    resolveWeights!(${list}, deleg, trust, *w) |
+                    for (@weights <- w) { return!({"weights": weights}) }
+                  }
+                }
+              }
+            }
+          }
+          _ => { return!(("gov-error", "no facet", "read", ${q(groupUri)})) }
+        }
+      }
+    }
+  }
+}`;
+};
+/** The weights query's answer, as { voter: weight }; null if it isn't one. */
+export const secretWeightsOf = (v) => {
+  if (!v || typeof v !== "object" || Array.isArray(v) || !v.weights || typeof v.weights !== "object") return null;
+  const out = {};
+  for (const [k, n] of Object.entries(v.weights)) {
+    const x = typeof n === "bigint" ? Number(n) : n;
+    if (Number.isSafeInteger(x) && x >= 0) out[k] = x;
+  }
+  return out;
 };
 export const secretOfProgram = (uri, iid) => readProgram(uri, "secretOf", [q(iid)]);
 /** Split a stored commitment string back into one digest per tallier. */

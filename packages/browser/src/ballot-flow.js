@@ -17,7 +17,7 @@ import * as S from "./secret-ballot.js";
 import * as D from "./share-delivery.js";
 import * as C from "./rgov-core.js";
 
-const KINDS = ["nonce", "round1", "round2", "sums"];
+const KINDS = ["weights", "nonce", "round1", "round2", "sums"];
 const hexed = (x) => JSON.parse(JSON.stringify(x, (_, v) => (typeof v === "bigint" ? v.toString(16) : v)));
 const randomHex = (n) => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -59,7 +59,32 @@ export function validVoters(d) {
   return out;
 }
 
-export function createBallotFlow({ deploy, read, store, me, issueUri }) {
+/**
+ * The weights every tallier published right after close, if they all agree.
+ * { agreed: {rule, weights} } · { waiting } · { differ: [...] }.
+ */
+export function agreedWeights(d) {
+  const posts = d.talliers.map((a) => C.secretPostOf(d.record.posts?.[a]?.weights));
+  if (posts.some((p) => !p || typeof p !== "object")) return { waiting: "other talliers' weights" };
+  const key = JSON.stringify(posts[0]);
+  if (posts.some((p) => JSON.stringify(p) !== key)) return { differ: posts };
+  return { agreed: posts[0] };
+}
+
+/**
+ * `weightsOf(gid, iid, voters)` answers { rule, weights } — the group's rule
+ * and, under "trust", the natives' weights for those voters; omitted or null,
+ * every voter counts 1.
+ * @param {{ deploy: any, read: any, store: any, me: any, issueUri: any,
+ *   weightsOf?: ((gid: string, iid: string, voters: string[]) => Promise<{ rule: string, weights: Record<string, number> } | null>) | null }} opts
+ */
+export function createBallotFlow({ deploy, read, store, me, issueUri, weightsOf = null }) {
+  const weightsFor = async (issue, voters) => {
+    const sorted = [...voters].sort();
+    const got = weightsOf ? await weightsOf(issue.gid, issue.iid, sorted) : null;
+    if (!got || got.rule !== "trust") return { rule: "equal", weights: Object.fromEntries(sorted.map((v) => [v, 1])) };
+    return { rule: "trust", weights: Object.fromEntries(sorted.map((v) => [v, got.weights?.[v] ?? 0])) };
+  };
   const issueOf = async (iid) => (await read(C.readProgram(issueUri, "issueOf", [JSON.stringify(iid)])))[0];
   const keyName = (iid) => `ballot-key:${issueUri}:${iid}`;
   const heldName = (iid) => `ballot-held:${issueUri}:${iid}`;
@@ -67,6 +92,16 @@ export function createBallotFlow({ deploy, read, store, me, issueUri }) {
 
   return {
     issueOf,
+
+    /** The weights that would be used for the issue's roll now, and the warnings to show before voting. */
+    async preview(iid) {
+      const issue = await issueOf(iid);
+      const d = describe(issue);
+      if (!d) return null;
+      const roll = [...Object.keys(issue.voters ?? {}), ...Object.keys(issue.guests ?? {})];
+      const w = await weightsFor({ ...issue, iid }, roll);
+      return { ...w, warnings: S.beforeVoteWarnings(w.weights), collusion: S.collusion(d.committee) };
+    },
 
     /** Opener: make an open, empty issue secret. */
     start: (iid, talliers, t) => deploy(C.secretStartProgram(issueUri, iid, talliers, t)),
@@ -160,6 +195,12 @@ export function createBallotFlow({ deploy, read, store, me, issueUri }) {
         const v = await deploy(C.secretPublishProgram(issueUri, iid, kind, payload));
         return v?.some?.((x) => Array.isArray(x) && x[0] === "secret-published") ? { did: kind } : { waiting: "publish failed: " + JSON.stringify(v) };
       };
+      // Weights first, straight after close, so every tallier freezes the same
+      // ones before anything is summed; the chain keeps what each one read.
+      if (mine.weights === undefined) return publish("weights", await weightsFor({ ...(await issueOf(iid)), iid }, Object.keys(d.record.commits)));
+      if (!all("weights")) return { waiting: "other talliers' weights" };
+      const aw = agreedWeights(d);
+      if (aw.differ) return { waiting: "talliers read different weights — the group changed while they froze them; this round cannot be summed" };
       if (mine.nonce === undefined) return publish("nonce", randomHex(16));
       if (!all("nonce")) return { waiting: "other talliers' nonces" };
       const r = await challengeOf(d.record);
@@ -175,7 +216,7 @@ export function createBallotFlow({ deploy, read, store, me, issueUri }) {
         const v = validVoters(d);
         const ok = packets.filter((p) => v[p.voter]?.valid);
         if (!ok.length) return { waiting: "no valid ballots to sum" };
-        const w = weights ?? Object.fromEntries(ok.map((p) => [p.voter, 1]));
+        const w = weights ?? aw.agreed.weights;
         return publish("sums", S.tallierSums(ok, w));
       }
       return { waiting: all("sums") ? "done: anyone can read the result" : "other talliers' sums" };
@@ -189,8 +230,17 @@ export function createBallotFlow({ deploy, read, store, me, issueUri }) {
       const opened = S.openTotals(sums, d.committee);
       if (!opened.ok) return { ...opened, published: sums.length };
       const v = validVoters(d);
+      const aw = agreedWeights(d);
+      if (!aw.agreed) return { ok: false, reason: aw.differ ? "talliers froze different weights" : "weights not published" };
+      const valid = Object.keys(v).filter((x) => v[x].valid);
+      for (const m of sums) {
+        const off = S.checkSummedVoters(m, valid, aw.agreed.weights);
+        if (off) return { ok: false, reason: "a tallier's sums do not cover exactly the voters who passed the public check, with the frozen weights", tallier: m.tallier, ...off };
+      }
       return {
         ok: true,
+        rule: aw.agreed.rule,
+        weights: aw.agreed.weights,
         totals: opened.totals,
         labels: S.cellsOf(d.spec).labels,
         input: S.toTallyInput(d.spec, opened.totals),
