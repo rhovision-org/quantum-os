@@ -1,12 +1,16 @@
 # Secret ballots for groups
 
-> **Status (2026-12-25):** the core is code, the rest is design. Built and tested:
-> [`packages/browser/src/secret-ballot.js`](../packages/browser/src/secret-ballot.js) — shares,
-> commitments, the 0-or-1 validity check, weighted tallier sums, opening the totals, the
-> cross-check that catches a lying tallier, and the small-group warnings
-> (`node packages/browser/src/secret-ballot.js --selftest`, in CI). Not built: delivering
-> shares to talliers, commitments in the rgov-core Issue contract, and the ballot screen in
-> rhogov. Discussion: [quantum-os#504](https://github.com/rhovision-org/quantum-os/issues/504).
+> **Status (2026-12-25):** the core and the contract are code; delivery and the screen are
+> design. Built and tested: [`packages/browser/src/secret-ballot.js`](../packages/browser/src/secret-ballot.js)
+> — shares, commitments, the 0-or-1 validity check, weighted tallier sums, opening the totals,
+> the cross-check that catches a lying tallier, and the small-group warnings
+> (`node packages/browser/src/secret-ballot.js --selftest`, in CI); and an opt-in **secret**
+> round in the Issue/5 candidate contract ([`rgov-core.js`](../packages/browser/src/rgov-core.js)
+> `councilSecret`), run end to end by
+> [`scripts/localnet/secret-ballot-check.mjs`](../scripts/localnet/secret-ballot-check.mjs)
+> on a local chain and on the playground. Not built: delivering shares to talliers privately,
+> choosing talliers, and the ballot screen in rhogov. Discussion:
+> [quantum-os#504](https://github.com/rhovision-org/quantum-os/issues/504).
 
 ## What the code does
 
@@ -22,9 +26,84 @@
 | Feed the existing tally | `toTallyInput` → ballots and weights for `polls.ts` `tally` or `rho:gov:tally` | anyone |
 | Say what the totals may give away | `leakWarnings` | ballot screen |
 
+Anyone who reads the published round messages can run the check again with `openRound1` and
+`checkRound2`; `checkValidity` runs both in one process for tests.
+
 A tallier must check every packet against the voter's commitment before using it, and must
 refuse a commitment that changed after close. The challenge must be fixed only after every
 commitment is in, or a voter could aim a bad ballot at it.
+
+## The contract round
+
+A secret round is an opt-in part of an Issue/5 issue, beside the sealed and consent rounds. It
+holds commitments and what talliers publish, never a choice or a share.
+
+| Verb (`self` facet, `secret`) | Who | When | What it does |
+| --- | --- | --- | --- |
+| `start [committee, t]` | the opener | open, no ballots yet, no sealed or consent round | records the tallier list (entry *j* holds the shares at *x* = *j* + 1), *t* (2 ≤ *t* ≤ *n* ≤ 32, addresses distinct) and the options |
+| `commit [digests]` | a voter or enrolled guest | while open | stores one 64-hex digest per tallier, concatenated; a re-vote replaces it |
+| `withdraw []` | that voter | while open | removes their commitment |
+| `publish [kind, payload]` | a tallier | after close | `nonce`, `round1`, `round2` or `sums`, once each; base64 text up to 64 KB |
+| read `secretOf [iid]` | anyone | any time | the whole round; `secretSupported` probes for it |
+
+Once a round starts, an open `cast` (including an enrolled guest's) and `addOption` are refused,
+so an issue never mixes open and secret ballots, and the cells keep the options they started
+with. It cannot be turned off. Who may vote is unchanged: `setRoll` and `enroll` still work,
+and closing is the ordinary `close`. Issue/4 and every issue that never starts a round behave
+exactly as before.
+
+**Lifecycle and who may do what.** Open ballots stay the default: an issue is secret only if
+its opener runs `start` while it is open and empty, and the contract has no default that turns
+it on. The secret round has its own policy, separate from the open ballot's:
+
+1. *Open.* `open` works as today and records the options and the roll.
+2. *Make secret.* Only the opener may, and only before any ballot. The committee and *t* are the
+   opener's choice; the contract checks only their shape (distinct, 2 ≤ *t* ≤ *n* ≤ 32), not who
+   the talliers are or whether the group agreed to them. Choosing talliers is deferred (#504).
+3. *Vote.* Anyone on the roll, or an enrolled guest, may commit, re-commit or withdraw while the
+   issue is open. Options are fixed from here; the roll is not (Jim's open-roll rule), and the
+   opener's `setRoll`/`enroll` stay as they are. Eligibility at tally time is the reader's check
+   against the roll and roll log, as for open ballots.
+4. *Close.* The opener's ordinary `close`. Commitments are fixed from then on.
+5. *Tally.* Each listed tallier may publish each of its four posts once. The opener's `propose`
+   records the result as for any issue.
+
+This is a candidate contract. It does not change the team's existing policy for open ballots,
+and nothing here authorizes deploying it.
+
+**What is recorded, and what it proves.** The chain keeps three kinds of record, and none of them
+is a verification:
+
+| Record | Holds | Private? |
+| --- | --- | --- |
+| commitments | one salted SHA-256 digest per voter per tallier | public; reveals nothing without the packet, computationally |
+| validity posts (`round1`, `round2`) | each tallier's shares of values the check opens anyway (0, 1 and masked differences) | public by design |
+| sums | each tallier's weighted sums, with the voters and weights it used | public by design |
+
+The raw ballot material, each voter's packets and salts, never goes on chain. It stays with the
+voter and the tallier it was sent to, and how long they keep it is theirs to decide: the
+contract cannot delete it or limit it. A complaint publishes one packet on purpose.
+
+A result rebuilt from these posts, by the check script or any other client, is a recomputation
+from what the talliers said. It shows the posts are consistent with one another. It does not
+show on its own that every committed ballot was included, that the voters and weights the
+talliers used are the right roll and weights, or that the totals are correct if *n* − *t* + 1
+talliers collude. Those stay the reader's obligations, as *Guarantees and limits* lists them.
+
+The challenge is `challengeFrom` over every voter's address and commitment (sorted), then each
+tallier's nonce in committee order, all read from the chain after close.
+
+**Evidence.** `scripts/localnet/secret-ballot-check.mjs` runs in the *Council native* workflow
+on a fresh disposable chain from the pinned `bin/rnode`, after the existing Council checks pass on
+the same chain. It also checks that an ordinary issue on the same contract still takes open
+ballots and new options. It has passed by hand on a local chain and on the playground.
+
+**What the contract does not check.** It does not verify the sums, the validity rounds or that a
+tallier used the right packets; a reader does that from the posts (the check script shows how).
+The last tallier to publish a nonce sees the others first and could choose its own to steer *r*.
+A tallier colluding with a voter could try nonces offline until a bad ballot passes. Each try
+succeeds with probability at most 2*m*/P for a ballot of *m* cells, so 2^40 tries give about
+*m* × 2^−20. Committing to nonces before close would remove that search; it is not built.
 
 ## Guarantees and limits
 
@@ -95,15 +174,16 @@ is **not yet tested**. Estimate and consent results are computed here, not by an
 
 **Decision boundary.** The field changed from the design's 2^31 − 1 to 2^61 − 1, because a
 challenge from a hash of public data could otherwise be searched by a voter. As a result, the
-chain can't recheck the sums yet. Share delivery, authenticated integration, commitments in the
-Issue contract, tallier selection and winner-only publishing are deferred. A review of this
+chain can't recheck the sums yet. Share delivery, authenticated integration, tallier selection
+and winner-only publishing are deferred; commitments in the Issue contract are now built (see
+*The contract round*). A review of this
 module is not agreement on the delivery decision.
 
 ## Summary
 
-Groups can have a quantum-safe secret ballot. The chain shows who voted, with what weight, and the totals, but never anyone’s choice. It needs no new chain native, and no public-key cryptography in the ballot itself.
+Groups could have a secret ballot whose privacy does not rest on factoring or discrete logs. The chain would show who voted, with what weight, and the totals, but would not directly record anyone’s choice. Shares stay private as long as fewer than *t* talliers collude and shares reach them privately; the public totals, participation and weights can still let someone infer a vote (see *Small groups and weights*). It needs no new chain native, and no public-key cryptography in the ballot itself; delivering shares privately is the one place a post-quantum key exchange is proposed (see *Decisions*).
 
-The idea is to split each ballot into secret shares, not to encrypt it. A voter splits their ballot into random shares, one for each of a small committee of talliers (for example any 2 of 3). Only salted hash commitments to the shares go on chain. Each tallier adds up the shares it holds and publishes its sums, and anyone can rebuild the totals from those sums. One share, or any set smaller than the threshold, says nothing about the vote, whatever computer is used. That holds only under the assumptions in *Guarantees and limits* below. The hash commitments are a separate, computational property.
+The idea is to split each ballot into secret shares, not to encrypt it. A voter splits their ballot into random shares, one for each of a small committee of talliers (for example any 2 of 3). Only salted hash commitments to the shares go on chain. Each tallier adds up the shares it holds and publishes its sums, and anyone can rebuild the totals from those sums. One share, or any set smaller than the threshold, says nothing about the vote, whatever computer is used. That holds only under the assumptions in *Guarantees and limits* above. The hash commitments are a separate, computational property.
 
 This would be one optional setting per group, beside the open ballot rhogov has today and a simpler *sealed* ballot (hidden until close, then shown with names). Open stays the default.
 
@@ -147,12 +227,12 @@ The hard part on a blockchain is that **everything posted is public forever**. A
 
 ## Options compared
 
-Secret sharing among talliers is the only option that is secret after close, quantum-safe, and possible on rholo without a new native.
+Of these, secret sharing among talliers is the only one that keeps choices secret after close (under the assumptions above), relies on no factoring or discrete-log hardness, and needs no new rholo native.
 
 | Option | Secret after close | Quantum-safe on chain | Weights and delegation | Needs from rholo | Main risk |
 | --- | --- | --- | --- | --- | --- |
 | **Sealed (commit, then reveal)** | no | yes (hash) | unchanged | nothing (Issue/5 has it) | anonymity is never gained |
-| **Secret-shared tally** (Prio-style) | yes | yes; shares reveal nothing on their own | public weights multiply shares | nothing; modular sums in rholang | enough colluding talliers can open ballots; talliers must be online at close |
+| **Secret-shared tally** (Prio-style) | yes, if fewer than *t* talliers collude | yes for shares (fewer than *t* reveal nothing); commitments are computational (SHA-256) | public weights multiply shares | nothing for commitments and complaints; checking tallier sums on chain is deferred (122-bit products) | enough colluding talliers can open ballots; talliers must be online at close |
 | **Homomorphic encryption** (Helios-style ElGamal) | yes | **no**: a quantum computer can later decrypt the archived ballots | works | elliptic-curve arithmetic native | breaks the security rule |
 | **Lattice encryption** (e.g. Epoque, T-EVOLVE) | yes | yes, in theory | works | large proofs; new verifier native | research-grade, heavy in a browser |
 | **Anonymous tokens with nullifiers** (Semaphore-style, using STARK proofs) | yes, and ballots are public but unlinkable | yes (STARKs are hash-based) | weight must be split into unit tokens; liquid delegation is hard | STARK verifier native | large build; a weight can identify a voter |
@@ -162,7 +242,7 @@ The rvote discussion from 2020 ([issue 18](https://github.com/rhovision-org/rvot
 
 ## Recommended design: the secret-shared tally
 
-Each ballot is split into Shamir shares for a committee of *n* talliers, and any *t* of them can open the **totals**. Fewer than *t* learn nothing about any ballot. The suggested default is 2 of 3. All arithmetic is mod the prime 2^61 − 1. A smaller field would let a voter search for a challenge that hides a bad ballot.
+Each ballot is split into Shamir shares for a committee of *n* talliers, and any *t* of them can open the **totals**. Fewer than *t* learn nothing about any ballot from their shares, given the assumptions in *Guarantees and limits*. The suggested default is 2 of 3. All arithmetic is mod the prime 2^61 − 1. A smaller field would let a voter search for a challenge that hides a bad ballot.
 
 **How a vote runs**
 
@@ -173,7 +253,7 @@ Each ballot is split into Shamir shares for a committee of *n* talliers, and any
 5. **Deliver off chain.** Each share and salt is encrypted to its tallier and sent through the room, or held by the room daemon until the tallier is online. Nothing encrypted goes on chain, so breaking ML-KEM later would reveal nothing from the chain.
 6. **Close.** The roll is fixed. `rho:gov:resolveWeights` runs as today, with the voters who committed as the direct voters, so delegation and trust weights stay public and unchanged.
 7. **Sum.** Each tallier checks its shares against the commitments, runs the validity check with the other talliers, multiplies each share by the voter’s public weight, and publishes one sum per cell.
-8. **Open totals.** Anyone combines any *t* tallier sums into the weighted totals. With *n* > *t* every subset must agree, so a tallier who lies is caught.
+8. **Open totals.** Anyone combines any *t* tallier sums into the weighted totals. With *n* > *t* every subset must agree, so a lying tallier shows up as an inconsistency, and when *n* ≥ *t* + 2 a possible suspect is suggested. This holds under the assumptions in *Guarantees and limits*: it is detection, not definitive attribution, and *n* − *t* + 1 or more talliers lying together go unnoticed.
 9. **Decide.** The totals go to the existing `rho:gov:tally` (see the rholo section), and the result is recorded as today.
 
 **Complaints without losing secrecy.** If a tallier says a share never arrived or didn’t match, the voter can publish that one share and its salt. One share reveals nothing when *t* ≥ 2, so the dispute is settled in public at no cost to the voter’s secrecy.
