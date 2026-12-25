@@ -43,6 +43,8 @@ export interface HeardRating extends Subject {
   raterKind?: "person" | "group";
   raterLabel: string;
   bot?: boolean;
+  /** Why, in the rater's words (#484 step 11). A bot must give one; a person may. */
+  reason?: string;
   value: number;
   at: number;
   room: string;
@@ -80,8 +82,10 @@ export function heardFrom(body: Record<string, unknown>, rater: string, raterLab
   const value = clampValue(body.value);
   if (!s || value === null) return null;
   if (s.kind === "person" && s.id === rater) return null;        // nobody rates themselves
+  const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 300) : "";
+  if (bot && !reason) return null;                               // a bot gives the reason for each rating
   const at = typeof body.at === "number" && Number.isFinite(body.at) ? body.at : Date.now();
-  return { ...s, rater, raterLabel: raterLabel.slice(0, 120), bot, value, at, room };
+  return { ...s, rater, raterLabel: raterLabel.slice(0, 120), bot, value, at, room, ...(reason ? { reason } : {}) };
 }
 
 /** Your own ratings, private to this browser and this identity. */
@@ -245,7 +249,7 @@ export function viewOf(
       level.set(k, v);
       const who = labelOf(h) + (h.bot ? " (a bot)" : "") + (h.raterKind === "group" ? " (a group's decision)" : "");
       const via = why.get(raterKey(h))?.direct ? `you gave ${labelOf(h)} ${rl}` : `you trust ${labelOf(h)} at ${rl}`;
-      why.set(k, { level: v, direct: false, reason: `${v}, because ${via} and ${who} gave this ${h.value}` });
+      why.set(k, { level: v, direct: false, reason: `${v}, because ${via} and ${who} gave this ${h.value}${h.reason ? `: “${h.reason}”` : ""}` });
       changed = true;
     }
     if (!changed) break;

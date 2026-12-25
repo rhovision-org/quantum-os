@@ -8528,6 +8528,20 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
           () => sys("✗ couldn't copy to the clipboard here."));
         break;
       }
+      if (sub === "rate") {
+        // /agent rate on|off [agent] — the owner turns an agent's ratings on or off (#484 step 11).
+        const owner = agentOwnerCap(false);
+        if (!owner) { sys("✗ only an agent's owner can turn its ratings on — the agent you add with /agent add is yours"); break; }
+        const v = (restWords[0] ?? "").toLowerCase();
+        const on = v === "on" ? true : v === "off" ? false : undefined;
+        const target = pickAgentFor(on === undefined ? restWords[0] : restWords[1]);
+        if ("error" in target) { sys(`✗ ${target.error}`); break; }
+        const env: Record<string, unknown> = { kind: "agent-ctl", op: "rate", owner, ...(on === undefined ? {} : { on }) };
+        pendingAgentCtl.set(target.peerId, Date.now() + 30_000);
+        if (!qpeer?.send(target.peerId, env)) { sys(`✗ couldn't reach ${peerLabel(target.peerId)} right now`); break; }
+        sys(`asking ${peerLabel(target.peerId)}…`);
+        break;
+      }
       if (sub === "grant" || sub === "grants" || sub === "revoke" || sub === "update" || sub === "restart") {
         // Owner commands go to the agent as a DIRECT envelope carrying this
         // browser's owner capability — never as chat, which every peer sees.

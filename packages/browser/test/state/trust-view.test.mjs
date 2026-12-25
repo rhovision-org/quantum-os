@@ -78,8 +78,13 @@ await runner.test("nobody rates themselves; a bot is named as one", () => {
   assertEqual(tv.heardFrom({ subject: person(ana, "Ana"), value: 5 }, ana, "Ana", "r"), null);
   const r = new tv.RatingStore(mem(), me);
   r.set(person(bo, "Helper"), 3);
-  const v = tv.viewOf(r.list(), [tv.heardFrom({ subject: file, value: 4, at: 1 }, bo, "Helper", "r", true)], me);
+  // A bot gives the reason for each rating (#484 step 11): without one it is not heard.
+  assertEqual(tv.heardFrom({ subject: file, value: 4, at: 1 }, bo, "Helper", "r", true), null);
+  const v = tv.viewOf(r.list(), [tv.heardFrom({ subject: file, value: 4, at: 1, reason: "checked it" }, bo, "Helper", "r", true)], me);
   assert(v.get(`file:${file.id}`).reason.includes("Helper (a bot)"));
+  assert(v.get(`file:${file.id}`).reason.includes("“checked it”"));
+  // A person may give one too; it is capped.
+  assertEqual(tv.heardFrom({ subject: file, value: 4, at: 1, reason: "x".repeat(400) }, ana, "Ana", "r").reason.length, 300);
 });
 
 await runner.test("/gov trust ratings come in by anchor, once", () => {
