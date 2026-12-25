@@ -1,12 +1,16 @@
 # Secret ballots for groups
 
-> **Status (2026-12-25):** the core is code, the rest is design. Built and tested:
-> [`packages/browser/src/secret-ballot.js`](../packages/browser/src/secret-ballot.js) — shares,
-> commitments, the 0-or-1 validity check, weighted tallier sums, opening the totals, the
-> cross-check that catches a lying tallier, and the small-group warnings
-> (`node packages/browser/src/secret-ballot.js --selftest`, in CI). Not built: delivering
-> shares to talliers, commitments in the rgov-core Issue contract, and the ballot screen in
-> rhogov. Discussion: [quantum-os#504](https://github.com/rhovision-org/quantum-os/issues/504).
+> **Status (2026-12-25):** the core and the contract are code; delivery and the screen are
+> design. Built and tested: [`packages/browser/src/secret-ballot.js`](../packages/browser/src/secret-ballot.js)
+> — shares, commitments, the 0-or-1 validity check, weighted tallier sums, opening the totals,
+> the cross-check that catches a lying tallier, and the small-group warnings
+> (`node packages/browser/src/secret-ballot.js --selftest`, in CI); and an opt-in **secret**
+> round in the Issue/5 candidate contract ([`rgov-core.js`](../packages/browser/src/rgov-core.js)
+> `councilSecret`), run end to end by
+> [`scripts/localnet/secret-ballot-check.mjs`](../scripts/localnet/secret-ballot-check.mjs)
+> on a local chain and on the playground. Not built: delivering shares to talliers privately,
+> choosing talliers, and the ballot screen in rhogov. Discussion:
+> [quantum-os#504](https://github.com/rhovision-org/quantum-os/issues/504).
 
 ## What the code does
 
@@ -22,9 +26,41 @@
 | Feed the existing tally | `toTallyInput` → ballots and weights for `polls.ts` `tally` or `rho:gov:tally` | anyone |
 | Say what the totals may give away | `leakWarnings` | ballot screen |
 
+Anyone who reads the published round messages can run the check again with `openRound1` and
+`checkRound2`; `checkValidity` runs both in one process for tests.
+
 A tallier must check every packet against the voter's commitment before using it, and must
 refuse a commitment that changed after close. The challenge must be fixed only after every
 commitment is in, or a voter could aim a bad ballot at it.
+
+## The contract round
+
+A secret round is an opt-in part of an Issue/5 issue, beside the sealed and consent rounds. It
+holds commitments and what talliers publish, never a choice or a share.
+
+| Verb (`self` facet, `secret`) | Who | When | What it does |
+| --- | --- | --- | --- |
+| `start [committee, t]` | the opener | open, no ballots yet, no sealed or consent round | records the tallier list (entry *j* holds the shares at *x* = *j* + 1), *t* (2 ≤ *t* ≤ *n* ≤ 32, addresses distinct) and the options |
+| `commit [digests]` | a voter or enrolled guest | while open | stores one 64-hex digest per tallier, concatenated; a re-vote replaces it |
+| `withdraw []` | that voter | while open | removes their commitment |
+| `publish [kind, payload]` | a tallier | after close | `nonce`, `round1`, `round2` or `sums`, once each; base64 text up to 64 KB |
+| read `secretOf [iid]` | anyone | any time | the whole round; `secretSupported` probes for it |
+
+Once a round starts, an open `cast` (including an enrolled guest's) and `addOption` are refused,
+so an issue never mixes open and secret ballots, and the cells keep the options they started
+with. It cannot be turned off. Who may vote is unchanged: `setRoll` and `enroll` still work,
+and closing is the ordinary `close`. Issue/4 and every issue that never starts a round behave
+exactly as before.
+
+The challenge is `challengeFrom` over every voter's address and commitment (sorted), then each
+tallier's nonce in committee order, all read from the chain after close.
+
+**What the contract does not check.** It does not verify the sums, the validity rounds or that a
+tallier used the right packets; a reader does that from the posts (the check script shows how).
+The last tallier to publish a nonce sees the others first and could choose its own to steer *r*.
+A tallier colluding with a voter could try nonces offline until a bad ballot passes. Each try
+succeeds with probability at most 2*m*/P for a ballot of *m* cells, so 2^40 tries give about
+*m* × 2^−20. Committing to nonces before close would remove that search; it is not built.
 
 ## Guarantees and limits
 
@@ -95,8 +131,9 @@ is **not yet tested**. Estimate and consent results are computed here, not by an
 
 **Decision boundary.** The field changed from the design's 2^31 − 1 to 2^61 − 1, because a
 challenge from a hash of public data could otherwise be searched by a voter. As a result, the
-chain can't recheck the sums yet. Share delivery, authenticated integration, commitments in the
-Issue contract, tallier selection and winner-only publishing are deferred. A review of this
+chain can't recheck the sums yet. Share delivery, authenticated integration, tallier selection
+and winner-only publishing are deferred; commitments in the Issue contract are now built (see
+*The contract round*). A review of this
 module is not agreement on the delivery decision.
 
 ## Summary

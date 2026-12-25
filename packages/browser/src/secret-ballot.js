@@ -348,17 +348,15 @@ function openField(msgs, t, pick) {
 }
 
 /**
- * Run the whole check for one voter, from the packets the talliers hold (in one
- * process, for tests and a single coordinator; in a room each tallier computes
- * its own round messages and the openings are shared).
- * Returns { valid, reason?, suspects? }.
+ * Open one voter's first-round messages (one per tallier, any t of them).
+ * Anyone can run this on what talliers published. Returns
+ * { valid: true, opened: [{d, e}, …] } for validityRound2, or { valid: false, reason, suspects? }.
  */
-export function checkValidity(packets, r, spec, committee) {
+export function openRound1(r1, spec, committee) {
   const { t } = checkCommittee(committee);
   const { oneHot, labels } = cellsOf(spec);
-  if (packets.length < t) return { valid: false, reason: "not enough talliers" };
-  if (packets.some((p) => p.cells.length !== labels.length)) return { valid: false, reason: "wrong number of cells" };
-  const r1 = packets.map((p) => validityRound1(p, r));
+  if (r1.length < t) return { valid: false, reason: "not enough talliers" };
+  if (r1.some((m) => m.cells.length !== labels.length)) return { valid: false, reason: "wrong number of cells" };
   if (oneHot) {
     const s = openField(r1, t, (m) => m.sum);
     if (!s.ok) return { valid: false, reason: s.reason, suspects: s.suspects };
@@ -373,13 +371,33 @@ export function checkValidity(packets, r, spec, committee) {
     if (!d.ok || !e.ok) return { valid: false, reason: "talliers disagree", suspects: (d.suspects ?? e.suspects) };
     opened.push({ d: d.value, e: e.value });
   }
-  const r2 = packets.map((p) => validityRound2(p, r, opened));
+  return { valid: true, opened };
+}
+
+/** Check one voter's second-round messages: every cell's product check must open to 0. */
+export function checkRound2(r2, spec, committee) {
+  const { t } = checkCommittee(committee);
+  const { labels } = cellsOf(spec);
+  if (r2.length < t) return { valid: false, reason: "not enough talliers" };
+  if (r2.some((m) => m.cells.length !== labels.length)) return { valid: false, reason: "wrong number of cells" };
   for (let i = 0; i < labels.length; i++) {
     const sg = openField(r2, t, (m) => m.cells[i].sigma);
     if (!sg.ok) return { valid: false, reason: sg.reason, suspects: sg.suspects };
     if (sg.value !== 0n) return { valid: false, reason: `cell ${i} failed the product check` };
   }
   return { valid: true };
+}
+
+/**
+ * Run the whole check for one voter, from the packets the talliers hold (in one
+ * process, for tests and a single coordinator; in a room each tallier computes
+ * its own round messages, publishes them, and anyone runs openRound1 and checkRound2).
+ * Returns { valid, reason?, suspects? }.
+ */
+export function checkValidity(packets, r, spec, committee) {
+  const one = openRound1(packets.map((p) => validityRound1(p, r)), spec, committee);
+  if (!one.valid) return one;
+  return checkRound2(packets.map((p) => validityRound2(p, r, one.opened)), spec, committee);
 }
 
 // ---------------------------------------------------------------- tally

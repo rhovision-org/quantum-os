@@ -1185,6 +1185,68 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
     }
   } |
 
+  // Secret ballot (secret-ballot/1, docs/secret-ballots.md). The chain holds
+  // only salted SHA-256 commitments, one per tallier, and what the talliers
+  // publish after close. It never sees a choice or a share, and it does not
+  // check the sums: anyone does that with secret-ballot.js openTotals. Opt-in
+  // per issue, opener-only, before the first ballot; it cannot be undone, so
+  // an issue never mixes open and secret ballots. The roll stays open.
+  // Tallier j of the committee list holds the shares at x = j + 1.
+  contract councilSecret(@me, @iid, @action, @args, @i, ret) = {
+    let @r <- i.getOrElse("secret", {}) in {
+      match [action, args] {
+        ["start", [committee /\ List, t /\ Int]] => {
+          match [
+            i.get("by") == me and i.get("status") == "open",
+            r == {} and i.get("ballots") == {} and i.getOrElse("sealed", {}) == {} and i.getOrElse("consent", {}) == {},
+            t >= 2 and t <= committee.length() and committee.length() <= 32
+              and committee.toSet().size() == committee.length()
+          ] {
+            [true, true, true] => {
+              ret!((i.set("secret", {"version": "secret-ballot/1", "committee": committee, "t": t,
+                "options": i.get("options"), "commits": {}, "posts": {}}), ("secret-started", iid)))
+            }
+            _ => { ret!((i, ("gov-error", "only the opener can make an empty issue secret, with t >= 2 of at most 32 distinct talliers", iid))) }
+          }
+        }
+        ["commit", [digests /\ String]] => {
+          match [
+            r != {} and i.get("status") == "open",
+            i.get("voters").contains(me) or i.getOrElse("guests", {}).contains(me),
+            digests.length() == 64 * r.getOrElse("committee", []).length()
+          ] {
+            [true, true, true] => {
+              ret!((i.set("secret", r.set("commits", r.get("commits").set(me, digests))), ("secret-committed", iid, me)))
+            }
+            _ => { ret!((i, ("gov-error", "secret commit needs an open secret issue, a voter on the roll and one digest per tallier", iid))) }
+          }
+        }
+        ["withdraw", []] => {
+          match r != {} and i.get("status") == "open" and r.getOrElse("commits", {}).contains(me) {
+            true => { ret!((i.set("secret", r.set("commits", r.get("commits").delete(me))), ("secret-withdrawn", iid, me))) }
+            false => { ret!((i, ("gov-error", "no secret commitment to withdraw", iid))) }
+          }
+        }
+        ["publish", [kind /\ String, payload /\ String]] => {
+          let @mine <- r.getOrElse("posts", {}).getOrElse(me, {}) in {
+            match [
+              r != {} and i.get("status") == "closed",
+              r.getOrElse("committee", []).toSet().contains(me),
+              ["nonce", "round1", "round2", "sums"].toSet().contains(kind)
+                and mine.contains(kind) == false and payload.length() > 0 and payload.length() <= 65536
+            ] {
+              [true, true, true] => {
+                ret!((i.set("secret", r.set("posts", r.get("posts").set(me, mine.set(kind, payload)))), ("secret-published", iid, me, kind)))
+              }
+              _ => { ret!((i, ("gov-error", "only a tallier publishes, once per kind, after close", iid))) }
+            }
+          }
+        }
+        _ => { ret!((i, ("gov-error", "bad secret action", iid))) }
+      }
+    }
+  } |
+
   contract councilCommitment(@me, @iid, @verb, @args, @i, ret) = {
     let @grants <- i.getOrElse("commitments", {}) in {
       match [verb, args] {
@@ -1427,6 +1489,18 @@ const COUNCIL_DISPATCH = String.raw`        ["commitment", [iid /\ String, op, a
           }
         }
 
+        ["secret", [iid /\ String, action, args]] => {
+          match s.getOrElse(iid, Nil) {
+            Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
+            i => {
+              new answer in {
+                councilSecret!(me, iid, action, args, i, *answer) |
+                for (@(updated, result) <- answer) { state!(s.set(iid, updated)) | ownerIdx!(idx) | ret!(result) }
+              }
+            }
+          }
+        }
+
         ["sealed", [iid /\ String, action, args]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
@@ -1552,6 +1626,9 @@ const COUNCIL_DISPATCH = String.raw`        ["commitment", [iid /\ String, op, a
 
 `;
 // Match under the same state join as the mutation, including after closure.
+// A secret issue takes commitments, never open ballots or new options.
+const SECRET_GUARD = `            {"secret": _, ..._} => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "secret ballot: commit instead", iid)) }
+`;
 const ROUND_GUARD = `            {"frozenByConsent": _, ..._} => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "arguments frozen by consent", iid)) }
             {"sealed": {"closed": false, ..._}, ..._} => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "sealed round active", iid)) }
             {"consent": _, ..._} => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "consent round frozen", iid)) }
@@ -1610,7 +1687,7 @@ ${v5 ? ROUND_GUARD : ""}            i => {
         ["addOption", [iid, opt]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
-${v5 ? ROUND_GUARD : ""}            i => {
+${v5 ? SECRET_GUARD : ""}${v5 ? ROUND_GUARD : ""}            i => {
               match i.getOrElse("status", "open") == "open" {
                 false => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not open", iid)) }
                 true  => { state!(s.set(iid, i.set("options", i.getOrElse("options", []) ++ [opt]))) | ownerIdx!(idx) | ret!(("option", iid, opt)) }
@@ -1637,7 +1714,7 @@ ${v5 ? ROUND_GUARD : ""}            i => {
                         match s2.getOrElse(iid, Nil) {
                           Nil => { state!(s2) | r2!(("gov-error", "issue gone", iid)) }
                           i2 => {
-                            match i2.getOrElse("status", "open") == "open"${v5 ? ' and i2.getOrElse("consent", {}) == {} and i2.getOrElse("sealed", {}).getOrElse("closed", true)' : ""} {
+                            match i2.getOrElse("status", "open") == "open"${v5 ? ' and i2.getOrElse("consent", {}) == {} and i2.getOrElse("sealed", {}).getOrElse("closed", true) and i2.getOrElse("secret", {}) == {}' : ""} {
                               false => { state!(s2) | r2!(("gov-error", "not open", iid)) }
                               true  => { state!(s2.set(iid, i2.set("ballots", i2.getOrElse("ballots", {}).set(addr, choices)))) | r2!(("cast", iid, addr)) }
                             }
@@ -1661,7 +1738,7 @@ ${v5 ? ROUND_GUARD : ""}            i => {
         ["cast", [iid, choices]] => {
           match s.getOrElse(iid, Nil) {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
-${v5 ? ROUND_GUARD : ""}            i => {
+${v5 ? SECRET_GUARD : ""}${v5 ? ROUND_GUARD : ""}            i => {
               match [i.getOrElse("status", "open") == "open",
                      i.getOrElse("voters", {}).contains(me) or i.getOrElse("guests", {}).contains(me)] {
                 [false, _] => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not open", iid)) }
@@ -1730,7 +1807,7 @@ ${v5 ? ROUND_GUARD : ""}            i => {
       state!(s) | ownerIdx!(idx) |
       match [verb, args] {
         // -> rho:gov:tally arg 1
-${v5 ? '        ["sealedSupported", []] => { ret!(true) }\n        ["commitmentsSupported", []] => { ret!(true) }\n        ["consentSupported", []] => { ret!(true) }\n        ["consentArgsPolicySupported", []] => { ret!(true) }\n        ["consentPolicySupported", []] => { ret!(true) }\n        ["consentCombinedPolicySupported", []] => { ret!(true) }\n' : ""}        ["ballotsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("ballots", {})) }
+${v5 ? '        ["sealedSupported", []] => { ret!(true) }\n        ["secretSupported", []] => { ret!(true) }\n        ["secretOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("secret", {})) }\n        ["commitmentsSupported", []] => { ret!(true) }\n        ["consentSupported", []] => { ret!(true) }\n        ["consentArgsPolicySupported", []] => { ret!(true) }\n        ["consentPolicySupported", []] => { ret!(true) }\n        ["consentCombinedPolicySupported", []] => { ret!(true) }\n' : ""}        ["ballotsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("ballots", {})) }
         ["votersOf",  [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("voters", {}).keys().toList()) }
         ["guestsOf",  [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("guests", {}).keys().toList()) }
         ["optionsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("options", [])) }
@@ -1753,7 +1830,7 @@ export const ISSUE_RHO = preamble("Issue/4")
   .replace("VERBS", issueVerbs(false));
 
 export const ISSUE_V5_RHO = preamble("Issue/5")
-  .replace("HELPERS", "councilSeal, councilCommitment, sealHash(`rho:crypto:sha256Hash`), councilConsent, councilArgsSnapshot, councilArgsDigest, pickCouncilAction, sealBlock(`rho:block:data`),")
+  .replace("HELPERS", "councilSeal, councilSecret, councilCommitment, sealHash(`rho:crypto:sha256Hash`), councilConsent, councilArgsSnapshot, councilArgsDigest, pickCouncilAction, sealBlock(`rho:block:data`),")
   .replace("new state, ownerCh,", "new state, ownerIdx, ownerCh,")
   .replace("state!({}) |", "state!({}) | ownerIdx!({}) |")
   .replace("VERBS", COUNCIL_HELPERS + issueVerbs(true));
@@ -2302,6 +2379,43 @@ export const setRollProgram = (uri, iid, voters) =>
   writeProgram(uri, "self", "setRoll", [q(iid), `{${voters.map((v) => `${q(v)}: true`).join(", ")}}`]);
 export const ballotsOfProgram = (uri, iid) => readProgram(uri, "ballotsOf", [q(iid)]);
 export const issuesOfProgram  = (uri, gid) => readProgram(uri, "issuesOf", [q(gid)]);
+// Secret ballots (Issue/5 only; secret-ballot.js makes the commitments and
+// packets). Committee order is tallier order: entry j holds shares at x = j + 1.
+const HEX64 = /^[0-9a-f]{64}$/;
+export const secretStartProgram = (uri, iid, committee, t) => {
+  if (!Array.isArray(committee) || new Set(committee).size !== committee.length || committee.length > 32) throw new Error("committee: at most 32 distinct addresses");
+  if (!Number.isInteger(t) || t < 2 || t > committee.length) throw new Error("t must be a whole number from 2 to the committee size");
+  return writeProgram(uri, "self", "secret", [q(iid), q("start"), `[[${committee.map(q).join(", ")}], ${t}]`]);
+};
+export const secretCommitProgram = (uri, iid, commitments) => {
+  if (!Array.isArray(commitments) || !commitments.length || !commitments.every((c) => HEX64.test(c))) throw new Error("one 64-hex commitment per tallier");
+  return writeProgram(uri, "self", "secret", [q(iid), q("commit"), `[${q(commitments.join(""))}]`]);
+};
+export const secretWithdrawProgram = (uri, iid) => writeProgram(uri, "self", "secret", [q(iid), q("withdraw"), "[]"]);
+export const secretPublishProgram = (uri, iid, kind, payload) => {
+  if (!["nonce", "round1", "round2", "sums"].includes(kind)) throw new Error("kind is nonce, round1, round2 or sums");
+  const text = typeof payload === "string" ? payload : JSON.stringify(payload, (_, v) => (typeof v === "bigint" ? v.toString(16) : v));
+  // A rholang string has no escapes, so a quote in JSON cannot be carried as
+  // typed. Base64 has no quote or backslash; secretPostOf reads it back.
+  const b64 = base64Of(text);
+  if (!text || b64.length > 65536) throw new Error("payload must be 1 to 65536 characters once encoded");
+  return writeProgram(uri, "self", "secret", [q(iid), q("publish"), `[${q(kind)}, ${q(b64)}]`]);
+};
+const base64Of = (text) => {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+};
+/** Read back one published post (as secretPublishProgram wrote it); JSON is parsed. */
+export const secretPostOf = (stored) => {
+  if (typeof stored !== "string") return null;
+  const text = new TextDecoder().decode(Uint8Array.from(atob(stored), (c) => c.charCodeAt(0)));
+  try { return JSON.parse(text); } catch { return text; }
+};
+export const secretOfProgram = (uri, iid) => readProgram(uri, "secretOf", [q(iid)]);
+/** Split a stored commitment string back into one digest per tallier. */
+export const splitCommitments = (digests) => (String(digests).match(/[0-9a-f]{64}/g) ?? []);
 
 // --- Channel ---------------------------------------------------------------
 // `name` is the publisher's own; `id` is `<publisher address>/<name>`.
