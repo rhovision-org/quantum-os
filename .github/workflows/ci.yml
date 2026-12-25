@@ -192,6 +192,8 @@ jobs:
       - name: Secret ballot selftest
         run: node packages/browser/src/secret-ballot.js --selftest
 
+      - name: Secret ballot share delivery test (draft, #504)
+        run: node --test packages/browser/test/share-delivery.test.mjs
       # Totals from the shared tally give the same counts, IRV rounds and
       # winners in polls.ts `tally` as the plain ballots would.
       - name: Secret ballot tally equivalence test

@@ -105,6 +105,34 @@ A tallier colluding with a voter could try nonces offline until a bad ballot pas
 succeeds with probability at most 2*m*/P for a ballot of *m* cells, so 2^40 tries give about
 *m* × 2^−20. Committing to nonces before close would remove that search; it is not built.
 
+## Share delivery (draft, needs Aria's concurrence)
+
+> **Not merged.** This section describes the draft in
+> [`packages/browser/src/share-delivery.js`](../packages/browser/src/share-delivery.js), which
+> waits on the ML-KEM decision in #504. It is experimental.
+
+Each tallier makes an ML-KEM-768 key pair for the issue (`newTallierKey`) and announces the
+public key, signed with their dyncap identity. A voter seals each packet to its tallier's key
+(`sealPacket`): a fresh ML-KEM encapsulation, HKDF-SHA256 to an AES-256-GCM key, with the issue,
+voter, tallier number and key fingerprint bound as additional data. The tallier opens it
+(`openPacket`) and then checks it against the on-chain commitment with `verifyPacket`.
+
+Because only the tallier's key opens an envelope, it can travel over the room's ordinary channel,
+be held by the room daemon until the tallier comes online, or be passed any other way.
+
+What it needs and what it does not give:
+
+- **Talliers must be reachable before close.** A tallier who never receives a packet cannot sum
+  it; the voter can re-send, or publish that one packet in a complaint.
+- **The tallier's public key must be authentic.** Whoever swaps it reads that tallier's shares.
+  Today that rests on a dyncap-signed announcement; recording fingerprints on chain at `start`
+  would be stronger and is not built.
+- **Recorded copies.** An envelope is not exposed to Shor's algorithm; a recorded copy stays
+  closed to a future quantum computer unless ML-KEM itself is broken. A copy sent over a direct
+  WebRTC channel without this envelope would not have that property.
+- **A tallier's seed opens every packet sealed to it.** Keep it until the tally is published, then
+  delete it.
+
 ## Guarantees and limits
 
 This section states what the code establishes and under which assumptions. It is the bar the

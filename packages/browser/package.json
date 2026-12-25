@@ -15,6 +15,7 @@
   "dependencies": {
     "@noble/curves": "^2.3.0",
     "@noble/hashes": "^2.3.0",
+    "@noble/post-quantum": "0.8.1",
     "@quantum-os/zfa-core": "workspace:*"
   },
   "devDependencies": {
