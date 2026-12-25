@@ -192,6 +192,11 @@ jobs:
       - name: Secret ballot selftest
         run: node packages/browser/src/secret-ballot.js --selftest
 
+      # Totals from the shared tally give the same counts, IRV rounds and
+      # winners in polls.ts `tally` as the plain ballots would.
+      - name: Secret ballot tally equivalence test
+        run: node --test packages/browser/test/secret-ballot.test.mjs
+
       - name: Cooperative closure experiment harness selftest
         run: node scripts/qos-cli/cooperative-closure-experiment.mjs --selftest
 

@@ -4,10 +4,12 @@
 //
 // A ballot is never encrypted. It is split into Shamir shares, one for each of
 // n talliers, and any t of them (2 <= t <= n) can open the TOTALS. Fewer than t
-// shares say nothing about a ballot, against any computer, quantum or not, so
-// nothing a voter publishes can be opened later. What goes on a public record
-// is one salted SHA-256 commitment per tallier, which is the record that the
-// voter voted and what a complaint is checked against.
+// shares say nothing about a ballot, against an attacker of any power, given
+// good randomness, fewer than t colluding talliers and private delivery. What
+// goes on a public record is one salted SHA-256 commitment per tallier: the
+// record that the voter voted and what a complaint is checked against. Those
+// commitments hide only computationally. The exact guarantees and limits are
+// in the design doc, "Guarantees and limits".
 //
 // What this file holds, each part pure and recomputable:
 //
@@ -32,8 +34,9 @@
 // coefficients of h = f·g where f(z) = u + (x-u)z and g(z) = v + (x-1-v)z, and a
 // multiplication triple (a, b, c = ab). Talliers open h(1), which is x(x-1) and
 // must be 0, and check h(r) = f(r)g(r) at a challenge r chosen after ballots are
-// fixed, using the triple. A cheating voter passes with probability at most
-// 2/P per cell. Every value opened is 0 or uniformly random, so the check
+// fixed, using the triple. With r uniform and independent of the ballot, a
+// cheating voter passes with probability at most 2/P per cell (2m/P for m
+// cells), if the talliers follow the protocol. Every value opened is 0 or uniformly random, so the check
 // reveals nothing about an honest ballot. (Corrigan-Gibbs and Boneh, "Prio",
 // NSDI 2017.) The challenge r must not be known to voters when they commit,
 // for example the hash of the closed commitment set and of nonces each tallier
@@ -46,6 +49,11 @@ export const P = (1n << 61n) - 1n;
 export const VERSION = "secret-ballot/1";
 export const MAX_RANKED_OPTIONS = 5;
 export const MAX_TALLIERS = 32;
+/**
+ * Weights are whole numbers and every total is at most this, so each total is
+ * exact both as a field element (it is far below P) and as a JS number.
+ */
+export const MAX_TOTAL_WEIGHT = Number.MAX_SAFE_INTEGER;
 
 // ---------------------------------------------------------------- field
 
@@ -385,30 +393,38 @@ export function tallierSums(packets, weights = {}) {
   if (!packets.length) throw new Error("no ballots to sum");
   const tallier = packets[0].tallier, len = packets[0].cells.length;
   const sums = Array(len).fill(0n);
-  const voters = [];
+  const used = {};
+  let total = 0;
   for (const p of packets) {
     if (p.tallier !== tallier || p.cells.length !== len) throw new Error("packets from different talliers or issues");
+    if (Object.hasOwn(used, p.voter)) throw new Error(`two ballots from ${p.voter}`);
     const w = weights[p.voter] ?? 0;
     if (!Number.isSafeInteger(w) || w < 0) throw new Error(`weight for ${p.voter} must be a whole number`);
-    voters.push(p.voter);
+    total += w;
+    if (total > MAX_TOTAL_WEIGHT) throw new Error("total weight is out of range");
+    used[p.voter] = w;
     p.cells.forEach((c, i) => { sums[i] = add(sums[i], mul(unhex(c.x), BigInt(w))); });
   }
-  return { tallier, voters: voters.sort(), sums: sums.map(hex) };
+  const sorted = Object.fromEntries(Object.keys(used).sort().map((v) => [v, used[v]]));
+  return { tallier, voters: Object.keys(sorted), weights: sorted, sums: sums.map(hex) };
 }
 
 /** Open the totals from at least t talliers' sums; every tallier must agree. */
 export function openTotals(sumMessages, committee) {
   const { t } = checkCommittee(committee);
   if (sumMessages.length < t) return { ok: false, reason: `need sums from ${t} talliers` };
-  const roll = JSON.stringify(sumMessages[0].voters);
-  if (sumMessages.some((m) => JSON.stringify(m.voters) !== roll)) {
-    return { ok: false, reason: "talliers summed different ballots", voters: sumMessages.map((m) => ({ tallier: m.tallier, voters: m.voters })) };
+  // Talliers must say they summed the same ballots with the same weights. This
+  // compares what they report; it does not prove the report is the authorized
+  // roll and weights, which the caller checks against the issue's record.
+  const roll = JSON.stringify(sumMessages[0].weights ?? sumMessages[0].voters);
+  if (sumMessages.some((m) => JSON.stringify(m.weights ?? m.voters) !== roll)) {
+    return { ok: false, reason: "talliers summed different ballots or weights", voters: sumMessages.map((m) => ({ tallier: m.tallier, weights: m.weights })) };
   }
   const totals = [];
   for (let i = 0; i < sumMessages[0].sums.length; i++) {
     const o = openField(sumMessages, t, (m) => m.sums[i]);
     if (!o.ok) return { ok: false, reason: o.reason, suspects: o.suspects };
-    if (o.value > BigInt(Number.MAX_SAFE_INTEGER)) return { ok: false, reason: "a total is out of range" };
+    if (o.value > BigInt(MAX_TOTAL_WEIGHT)) return { ok: false, reason: "a total is out of range" };
     totals.push(Number(o.value));
   }
   return { ok: true, totals };
@@ -416,8 +432,12 @@ export function openTotals(sumMessages, committee) {
 
 /**
  * Totals as input to the existing tally: one synthetic ballot per option or
- * ranking, weighted by its total, which `polls.ts` `tally` and `rho:gov:tally`
- * accept unchanged. Estimate gives a histogram and the median bin; consent the
+ * ranking, weighted by its total. With `polls.ts` `tally` this gives the same
+ * per-option counts, rounds and winners as the plain ballots would
+ * (test/secret-ballot.test.mjs), with one difference: an approval result's
+ * `totalBallots` is the sum of approvals, not the weight of non-empty ballots,
+ * which the totals cannot show. Equivalence with `rho:gov:tally` on chain is
+ * not yet tested. Estimate gives a histogram and the median bin; consent the
  * weight objecting.
  */
 export function toTallyInput(spec, totals) {
@@ -549,6 +569,10 @@ export async function selftest() {
   ok(!openTotals([sums[0], liar, sums[2]], C).ok, "tally: a tallier who misreports a sum is caught");
   const shortRoll = tallierSums(byTallier(2).slice(1), weights);
   ok(!openTotals([sums[0], sums[1], shortRoll], C).ok, "tally: talliers who summed different ballots are caught");
+  const reweighed = tallierSums(byTallier(2), { ...weights, v3: 1 });
+  ok(!openTotals([sums[0], sums[1], reweighed], C).ok, "tally: talliers who used different weights are caught");
+  ok(throws(() => tallierSums([...byTallier(0), byTallier(0)[0]], weights)), "tally: two ballots from one voter are refused");
+  ok(throws(() => tallierSums(byTallier(0), { ...weights, v1: Number.MAX_SAFE_INTEGER })), "tally: a total weight past the exact range is refused");
   const ti = toTallyInput(spec, opened.totals);
   ok(ti.weights["opt:A"] === 5 && ti.ballots["opt:A"].join() === "A", "tally: totals become weighted synthetic ballots");
 

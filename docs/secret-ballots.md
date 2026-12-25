@@ -26,11 +26,84 @@ A tallier must check every packet against the voter's commitment before using it
 refuse a commitment that changed after close. The challenge must be fixed only after every
 commitment is in, or a voter could aim a bad ballot at it.
 
+## Guarantees and limits
+
+This section states what the code establishes and under which assumptions. It is the bar the
+code is reviewed against. Anything not listed here is not claimed, and nothing here qualifies
+a live ballot, a chain deployment or a rollout.
+
+**Privacy of a choice** is threshold secret sharing. It holds when all of these hold:
+
+- the voter's randomness is uniform and unknown to others (the browser's `getRandomValues`);
+- fewer than *t* talliers pool their shares, or otherwise disclose them;
+- each packet reaches its tallier over a confidential channel (not built; see *Decisions*);
+- the voter does not reveal their own packets, except one in a complaint, which reveals nothing when *t* ≥ 2.
+
+Under those, any set of fewer than *t* shares is independent of the choice, against an
+attacker of any power. The rest is weaker:
+
+- **The commitments** are SHA-256 over the packet and a 256-bit salt. They hide only
+  computationally, under the usual assumptions about SHA-256. They are not perfectly hiding.
+- **Delivery** inherits whatever the channel gives: ML-KEM's lattice assumption, or the
+  classical key exchange of WebRTC.
+- **Public results** reveal what they reveal. Totals, participation and weights are public by
+  design, and in small groups or with unusual weights they can show how people voted
+  (`leakWarnings`). So the module does not give end-to-end or everlasting anonymity.
+
+**Validity of a ballot.** Fix the voter's packets, then choose the challenge *r* uniformly from
+the field, independently of them. If every tallier follows the protocol, then:
+
+- a ballot with a cell outside {0, 1} passes the check for that cell with probability at most
+  2/P (≈ 8.7 × 10⁻¹⁹), because a nonzero polynomial of degree 2 has at most two roots;
+- a ballot of *m* cells passes with probability at most 2*m*/P, and a round of *M* cells in
+  total passes any bad cell with probability at most 2*M*/P (union bound). A 5-option ranked
+  ballot has *m* = 120;
+- a one-choice ballot whose cells do not sum to 1 is always refused (the sum is opened exactly);
+- for an honest ballot, every value opened is either 0 or uniform and independent of the
+  choice, so the check reveals nothing more to fewer than *t* talliers.
+
+What this does not cover: a tallier who deviates can make a good ballot look bad, and without
+authenticated round messages that cannot be pinned on them. Choosing *r* fairly, authenticating
+each tallier's round messages, and recording which commitments were accepted are integration
+obligations. The module states them but does not discharge them. The bound is argued here, not
+machine-checked; the self-tests are evidence that the construction is implemented as described,
+not a proof of it.
+
+**Consistency is not correctness.** `openTotals` checks that the talliers' sums lie on one
+polynomial, and that they report the same voters and weights. That catches a single tallier who
+misreports, and names it when *n* ≥ *t* + 2. It does not show:
+
+- that the voters and weights they agree on are the authorized roll and the issue's weights.
+  The caller must compare them with the issue's record;
+- that talliers summed honestly when enough of them deviate together. *n* − *t* + 1 talliers
+  shifting their sums consistently go unnoticed;
+- who misbehaved, in general. `suspects` is a hint from the best-fitting polynomial, not
+  attribution.
+
+**Ranges.** Weights are whole numbers from 0 up. A tallier refuses a total weight above
+`MAX_TOTAL_WEIGHT` (2^53 − 1). Every total is at most the total weight, so it is exact both as
+a field element (P ≈ 2.3 × 10^18) and as a JS number. `openTotals` refuses a total above that
+bound.
+
+**Tally equivalence.** `test/secret-ballot.test.mjs` checks that totals passed through
+`toTallyInput` give `polls.ts` `tally` the same per-option counts and winners (approval), and
+the same rounds, eliminations, tie-breaks, winners and ballot weight (ranked IRV). It covers
+random weighted votes, ties, empty ballots and no ballots. One known difference: an approval
+result's `totalBallots` becomes the sum of approvals, because totals cannot show how many
+ballots were non-empty. Equivalence with `rho:gov:tally` on chain, the ranked case especially,
+is **not yet tested**. Estimate and consent results are computed here, not by an existing tally.
+
+**Decision boundary.** The field changed from the design's 2^31 − 1 to 2^61 − 1, because a
+challenge from a hash of public data could otherwise be searched by a voter. As a result, the
+chain can't recheck the sums yet. Share delivery, authenticated integration, commitments in the
+Issue contract, tallier selection and winner-only publishing are deferred. A review of this
+module is not agreement on the delivery decision.
+
 ## Summary
 
-Groups can have a quantum-safe secret ballot. The chain shows who voted, with what weight, and the totals, but never anyone’s choice. It needs no new chain native, and no cryptography a quantum computer can break later.
+Groups can have a quantum-safe secret ballot. The chain shows who voted, with what weight, and the totals, but never anyone’s choice. It needs no new chain native, and no public-key cryptography in the ballot itself.
 
-The idea is to split each ballot into secret shares, not to encrypt it. A voter splits their ballot into random shares, one for each of a small committee of talliers (for example any 2 of 3). Only salted hash commitments to the shares go on chain. Each tallier adds up the shares it holds and publishes its sums, and anyone can rebuild the totals from those sums. One share, or any set smaller than the threshold, says nothing about the vote. That holds against any computer, quantum or not.
+The idea is to split each ballot into secret shares, not to encrypt it. A voter splits their ballot into random shares, one for each of a small committee of talliers (for example any 2 of 3). Only salted hash commitments to the shares go on chain. Each tallier adds up the shares it holds and publishes its sums, and anyone can rebuild the totals from those sums. One share, or any set smaller than the threshold, says nothing about the vote, whatever computer is used. That holds only under the assumptions in *Guarantees and limits* below. The hash commitments are a separate, computational property.
 
 This would be one optional setting per group, beside the open ballot rhogov has today and a simpler *sealed* ballot (hidden until close, then shown with names). Open stays the default.
 
@@ -63,7 +136,7 @@ So the *sealed* level mostly exists. There is nothing yet that keeps a choice se
 
 The hard part on a blockchain is that **everything posted is public forever**. An encrypted ballot on chain is safe only as long as its encryption lasts. Votes encrypted with today’s elliptic-curve schemes (Helios and most blockchain voting) could be decrypted by a future quantum computer. So the chain must hold nothing that a better computer could open later.
 
-1. **Quantum-safe, and private for good.** No RSA or ECC in the ballot path (`SECURITY.md`, *Quantum security*). On-chain data is hash commitments only, with 256-bit random salts.
+1. **No RSA or ECC in the ballot path** (`SECURITY.md`, *Quantum security*). On-chain data is hash commitments only, with 256-bit random salts. That limits a quantum attacker to Grover-type speedups. It is not a proof of everlasting privacy.
 2. **One ballot per eligible voter.** Eligibility is the issue’s roll; a voter may re-vote until close, and the latest ballot counts.
 3. **Rolls stay open.** Jim’s rule: people and options can be added while an issue is open. The tally uses the roll at close.
 4. **Liquid democracy still works.** Delegation needs to know who voted directly, so *participation* stays public. Weights come from public trust ratings and stay public.
