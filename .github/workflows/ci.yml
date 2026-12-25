@@ -186,6 +186,12 @@ jobs:
       - name: Cooperative closure selftest (#354 fixtures)
         run: node packages/browser/src/cooperative-closure.js --selftest
 
+      # Secret ballots (#504): Shamir shares, commitments, the Prio-style
+      # 0-or-1 check, weighted tallier sums and the cross-check that catches a
+      # lying tallier. Plain JS, so it runs here with no build.
+      - name: Secret ballot selftest
+        run: node packages/browser/src/secret-ballot.js --selftest
+
       - name: Cooperative closure experiment harness selftest
         run: node scripts/qos-cli/cooperative-closure-experiment.mjs --selftest
 

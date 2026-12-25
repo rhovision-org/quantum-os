@@ -1,0 +1,233 @@
+# Secret ballots for groups
+
+> **Status (2026-12-25):** the core is code, the rest is design. Built and tested:
+> [`packages/browser/src/secret-ballot.js`](../packages/browser/src/secret-ballot.js) — shares,
+> commitments, the 0-or-1 validity check, weighted tallier sums, opening the totals, the
+> cross-check that catches a lying tallier, and the small-group warnings
+> (`node packages/browser/src/secret-ballot.js --selftest`, in CI). Not built: delivering
+> shares to talliers, commitments in the rgov-core Issue contract, and the ballot screen in
+> rhogov. Discussion: [quantum-os#504](https://github.com/rhovision-org/quantum-os/issues/504).
+
+## What the code does
+
+| Step | Function | Who runs it |
+| --- | --- | --- |
+| Turn a choice into cells of 0 and 1 | `cellsOf`, `encodeChoice` | voter |
+| Split it into shares with validity material, and commit | `makeBallot` → `{commitments, packets}` | voter |
+| Check a packet against its commitment (also settles a complaint) | `verifyPacket`, `packetFromWire` | tallier, anyone |
+| Pick the challenge after close | `challengeFrom(commitment root, tallier nonces)` | talliers |
+| Check each cell is 0 or 1 without seeing it | `validityRound1`, `validityRound2`, `checkValidity` | talliers |
+| Sum the valid ballots, weighted | `tallierSums(packets, weights)` | each tallier |
+| Open the totals; catch a tallier who lies | `openTotals` | anyone |
+| Feed the existing tally | `toTallyInput` → ballots and weights for `polls.ts` `tally` or `rho:gov:tally` | anyone |
+| Say what the totals may give away | `leakWarnings` | ballot screen |
+
+A tallier must check every packet against the voter's commitment before using it, and must
+refuse a commitment that changed after close. The challenge must be fixed only after every
+commitment is in, or a voter could aim a bad ballot at it.
+
+## Summary
+
+Groups can have a quantum-safe secret ballot. The chain shows who voted, with what weight, and the totals, but never anyone’s choice. It needs no new chain native, and no cryptography a quantum computer can break later.
+
+The idea is to split each ballot into secret shares, not to encrypt it. A voter splits their ballot into random shares, one for each of a small committee of talliers (for example any 2 of 3). Only salted hash commitments to the shares go on chain. Each tallier adds up the shares it holds and publishes its sums, and anyone can rebuild the totals from those sums. One share, or any set smaller than the threshold, says nothing about the vote. That holds against any computer, quantum or not.
+
+This would be one optional setting per group, beside the open ballot rhogov has today and a simpler *sealed* ballot (hidden until close, then shown with names). Open stays the default.
+
+Three limits remain. In small groups, or when weights differ, the totals alone can reveal votes. Getting shares to talliers privately needs one non-hash primitive, a post-quantum key exchange (ML-KEM). And a voter can still prove their vote to someone who pays them. The decisions are recorded at the end. One, the ML-KEM exception, waits on Aria’s concurrence.
+
+## Why secret ballots
+
+Research on computer-mediated groups found that anonymity improves group results. The NJIT work behind EIES is the basis for rule 11 in `Room_Best_Practices.md`, and the README lists “privacy, anonymity, autonomy and messaging” as what a collective intelligence needs. It also says anonymous voting within groups is planned.
+
+The same research gives a caveat, recorded in `docs/trials.md`: **anonymity raises participation and lowers commitment.** So this design hides *choices* and keeps *participation and commitments* named. You can see that someone voted and that they stand behind the outcome, but not which option they chose.
+
+Two separate effects are involved, and the design keeps them apart:
+
+- **Independence**: people don’t follow early votes or high-status voters. A sealed ballot gets this cheaply, by hiding votes until close.
+- **Anonymity**: people vote their view without social cost, before or after close. Only a secret ballot gets this.
+
+## What exists today
+
+| Piece | Where | What it hides | What it shows |
+| --- | --- | --- | --- |
+| Open ballot | rgov-core `Issue`: `ballots: {addr: [optionId…]}`, read by `ballotsOf` | nothing | every voter’s choices; rhogov’s “Who voted, and with what weight” panel |
+| Tally | rholo natives `rho:gov:resolveWeights` then `rho:gov:tally(ballots, weights, mode)` | nothing | anyone can recompute the result from public ballots |
+| Sealed round | rgov-core Issue/5 candidate, `councilSeal`: SHA-256 commit, then reveal within block windows (estimate and args modes only) | choices until reveal | choices with names after reveal |
+| Sealed ideation | `/ideate` in quantum-os (`sealed-ideation.ts`) | ideas until reveal | ideas with signed authors after reveal; uses Ed25519, still “proposed” in SECURITY.md |
+| Hash natives | rholo `rho:crypto:sha256Hash`, `blake2b256Hash`, `keccak256Hash` | n/a | lets a contract check commitments |
+
+So the *sealed* level mostly exists. There is nothing yet that keeps a choice secret after close. The tally natives take a full map of named ballots, so a secret ballot has to feed them something else (see the section on what rholo can check).
+
+## Requirements
+
+The hard part on a blockchain is that **everything posted is public forever**. An encrypted ballot on chain is safe only as long as its encryption lasts. Votes encrypted with today’s elliptic-curve schemes (Helios and most blockchain voting) could be decrypted by a future quantum computer. So the chain must hold nothing that a better computer could open later.
+
+1. **Quantum-safe, and private for good.** No RSA or ECC in the ballot path (`SECURITY.md`, *Quantum security*). On-chain data is hash commitments only, with 256-bit random salts.
+2. **One ballot per eligible voter.** Eligibility is the issue’s roll; a voter may re-vote until close, and the latest ballot counts.
+3. **Rolls stay open.** Jim’s rule: people and options can be added while an issue is open. The tally uses the roll at close.
+4. **Liquid democracy still works.** Delegation needs to know who voted directly, so *participation* stays public. Weights come from public trust ratings and stay public.
+5. **Every current mode has a path**: approval, ranked (IRV), estimate (median), and consent.
+6. **Anyone can recount.** The result can be rebuilt from public data, and a voter can check their ballot was counted.
+7. **A malformed ballot can’t skew the total**, for example a hidden “1000 votes for A”.
+8. **Optional per group, light default.** Integrity checks are rigid, but whether to use secrecy is the group’s choice (the two-layer rule).
+
+## Options compared
+
+Secret sharing among talliers is the only option that is secret after close, quantum-safe, and possible on rholo without a new native.
+
+| Option | Secret after close | Quantum-safe on chain | Weights and delegation | Needs from rholo | Main risk |
+| --- | --- | --- | --- | --- | --- |
+| **Sealed (commit, then reveal)** | no | yes (hash) | unchanged | nothing (Issue/5 has it) | anonymity is never gained |
+| **Secret-shared tally** (Prio-style) | yes | yes; shares reveal nothing on their own | public weights multiply shares | nothing; modular sums in rholang | enough colluding talliers can open ballots; talliers must be online at close |
+| **Homomorphic encryption** (Helios-style ElGamal) | yes | **no**: a quantum computer can later decrypt the archived ballots | works | elliptic-curve arithmetic native | breaks the security rule |
+| **Lattice encryption** (e.g. Epoque, T-EVOLVE) | yes | yes, in theory | works | large proofs; new verifier native | research-grade, heavy in a browser |
+| **Anonymous tokens with nullifiers** (Semaphore-style, using STARK proofs) | yes, and ballots are public but unlinkable | yes (STARKs are hash-based) | weight must be split into unit tokens; liquid delegation is hard | STARK verifier native | large build; a weight can identify a voter |
+| **Trusted tallier** (one agent sees all) | yes, but only from outsiders | yes | works | nothing | one party sees every vote |
+
+The rvote discussion from 2020 ([issue 18](https://github.com/rhovision-org/rvote/issues/18)) listed Helios, ThreeBallot, functional encryption and a trusted committee. The secret-shared tally is the committee idea, made so no single member learns anything.
+
+## Recommended design: the secret-shared tally
+
+Each ballot is split into Shamir shares for a committee of *n* talliers, and any *t* of them can open the **totals**. Fewer than *t* learn nothing about any ballot. The suggested default is 2 of 3. All arithmetic is mod the prime 2^61 − 1. A smaller field would let a voter search for a challenge that hides a bad ballot.
+
+**How a vote runs**
+
+1. **Open.** The issue records the committee and each tallier’s post-quantum public key (ML-KEM-768). The secret setting is fixed when the issue opens and can’t change after the first ballot.
+2. **Encode.** The browser turns the choice into a vector of 0s and 1s: one cell per option for approval, one cell per ranking for ranked, one cell per bin for estimate.
+3. **Split.** Each cell is split into *n* Shamir shares. The browser also makes a Prio-style validity proof, split the same way, so talliers can check each cell is 0 or 1 without seeing it.
+4. **Commit on chain.** The signed deploy stores one salted SHA-256 commitment per tallier under the voter’s address. This is the record that they voted. A re-vote replaces it.
+5. **Deliver off chain.** Each share and salt is encrypted to its tallier and sent through the room, or held by the room daemon until the tallier is online. Nothing encrypted goes on chain, so breaking ML-KEM later would reveal nothing from the chain.
+6. **Close.** The roll is fixed. `rho:gov:resolveWeights` runs as today, with the voters who committed as the direct voters, so delegation and trust weights stay public and unchanged.
+7. **Sum.** Each tallier checks its shares against the commitments, runs the validity check with the other talliers, multiplies each share by the voter’s public weight, and publishes one sum per cell.
+8. **Open totals.** Anyone combines any *t* tallier sums into the weighted totals. With *n* > *t* every subset must agree, so a tallier who lies is caught.
+9. **Decide.** The totals go to the existing `rho:gov:tally` (see the rholo section), and the result is recorded as today.
+
+**Complaints without losing secrecy.** If a tallier says a share never arrived or didn’t match, the voter can publish that one share and its salt. One share reveals nothing when *t* ≥ 2, so the dispute is settled in public at no cost to the voter’s secrecy.
+
+**Re-voting.** The latest commitment counts. This allows changing one’s mind while the issue is open. It also weakens vote buying, since a sold vote can be changed afterwards.
+
+**Modes**
+
+| Mode | Encoding | What becomes public |
+| --- | --- | --- |
+| Approval | one 0/1 cell per option | weighted approvals per option |
+| Ranked (IRV) | one-hot over full rankings, up to 5 options (120 cells); more options are not supported yet | weighted count per ranking, which IRV then runs on |
+| Estimate (median) | one-hot over bins the opener sets | a weighted histogram, and the median bin |
+| Consent | one 0/1 “I object” cell | how many object; the reasons go through anonymous ideas |
+
+**Who the talliers are** is a group setting: members elected for the issue, members drawn at random from the roll using the block hash, or an agent the group runs. Talliers learn who voted, which is public anyway, and nothing about choices unless *t* of them collude.
+
+## Small groups and weights
+
+No cryptography can hide what the totals themselves reveal, so the app has to warn about it and offer to publish less.
+
+- **Unanimity reveals everyone.** If all 4 voters approve A, everyone knows how each voted. In a group of 3, a 2–1 split tells the losing side’s supporter who they are.
+- **Distinct weights reveal voters.** Trust weights run from 1 to 6 (`1 + level`). If only one member has weight 6 and A’s total is 6 more than its count, that member chose A. Delegated weight makes this worse, since a delegate’s weight is visible.
+- **Ranked and estimate modes reveal more**, because a per-ranking count or a histogram has many cells, and each nearly-empty cell points at a voter.
+
+Three ways to publish less, each a group setting:
+
+1. **Winner only.** Talliers jointly compute only which option won, not the totals. This is the strongest option, but nobody can audit the margin, and the talliers need a comparison protocol between them, which is more work to build.
+2. **Equal weights for secret votes.** The weight setting from #498 (`/gov weights equal`) removes the weight leak at the cost of trust weighting.
+3. **Minimum group size.** Below a size the group sets (suggested 5 voters), the app warns that the totals may show how people voted. It still allows a secret ballot.
+
+The ballot screen should say plainly what is hidden and what isn’t, for example “Your choice is secret. That you voted, and your weight, are public. With 3 voters, the totals may show how you voted.” This follows rhogov’s rule that a claim in the copy names what enforces it.
+
+## Settings per group
+
+Each setting has a light default, and the settings used are recorded on the issue so a recount knows the rules. The defaults follow Jim’s principle of maximum autonomy and choice (2026-12-24). Where a default was open, it is the one that leaves voters and groups the most freedom: every mode is offered, voters can reveal their own choice, and nothing is hard-blocked when a warning will do.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Ballot | open · sealed · secret; the group picks per issue | open; sealed and secret offered when an issue is created |
+| Reveal my own vote | any voter, in sealed or secret mode, may publish their own choice | allowed |
+| Committee | *t* of *n*, any size the group sets | 2 of 3 |
+| Talliers chosen by | election · random draw from the roll · named agent, all allowed | random draw |
+| What is published | totals · winner only | totals |
+| Weights in secret votes | the group’s weight rule · equal | the group’s rule, with a warning when weights can identify voters |
+| Small groups | a warning below a number the group sets, never a block | warn below 5 voters |
+| Delegates | each delegate chooses whether to vote openly; their delegators see that choice and can re-delegate | delegate’s choice |
+| Delivery to talliers | ML-KEM · direct WebRTC | ML-KEM, WebRTC allowed (pending Aria's concurrence) |
+
+The integrity layer stays rigid. Commitments are checked, one ballot per address, the roll at close, complaint handling and the cross-check between tallier subsets. None of these are settings.
+
+## What rholo can check on chain
+
+The design needs no new rholo native. Everything the chain checks uses natives it already has.
+
+| Check | How | Native |
+| --- | --- | --- |
+| The voter is on the roll, one ballot per address | the deployer's address, derived in the contract as today | `rho:rev:address` |
+| A share delivered to a tallier matches what the voter committed | hash of the share and salt equals the stored commitment, used for complaints | `rho:crypto:sha256Hash` |
+| The tallier sums agree | anyone checks the published sums with `openTotals`; on chain this needs 122-bit products, so it stays off chain in the first version | none yet |
+| Weights | unchanged; committed voters are the direct voters | `rho:gov:resolveWeights` |
+| The result | totals become synthetic ballots: one entry per option or ranking, weighted by its total | `rho:gov:tally` |
+
+The last row reuses the existing tally unchanged. For example, ranked totals become `{"rank:B>A>C": ["B","A","C"], …}` with weight equal to that ranking's count, and IRV runs as it does now. This still has to be checked against `tally_ranked` in rholo's `qucalc` crate before anyone relies on it.
+
+The chain **cannot** check that a tallier summed honestly. It only sees the result: inconsistent subsets, or a complaint the voter wins. It also can't check the validity proofs, which the talliers run among themselves. A native to do that would be a rholo decision under its contribution policy. It isn't needed for a first version.
+
+## Decisions
+
+Applying “maximum autonomy and choice” settles four of the six questions. Jim then asked for the other two to be decided by collective intelligence and decision support best practice (2026-12-24).
+
+**Settled by the principle**
+
+1. **Secret tally or sealed only?** Offer all three ballots (open, sealed, secret) and let each group choose per issue.
+2. **Should delegates vote openly?** Each delegate chooses. Their delegators can see whether a delegate votes openly and re-delegate if they want to watch. Nobody is forced either way.
+3. **Who picks the talliers?** The group, from election, a random draw, or a named agent, all allowed. Random draw is the default because it needs no extra step.
+4. **Vote buying.** A voter may prove or publish their own vote. That is their choice, and re-voting until close softens selling. Small groups get a warning, not a block.
+
+**Decided by best practice**
+
+5. **ML-KEM for delivering shares: a narrow, documented exception.** It is used only to encrypt shares sent to talliers. It never signs anything, never touches tokens, dyncap or the vault, and nothing it encrypts goes on chain. SECURITY.md gets an entry like the one for sealed ideation. Because it bends the hash-only rule, it **needs Aria’s concurrence** before any code, under the team norm of seeking concurrence. It would come from `@noble/post-quantum` until browsers offer ML-KEM in WebCrypto. Direct WebRTC delivery stays allowed.
+6. **Group default ballot: open.** Sealed and secret are offered when an issue is created. Open needs no committee, so a new group can vote at once, and the choice of secrecy stays with the group.
+
+## Testing the EIES result
+
+The three ballots make the EIES warning testable: *anonymity raises participation and lowers commitment*. Sealed and secret differ only in whether choices are named after close, so the trial can also separate **independence** (sealed) from **anonymity** (secret).
+
+The design builds on `docs/trials.md`: ballot type replaces “sealed submissions against open ones” as the anonymity factor, the silent observer and pre-registration stay required, and everything else is held fixed.
+
+| Arm | During the vote | After close | Prediction (pre-registered) |
+| --- | --- | --- | --- |
+| Open | choices visible | choices named | lowest participation, highest commitment |
+| Sealed | hidden | choices named | less herding than open; commitment close to open |
+| Secret | hidden | only totals | highest participation and dissent; lowest commitment |
+
+**What is measured**
+
+- **Participation**: turnout per issue, ballots changed before close, and how evenly contributions spread (the quiet members’ share).
+- **Dissent**: the share of weight against the eventual winner, from the totals.
+- **Commitment**: named actions after the decision, such as council commitments taken up and used, tasks done by their deadline, and reversals or re-opened issues within a set window.
+- **Quality**, where the task has a checkable answer: estimate error against the true value, or hidden-profile tasks where the best option is known only by pooling.
+
+**Protecting the secret arm**
+
+- The observer records totals, turnout and named commitments, but **never ballots or shares** in a secret arm. Today `trials.md` says an observer “holds every message and every ballot”, so this needs a secret-arm mode.
+- Commitment is measured from what people do under their own names, never by linking it to a hidden ballot. Asking “did you vote for it?” is not allowed, since it would expose a vote.
+- A secret arm needs at least 5 voters. The trials doc’s three-person rooms would let the totals reveal each vote, so the secret arm runs with larger rooms, and room size is recorded for all arms.
+- The trial can run without the chain. The same commitments and tallier sums can be room-signed records, and the chain stays off as `trials.md` defaults.
+
+**Kill condition.** The EIES prior fails here if the secret arm does not beat open on participation, or does not fall below it on commitment, by more than the spread between rooms within each arm. Either outcome is a finding and gets reported.
+
+## Suggested order of work
+
+Each step is its own PR, after these decisions.
+
+1. Extend Issue/5’s sealed round from estimate and args to approval and ranked. This is small and hash-only.
+2. Secret tally for approval with equal weights, 2 of 3, totals published.
+3. Add trust and delegated weights, then ranked, estimate and consent.
+4. Winner-only publishing and the small-group warnings.
+
+## Sources
+
+- [rvote issue 18: secret ballot stretch goal (2020)](https://github.com/rhovision-org/rvote/issues/18)
+- [Prio: Private, Robust, and Scalable Computation of Aggregate Statistics, Corrigan-Gibbs and Boneh, NSDI 2017](https://arxiv.org/pdf/1703.06255.pdf)
+- [Secrecy and Verifiability: An Introduction to Electronic Voting (2026 survey, on everlasting privacy)](https://arxiv.org/pdf/2602.12398)
+- [Lattice-based voting with post-quantum verifiability and everlasting privacy (IACR 2021/304)](https://eprint.iacr.org/2021/304)
+- [T-EVOLVE, threshold lattice e-voting (IACR 2026/2500)](https://eprint.iacr.org/2026/2500)
+- [Chromium intent to add ML-KEM to WebCrypto (June 2026)](https://groups.google.com/a/chromium.org/g/blink-dev/c/TF8y175J3YU)
+- In the repos: `quantum-os/packages/browser/src/rgov-core.js` (Issue, `councilSeal`), `rhogov/src/chain/gov.ts` (`standingProgram`), `rholo/rholang/src/system_processes.rs` (natives), `quantum-os/SECURITY.md`, `quantum-os/docs/trials.md`, `quantum-os/Room_Best_Practices.md`.
+
