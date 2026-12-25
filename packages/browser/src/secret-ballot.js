@@ -509,6 +509,55 @@ export function leakWarnings(spec, totals, weights, { minVoters = 5 } = {}) {
   return out;
 }
 
+/**
+ * How many talliers it takes to break a t-of-n committee, in plain words.
+ * Any t together hold enough shares to read every ballot. Any n - t + 1
+ * together can publish sums that open to a total of their choosing, since the
+ * honest t - 1 points do not fix a degree t - 1 polynomial; the same number
+ * refusing to publish stops the result.
+ */
+export function collusion(committee) {
+  const { t, n } = checkCommittee(committee);
+  const change = n - t + 1;
+  const who = (k) => (k === 1 ? "Any one tallier alone" : `Any ${k} talliers working together`);
+  return {
+    learnVotes: t, changeTotals: change, stopResult: change,
+    text: `${who(t)} could read every vote. ${who(change)} could change the totals without it showing, and ${change === 1 ? "any one refusing" : "the same number refusing"} to publish would stop the result.`,
+  };
+}
+
+/**
+ * Warnings to show before anyone votes, from the roll and the weights that
+ * would be used. The totals are not known yet, so this is the part of
+ * leakWarnings that does not need them.
+ */
+export function beforeVoteWarnings(weights, { minVoters = 5 } = {}) {
+  const ws = Object.values(weights);
+  const out = [];
+  if (ws.length < minVoters) out.push(`Only ${ws.length} can vote, so the totals may show how people voted.`);
+  const counts = new Map();
+  for (const w of ws) counts.set(w, (counts.get(w) ?? 0) + 1);
+  if (new Set(ws).size > 1 && [...counts.values()].some((c) => c === 1)) {
+    out.push("Votes are weighted by trust, and someone's weight is unlike anyone else's, so a total may show their choice.");
+  }
+  return out;
+}
+
+/**
+ * The voter-set check: the talliers' sums must cover exactly the voters who
+ * passed the public validity check, with the weights agreed on chain. Returns
+ * null when they do, or what differs.
+ */
+export function checkSummedVoters(sumMessage, validVoters, weights) {
+  const summed = sumMessage?.weights ?? {};
+  const want = [...validVoters].sort();
+  const got = Object.keys(summed).sort();
+  const missing = want.filter((v) => !Object.hasOwn(summed, v));
+  const extra = got.filter((v) => !want.includes(v));
+  const wrong = want.filter((v) => Object.hasOwn(summed, v) && summed[v] !== (weights?.[v] ?? 1));
+  return missing.length || extra.length || wrong.length ? { missing, extra, wrong } : null;
+}
+
 // ---------------------------------------------------------------- selftest
 
 /** A deterministic rng for tests: SHA-256 is async, so use a small xorshift. */
@@ -612,6 +661,17 @@ export async function selftest() {
   ok(w3.some((s) => /Only 3/.test(s)) && w3.some((s) => /same way/.test(s)), "leaks: a small, unanimous vote is flagged");
   ok(leakWarnings(spec, opened.totals, weights).some((s) => /weight is unlike/.test(s)), "leaks: a unique weight is flagged");
   ok(leakWarnings(spec, [3, 2, 4], { a: 1, b: 1, c: 1, d: 1, e: 1 }).length === 0, "leaks: five equal voters and a split vote raise nothing");
+  const c23 = collusion({ t: 2, n: 3 }), c35 = collusion({ t: 3, n: 5 });
+  ok(c23.learnVotes === 2 && c23.changeTotals === 2 && /Any 2 talliers/.test(c23.text), "collusion: 2 of 3 — two read votes, two change totals");
+  ok(c35.learnVotes === 3 && c35.changeTotals === 3, "collusion: 3 of 5 — three either way");
+  ok(collusion({ t: 3, n: 3 }).changeTotals === 1 && /Any one tallier alone could change/.test(collusion({ t: 3, n: 3 }).text), "collusion: t = n — one tallier alone can change the totals");
+  ok(beforeVoteWarnings({ a: 1, b: 1, c: 1 }).length === 1, "before voting: a small roll is flagged");
+  ok(beforeVoteWarnings({ a: 1, b: 1, c: 1, d: 1, e: 2 }).some((s) => /weighted by trust/.test(s)), "before voting: a unique trust weight is flagged");
+  ok(beforeVoteWarnings({ a: 2, b: 2, c: 1, d: 1, e: 3, f: 3 }).length === 0, "before voting: shared weights and six voters raise nothing");
+  ok(checkSummedVoters({ weights: { a: 1, b: 2 } }, ["a", "b"], { a: 1, b: 2 }) === null, "voter set: exact match passes");
+  const vs = checkSummedVoters({ weights: { a: 1, c: 1 } }, ["a", "b"], { a: 1, b: 1 });
+  ok(vs && vs.missing[0] === "b" && vs.extra[0] === "c", "voter set: an omitted and an added voter are both named");
+  ok(checkSummedVoters({ weights: { a: 1 } }, ["a"], { a: 3 })?.wrong[0] === "a", "voter set: a wrong weight is named");
 
   console.log(fail ? `\n${fail} failed` : "\nall passed");
   return fail;

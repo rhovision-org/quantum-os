@@ -230,6 +230,87 @@ Until the architecture decision is recorded, do not treat #375/#381 or their dep
 
 The room-key derivation uses HKDF-SHA256 and AES-GCM; dyncap uses hash-based attribution and the vault uses password-derived encryption. These primitive choices do not establish post-quantum security of the application. In particular, derived key length does not add entropy to the bearer secret, and vault security depends on password strength. Capability tokens carry ~134 bits of idealized output min-entropy (34-byte issuer), about 67 bits against generic Grover search — classical-strength bearer material, not a post-quantum guarantee. Dyncap is not a public-key signature scheme. WebRTC/DTLS and WSS/TLS have their own transport negotiation and trust assumptions; the opt-in chain deploy path uses secp256k1. No comprehensive quantum adversary model or end-to-end proof is supplied here.
 
+### Exception under review: ML-KEM for secret-ballot share delivery (#504, #512)
+
+**Design exception concurred, implementation not approved.** Aria concurred on #504 with the
+narrowly scoped design exception below; the implementation in
+`packages/browser/src/share-delivery.js` is a draft under review on #512 and is not for
+production use.
+
+**Scope.** One non-hash primitive, ML-KEM-768, is used only to let a voter encrypt a
+secret-ballot packet to one tallier. It never signs, never touches capability tokens, dyncap or
+the vault, and nothing it encrypts goes on chain. Tallier keys are per issue.
+
+**What each part provides.** ML-KEM-768 (the FIPS 203 algorithm) establishes a shared secret
+between the voter and the tallier's key. HKDF-SHA256 derives an AES-256-GCM key from it, and
+AES-GCM provides the envelope's confidentiality and integrity, with the version, issue, voter,
+tallier number and key fingerprint as additional data. The key establishment is not exposed to
+Shor's algorithm; the symmetric layer has the Grover margin of a 256-bit key. FIPS 203 is a
+standard for the algorithm: the library is not a CMVP-validated module, and nothing here is an
+end-to-end assurance of the protocol, or of anonymity or everlasting privacy for a ballot.
+
+**Why the existing channels are not enough.** The room control plane is sealed under one key every
+member holds, so it is not private between two members. A direct WebRTC channel is private
+between two peers, but its DTLS key exchange is classical ECDHE, so a recorded copy could be read
+by a future quantum computer.
+
+**What opening an envelope does and does not establish.** `openPacket` succeeds only for a
+well-formed envelope (`validateEnvelope`: exact fields, lengths and ranges, version
+`secret-ballot-delivery/1`) sealed to this key for this issue and tallier number. It does not
+establish that the packet is the committed one (`verifyPacket` against the commitment read at close
+does), that the round is the authorized one, or who the tallier is.
+
+**Not implemented or not enforced, and so not claimed:**
+
+- *Recipient-key authentication, beyond the tallier's own address.* Each tallier records its key's
+  SHA-256 fingerprint on chain (Issue/5 `secret` `key`, tallier only, once, while open), signed by
+  its own deploy key, and `ballot-flow.js` seals only to a heard key whose fingerprint matches.
+  That binds the key to the tallier's REV address. It does not cover a tallier whose deploy key is
+  compromised, or a tallier who records a key someone else holds.
+- *Key custody and deletion.* The tallier's seed opens every packet sealed to it. It is stored in
+  this browser's localStorage under the identity, unencrypted. `forgetKey` exists, but nothing
+  deletes the seed automatically after the tally, and nothing can delete copies a tallier made.
+- *Retention of packets.* Voters and talliers keep packets as long as they choose; the code does
+  not limit it.
+
+**Qualification gates.** The integrated feature (`share-delivery.js`, `ballot-flow.js`,
+`/ballot`) is not production-qualified, and must not be described as qualified, until each of
+these has evidence:
+
+1. recipient-key authorization bound to the tallier's chain identity: built (the tallier records its
+   key fingerprint on chain; `ballot-flow-check.mjs` shows a substitute key is refused), and still
+   to be reviewed as part of this gate;
+2. seed custody and deletion after the tally;
+3. a packet-retention rule;
+4. an independent review of the pinned `@noble/post-quantum` dependency;
+5. ballot acceptance and tally qualified beyond one fixture: the authoritative round,
+   membership and weights (trust weights are now read from the natives and frozen on chain
+   after close), availability, and independently checkable results; today any *n* − *t* + 1
+   colluding talliers can change the totals undetected; and
+6. an authoritative, versioned voting rule and round, and a weight-snapshot policy tied to the
+   close event. Today the round is the install each reader selects, the rule is the room's local
+   record of it, and the weights are what the talliers agree on after close, not a closing-state
+   snapshot; with no group contract known, votes count 1 each with no delegation, a distinct mode.
+   Agreement among talliers is not independent verification of authority or tally correctness (see
+   `docs/secret-ballots.md`, "What a `/ballot` result does and does not establish").
+
+The ACVP vectors check selected outputs of the primitive. They do not establish the security of
+the envelope or of the ballot protocol.
+
+**Conformance evidence.** `packages/browser/test/share-delivery.test.mjs` checks the primitive
+against NIST ACVP-Server vectors for ML-KEM-768 (keyGen, encapsulation, decapsulation including
+modified ciphertexts, and the encapsulation-key check), pinned to ACVP-Server commit `3adf083`, in
+`test/data/acvp-ml-kem-768.json`. It also checks the envelope format's refusals and the
+commitment and context bindings. Those tests show the primitive's outputs match the standard's
+vectors and the envelope behaves as specified; they are not an audit.
+
+**Dependency.** `@noble/post-quantum` 0.8.1, pinned, with its pinned dependencies
+`@noble/hashes` 2.5.1 and `@noble/curves` 2.5.2. Its own README at 0.8.1 states that it "has not
+been independently audited yet"; it was self-audited at 0.6.1 (April 2026), tests against ACVP,
+Wycheproof and cross-library vectors, and an independent ACVP reproducibility study exists for
+0.7.0 (a study, not an audit). An independent review of this dependency has not been done here
+and is a condition of production use.
+
 ### Signaling server trust model
 
 The signaling server (`packages/signaling/`) is a **thin WebSocket relay**. It:
@@ -446,6 +527,7 @@ In the meantime, the bearer-and-room-scoped trust model should be read literally
 | `ws` | ^8.17.0 | WebSocket server | Actively maintained; no known CVEs |
 | `wasm-bindgen` | 0.2 | Rust ↔ JS bridge | Standard; generated by wasm-pack |
 | `getrandom` | 0.2 | Cryptographic RNG | Uses OS entropy (`/dev/urandom` / `crypto.getRandomValues()`) |
+| `@noble/post-quantum` | 0.8.1 (pinned) | ML-KEM-768 for secret-ballot share delivery (draft) | Not independently audited (its README); self-audited at 0.6.1; ACVP-tested here; exception concurred on #504 |
 | `vite` | ^5.0.0 | Browser bundler | Dev/build only; not in production bundle |
 
 Dependencies are pinned via `pnpm-lock.yaml` and `Cargo.lock`. Run `cargo audit` and `pnpm audit` to check for known vulnerabilities.

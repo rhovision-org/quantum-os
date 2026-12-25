@@ -1191,7 +1191,10 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
   // check the sums: anyone does that with secret-ballot.js openTotals. Opt-in
   // per issue, opener-only, before the first ballot; it cannot be undone, so
   // an issue never mixes open and secret ballots. The roll stays open.
-  // Tallier j of the committee list holds the shares at x = j + 1.
+  // Tallier j of the committee list holds the shares at x = j + 1. Each
+  // tallier records the SHA-256 fingerprint of its share-delivery key itself
+  // (key, once, while open), so the key is bound to the tallier's own
+  // derived address rather than to whoever announced it in a room.
   contract councilSecret(@me, @iid, @action, @args, @i, ret) = {
     let @r <- i.getOrElse("secret", {}) in {
       match [action, args] {
@@ -1207,6 +1210,18 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
                 "options": i.get("options"), "commits": {}, "posts": {}}), ("secret-started", iid)))
             }
             _ => { ret!((i, ("gov-error", "only the opener can make an empty issue secret, with t >= 2 of at most 32 distinct talliers", iid))) }
+          }
+        }
+        ["key", [fingerprint /\ String]] => {
+          match [
+            r != {} and i.get("status") == "open",
+            r.getOrElse("committee", []).toSet().contains(me),
+            fingerprint.length() == 64 and r.getOrElse("keys", {}).contains(me) == false
+          ] {
+            [true, true, true] => {
+              ret!((i.set("secret", r.set("keys", r.getOrElse("keys", {}).set(me, fingerprint))), ("secret-key", iid, me)))
+            }
+            _ => { ret!((i, ("gov-error", "only a tallier records its key fingerprint, once, while the issue is open", iid))) }
           }
         }
         ["commit", [digests /\ String]] => {
@@ -1232,13 +1247,15 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
             match [
               r != {} and i.get("status") == "closed",
               r.getOrElse("committee", []).toSet().contains(me),
-              ["nonce", "round1", "round2", "sums"].toSet().contains(kind)
-                and mine.contains(kind) == false and payload.length() > 0 and payload.length() <= 65536
+              ["weights", "nonce", "round1", "round2", "sums"].toSet().contains(kind)
+                and (mine.contains(kind) == false or (kind == "weights" and r.getOrElse("nonced", false) == false))
+                and payload.length() > 0 and payload.length() <= 65536
             ] {
               [true, true, true] => {
-                ret!((i.set("secret", r.set("posts", r.get("posts").set(me, mine.set(kind, payload)))), ("secret-published", iid, me, kind)))
+                ret!((i.set("secret", r.set("posts", r.get("posts").set(me, mine.set(kind, payload)))
+                  .set("nonced", r.getOrElse("nonced", false) or kind == "nonce")), ("secret-published", iid, me, kind)))
               }
-              _ => { ret!((i, ("gov-error", "only a tallier publishes, once per kind, after close", iid))) }
+              _ => { ret!((i, ("gov-error", "only a tallier publishes, once per kind (weights may be re-read until a nonce is posted), after close", iid))) }
             }
           }
         }
@@ -2391,9 +2408,13 @@ export const secretCommitProgram = (uri, iid, commitments) => {
   if (!Array.isArray(commitments) || !commitments.length || !commitments.every((c) => HEX64.test(c))) throw new Error("one 64-hex commitment per tallier");
   return writeProgram(uri, "self", "secret", [q(iid), q("commit"), `[${q(commitments.join(""))}]`]);
 };
+export const secretKeyProgram = (uri, iid, fingerprint) => {
+  if (!HEX64.test(String(fingerprint))) throw new Error("fingerprint: the 64-hex SHA-256 of the tallier's public key");
+  return writeProgram(uri, "self", "secret", [q(iid), q("key"), `[${q(fingerprint)}]`]);
+};
 export const secretWithdrawProgram = (uri, iid) => writeProgram(uri, "self", "secret", [q(iid), q("withdraw"), "[]"]);
 export const secretPublishProgram = (uri, iid, kind, payload) => {
-  if (!["nonce", "round1", "round2", "sums"].includes(kind)) throw new Error("kind is nonce, round1, round2 or sums");
+  if (!["weights", "nonce", "round1", "round2", "sums"].includes(kind)) throw new Error("kind is weights, nonce, round1, round2 or sums");
   const text = typeof payload === "string" ? payload : JSON.stringify(payload, (_, v) => (typeof v === "bigint" ? v.toString(16) : v));
   // A rholang string has no escapes, so a quote in JSON cannot be carried as
   // typed. Base64 has no quote or backslash; secretPostOf reads it back.
@@ -2412,6 +2433,62 @@ export const secretPostOf = (stored) => {
   if (typeof stored !== "string") return null;
   const text = new TextDecoder().decode(Uint8Array.from(atob(stored), (c) => c.charCodeAt(0)));
   try { return JSON.parse(text); } catch { return text; }
+};
+/**
+ * The weights a secret ballot counts with, from the natives: the given voters
+ * are the direct voters and delegation flows to them; under rule "trust" the
+ * base weight is trust after censure, under "equal" it is 1 (as /gov chain
+ * check recounts an open vote). Read-only. A tallier publishes the answer as its "weights" post.
+ */
+export const secretWeightsProgram = (groupUri, gid, iid, voters, rule = "trust") => {
+  const list = `[${voters.map(q).join(", ")}]`;
+  return `new return, lookup(\`rho:registry:lookup\`), stored,
+    trustLevels(\`rho:gov:trustLevels\`), censure(\`rho:gov:censure\`),
+    resolveWeights(\`rho:gov:resolveWeights\`), r1, r2, r3, r4, lv, cs, trustCh, w in {
+  lookup!(\`${groupUri}\`, *stored) |
+  for (@record <- stored) {
+    new capsCh in {
+      ${unwrapLookup} |
+      for (@caps <- capsCh) {
+        match caps {
+          {"read": gRead, ..._} => {
+            @gRead!("ratingsOf", [${q(gid)}], *r1) |
+            @gRead!("adminsOf", [${q(gid)}], *r2) |
+            @gRead!("censuresOf", [${q(gid)}], *r3) |
+            @gRead!("delegationsOf", [${q(gid)}, ${q(iid)}], *r4) |
+            for (@ratings <- r1; @admins <- r2; @censures <- r3; @deleg <- r4) {
+              trustLevels!(ratings, admins, *lv) |
+              for (@levels <- lv) {
+                censure!(censures, levels, ratings, *cs) |
+                for (@(_, levels2) <- cs) {
+                  match ${rule === "trust" ? "ratings.length() == 0" : "true"} {
+                    true  => { trustCh!({}) }
+                    false => { trustCh!(levels2) }
+                  } |
+                  for (@trust <- trustCh) {
+                    resolveWeights!(${list}, deleg, trust, *w) |
+                    for (@weights <- w) { return!({"weights": weights}) }
+                  }
+                }
+              }
+            }
+          }
+          _ => { return!(("gov-error", "no facet", "read", ${q(groupUri)})) }
+        }
+      }
+    }
+  }
+}`;
+};
+/** The weights query's answer, as { voter: weight }; null if it isn't one. */
+export const secretWeightsOf = (v) => {
+  if (!v || typeof v !== "object" || Array.isArray(v) || !v.weights || typeof v.weights !== "object") return null;
+  const out = {};
+  for (const [k, n] of Object.entries(v.weights)) {
+    const x = typeof n === "bigint" ? Number(n) : n;
+    if (Number.isSafeInteger(x) && x >= 0) out[k] = x;
+  }
+  return out;
 };
 export const secretOfProgram = (uri, iid) => readProgram(uri, "secretOf", [q(iid)]);
 /** Split a stored commitment string back into one digest per tallier. */

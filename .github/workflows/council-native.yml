@@ -6,6 +6,9 @@ on:
       - scripts/localnet/rgov-core-check.mjs
       - scripts/localnet/secret-ballot-check.mjs
       - packages/browser/src/secret-ballot.js
+      - packages/browser/src/share-delivery.js
+      - packages/browser/src/ballot-flow.js
+      - scripts/localnet/ballot-flow-check.mjs
       - .github/workflows/council-native.yml
 permissions:
   contents: read
@@ -19,6 +22,14 @@ jobs:
         with:
           node-version: 22
       - run: npm install --prefix scripts/qos-cli --ignore-scripts --no-audit --no-fund
+      # share-delivery.js imports @noble/post-quantum from packages/browser. Install the
+      # versions pinned in pnpm-lock.yaml alone, without building the workspace (draft, #512).
+      - name: Install the pinned ML-KEM dependency for ballot-flow-check
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pq" --ignore-scripts --no-audit --no-fund --no-save \
+            @noble/post-quantum@0.8.1 @noble/hashes@2.5.1 @noble/curves@2.5.2
+          ln -s "$RUNNER_TEMP/pq/node_modules" packages/browser/node_modules
+          node -e 'const v=require(process.env.RUNNER_TEMP+"/pq/node_modules/@noble/post-quantum/package.json").version; if(v!=="0.8.1"){console.error(v);process.exit(1)}'
       - name: Run Council checks on disposable localnet
         run: |
           bash scripts/localnet/run-node.sh --fresh > "$RUNNER_TEMP/rnode.log" 2>&1 &
@@ -33,3 +44,6 @@ jobs:
           # Opt-in secret round (#504): a 4-voter, 2-of-3 ballot end to end on the
           # same disposable chain, after the existing Council surface passed above.
           node scripts/localnet/secret-ballot-check.mjs --node http://127.0.0.1:40403
+          # The /ballot flow with ML-KEM share delivery (draft, #512): 4 voters,
+          # 3 talliers, a changed vote, on the same disposable chain.
+          node scripts/localnet/ballot-flow-check.mjs --node http://127.0.0.1:40403

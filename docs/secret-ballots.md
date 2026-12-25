@@ -41,9 +41,10 @@ holds commitments and what talliers publish, never a choice or a share.
 | Verb (`self` facet, `secret`) | Who | When | What it does |
 | --- | --- | --- | --- |
 | `start [committee, t]` | the opener | open, no ballots yet, no sealed or consent round | records the tallier list (entry *j* holds the shares at *x* = *j* + 1), *t* (2 ≤ *t* ≤ *n* ≤ 32, addresses distinct) and the options |
+| `key [fingerprint]` | a tallier | while open, once | records the SHA-256 fingerprint (64 hex) of that tallier's share-delivery key, under the tallier's own derived address |
 | `commit [digests]` | a voter or enrolled guest | while open | stores one 64-hex digest per tallier, concatenated; a re-vote replaces it |
 | `withdraw []` | that voter | while open | removes their commitment |
-| `publish [kind, payload]` | a tallier | after close | `nonce`, `round1`, `round2` or `sums`, once each; base64 text up to 64 KB |
+| `publish [kind, payload]` | a tallier | after close | `weights`, `nonce`, `round1`, `round2` or `sums`, once each, except that `weights` may be re-published until any tallier has posted a `nonce`; base64 text up to 64 KB |
 | read `secretOf [iid]` | anyone | any time | the whole round; `secretSupported` probes for it |
 
 Once a round starts, an open `cast` (including an enrolled guest's) and `addOption` are refused,
@@ -104,6 +105,140 @@ The last tallier to publish a nonce sees the others first and could choose its o
 A tallier colluding with a voter could try nonces offline until a bad ballot passes. Each try
 succeeds with probability at most 2*m*/P for a ballot of *m* cells, so 2^40 tries give about
 *m* × 2^−20. Committing to nonces before close would remove that search; it is not built.
+
+## Share delivery (draft)
+
+> **Not merged, not for production.** Aria concurred on #504 with the narrow design exception:
+> ML-KEM-768 only to encrypt packets to talliers. The implementation,
+> [`packages/browser/src/share-delivery.js`](../packages/browser/src/share-delivery.js), is a
+> draft under review on #512. It is experimental.
+
+Each tallier makes an ML-KEM-768 key pair for the issue (`newTallierKey`; the 64-byte seed is
+FIPS 203's *d* ‖ *z*) and announces the public key. A voter seals each packet to its tallier's key
+(`sealPacket`): ML-KEM establishes a shared secret, HKDF-SHA256 derives an AES-256-GCM key, and
+AES-GCM keeps the packet confidential and detects tampering, with the version, issue, voter,
+tallier number and key fingerprint bound as additional data. A key that fails the FIPS 203
+encapsulation-key check is refused.
+
+**Format** (`secret-ballot-delivery/1`, `validateEnvelope`): exactly the fields `v`, `iid`,
+`voter`, `tallier`, `key`, `kem`, `iv`, `ct`; ids of 1 to 128 characters; tallier 1 to 32; `key`
+the 64-hex SHA-256 of the public key; `kem` 1088 bytes, `iv` 12 bytes and `ct` 17 bytes to 1 MB,
+all base64. Anything else is refused before any cryptography runs.
+
+**Opening is not acceptance.** `openPacket` succeeds only for a well-formed envelope sealed to this
+key, for this issue and tallier number, whose packet names the same issue, voter and tallier. A
+tallier still has to check it against the voter's commitment as recorded at close
+(`verifyPacket`; `ballot-flow.js` does), and that the round is the authorized one.
+
+Because only the tallier's key opens an envelope, it can travel over the room's ordinary channel,
+be held by the room daemon until the tallier comes online, or be passed any other way.
+
+What it needs, and what it does not give:
+
+- **Talliers must be reachable before close.** A tallier who never receives a packet cannot sum
+  it; the voter can re-send, or publish that one packet in a complaint.
+- **The tallier's public key must be authentic.** Whoever swaps it reads that tallier's shares.
+  Each tallier records its key's fingerprint on chain with `key`, signed by its own deploy key,
+  and a voter seals only to a heard key whose fingerprint matches (`ballot-flow.js` `vote`). That
+  binds the key to the tallier's REV address. It does not protect a tallier whose deploy key is
+  taken, and it does not stop a tallier from recording a key someone else controls.
+- **Key custody is the tallier's.** The seed opens every packet sealed to it. It sits in this
+  browser's localStorage, unencrypted, under the identity. It should be deleted once the tally is
+  published; `forgetKey` does that, but nothing calls it automatically, and nothing can delete a
+  copy someone made.
+- **Recorded copies.** The key establishment is not exposed to Shor's algorithm, so a recorded
+  envelope stays closed to a future quantum computer unless ML-KEM itself is broken. That is a
+  property of the primitive, not an everlasting-privacy guarantee for the ballot, which also rests
+  on the assumptions in *Guarantees and limits*.
+- **Evidence and assurance.** The primitive matches NIST ACVP vectors (pinned in
+  `test/data/acvp-ml-kem-768.json`); the library (`@noble/post-quantum` 0.8.1) has not been
+  independently audited, per its own README. See SECURITY.md for the full statement.
+
+### `/ballot` in the room (draft)
+
+[`ballot-flow.js`](../packages/browser/src/ballot-flow.js) holds the steps;
+[`ballot-command.ts`](../packages/browser/src/ballot-command.ts) is the `/ballot` command over
+them (Advanced, *Chain* pack). It is in quantum-os rather than rhogov because rhogov has no room
+channel to carry the envelopes.
+
+1. `/ballot use <rho:id:…>` names an Issue/5 install (the group's recorded issue contract is
+   Issue/4, which has no secret round).
+2. The opener opens the issue as usual and runs `/ballot start <issue> <t> <addr> …`.
+3. Each tallier runs `/ballot key <issue>`: a key is made for that issue, kept in this browser
+   under its identity, its fingerprint is recorded on chain from the tallier's own address, and
+   its public half is announced in a dyncap-signed `ballot-key`.
+4. A voter runs `/ballot vote <issue> A, B`: the commitment goes on chain, and one `ballot-share`
+   envelope per tallier goes to the room. Every peer receives every envelope; only its tallier
+   can open it. A vote is refused until every tallier has recorded a key on chain and a matching
+   key has been heard.
+5. After close, each tallier runs `/ballot tally <issue>` until it says done (weights, nonce,
+   round 1, round 2, sums). Anyone runs `/ballot result <issue>`.
+
+`/ballot start`, `/ballot status` and `/ballot vote` say plainly how many talliers it would take
+to break the committee (`secret-ballot.js` `collusion`): any *t* together could read every vote,
+and any *n* − *t* + 1 together could change the totals without it showing, or stop the result by
+refusing to publish. With the default 2 of 3 that is two either way; 3 of 5 makes it three. They
+also show, before anyone commits, how votes will count and the warnings that follow from it
+(`beforeVoteWarnings`): fewer than five on the roll, or, when votes count by trust, someone whose
+weight is unlike anyone else's.
+
+`/ballot key` records the key's fingerprint on chain before announcing it, and `/ballot vote`
+uses only a heard key that matches the fingerprint each tallier recorded, ignoring any other key
+announced for that tallier. `/ballot` output
+is never rebroadcast to the room. [`scripts/localnet/ballot-flow-check.mjs`](../scripts/localnet/ballot-flow-check.mjs)
+runs the flow for four voters and three talliers, with a changed vote, then again in a group that
+counts by trust (one member rated 3, and another rating changed while the talliers record the
+weights), and in a group that counts one each with a delegation, on a disposable local chain, in the *Council native* workflow (which runs when the ballot files change). It is one
+fixture, not governance assurance.
+
+#### What a `/ballot` result does and does not establish
+
+- **Which round counts.** The round is the Issue/5 install the reader named with `/ballot use`
+  and the issue id given. That choice is local to each browser: nothing ties it to the group's
+  recorded issue contract, so two readers who name different installs read different rounds.
+  Within one install, the committee, threshold and options are what `start` recorded, and only
+  the opener could record them.
+- **Who counts, and with what weight.** The voters are the addresses with a commitment on chain
+  when the issue closed; the contract admits voters and guests of the issue, one commitment per
+  address, the latest replacing earlier ones. The weight follows the group's rule as this room
+  records it (#498), and delegation applies under either rule, as it does in an open vote. Each
+  tallier's first step after close reads the weights from the node's natives (`rgov-core.js`
+  `secretWeightsProgram`: delegation through `rho:gov:resolveWeights` with the committed voters
+  as the direct voters, and trust after censure as the base weight where the group counts by
+  trust, as `/gov chain check` recounts an open vote) and publishes them as its `weights` post.
+  Nobody sums until every tallier has published the same weights. If the group changed between
+  two talliers' reads, any tallier whose post no longer matches a fresh read re-publishes it,
+  until they agree; once a tallier posts its nonce the contract refuses any further `weights`.
+  So the weights are those of the moment the talliers agree, shortly after close, not of the
+  closing block itself (the contract does not record that block). Someone who keeps changing
+  ratings can delay agreement, at the cost of a deploy per change, and a tallier who never
+  re-reads stalls the round like any absent tallier. If the room knows no group contract for the
+  issue's group, every vote counts **1** and delegations do not count; `/ballot` says so before
+  anyone votes. Different browsers could record different rules for one group; the agreed
+  `weights` posts are what every reader checks against.
+- **Opening, acceptance and the result are three different things.** Opening an envelope shows
+  it is well formed and sealed to this tallier for this issue. A tallier accepts a packet only if
+  it matches the voter's commitment as recorded at close, and counts it only if the voter passed
+  the published 0/1 check. The result is what the talliers' published sums open to. None of
+  this is finality of the issue itself, which is the contract's ordinary close.
+- **Availability.** A result needs every committee member to publish its nonce and both validity
+  rounds, and at least *t* to publish sums. A tallier who never comes online stops the tally at
+  that step; nothing replaces a tallier or times one out. A voter whose packet never reached a
+  tallier is not counted by that tallier, and with *t* = *n* that drops the voter.
+- **Consistency, not independent verification.** `openTotals` checks that the published sums of
+  different tallier subsets agree, and the validity check is recomputed from public posts by
+  anyone. `result` also refuses unless each tallier's sums cover exactly the voters who passed
+  the public check, with the frozen weights (`checkSummedVoters`), so a voter cannot be left out
+  or added without it showing. That shows the talliers are consistent with each other and that
+  counted ballots were 0/1. It does not show that the sums are the true sums of the committed
+  shares: the commitments are hashes, so nobody can add them up. Any *n* − *t* + 1 colluding
+  talliers can publish sums that open to a total of their choosing, and with *t* = *n* a single
+  tallier can. The only independent evidence a voter has is their own packet and commitment,
+  which they can publish in a complaint; complaints are not built.
+- **Closing that gap, later.** A tallier could publish a proof that its sums are the weighted
+  sums of shares that open its commitments. Keeping to hash-only cryptography, that means a
+  hash-based (STARK-style) proof, which is a new primitive and dependency: an option recorded
+  here, not built, and it would need Aria's concurrence first.
 
 ## Guarantees and limits
 
@@ -187,7 +322,7 @@ The idea is to split each ballot into secret shares, not to encrypt it. A voter 
 
 This would be one optional setting per group, beside the open ballot rhogov has today and a simpler *sealed* ballot (hidden until close, then shown with names). Open stays the default.
 
-Three limits remain. In small groups, or when weights differ, the totals alone can reveal votes. Getting shares to talliers privately needs one non-hash primitive, a post-quantum key exchange (ML-KEM). And a voter can still prove their vote to someone who pays them. The decisions are recorded at the end. One, the ML-KEM exception, waits on Aria’s concurrence.
+Three limits remain. In small groups, or when weights differ, the totals alone can reveal votes. Getting shares to talliers privately needs one non-hash primitive, a post-quantum key exchange (ML-KEM). And a voter can still prove their vote to someone who pays them. The decisions are recorded at the end. Aria concurred on #504 with the narrow ML-KEM design exception; its implementation is a draft under review on #512.
 
 ## Why secret ballots
 
@@ -301,7 +436,7 @@ Each setting has a light default, and the settings used are recorded on the issu
 | Weights in secret votes | the group’s weight rule · equal | the group’s rule, with a warning when weights can identify voters |
 | Small groups | a warning below a number the group sets, never a block | warn below 5 voters |
 | Delegates | each delegate chooses whether to vote openly; their delegators see that choice and can re-delegate | delegate’s choice |
-| Delivery to talliers | ML-KEM · direct WebRTC | ML-KEM, WebRTC allowed (pending Aria's concurrence) |
+| Delivery to talliers | ML-KEM · direct WebRTC | ML-KEM, WebRTC allowed (design exception concurred on #504; implementation under review) |
 
 The integrity layer stays rigid. Commitments are checked, one ballot per address, the roll at close, complaint handling and the cross-check between tallier subsets. None of these are settings.
 
@@ -334,7 +469,7 @@ Applying “maximum autonomy and choice” settles four of the six questions. Ji
 
 **Decided by best practice**
 
-5. **ML-KEM for delivering shares: a narrow, documented exception.** It is used only to encrypt shares sent to talliers. It never signs anything, never touches tokens, dyncap or the vault, and nothing it encrypts goes on chain. SECURITY.md gets an entry like the one for sealed ideation. Because it bends the hash-only rule, it **needs Aria’s concurrence** before any code, under the team norm of seeking concurrence. It would come from `@noble/post-quantum` until browsers offer ML-KEM in WebCrypto. Direct WebRTC delivery stays allowed.
+5. **ML-KEM for delivering shares: a narrow, documented exception.** It is used only to encrypt shares sent to talliers. It never signs anything, never touches tokens, dyncap or the vault, and nothing it encrypts goes on chain. SECURITY.md gets an entry like the one for sealed ideation. Because it bends the hash-only rule, it needed Aria’s concurrence, under the team norm of seeking concurrence: he concurred with the narrow design exception on #504 (2026-12-25). That is not approval of the implementation, which is under review on #512. It would come from `@noble/post-quantum` until browsers offer ML-KEM in WebCrypto. Direct WebRTC delivery stays allowed.
 6. **Group default ballot: open.** Sealed and secret are offered when an issue is created. Open needs no committee, so a new group can vote at once, and the choice of secrecy stays with the group.
 
 ## Testing the EIES result

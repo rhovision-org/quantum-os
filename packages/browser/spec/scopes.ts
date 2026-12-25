@@ -130,6 +130,7 @@ export const SCOPE: SpecScopeConfig = {
       atomicUnit: "one versioned cross-tab preference record per browser for style, follow flag and colour scheme" },
     { pattern: "qos-peer-lease:*", scope: "per-browser", role: "leased peer ids", owners: ["packages/browser/src/peer.ts"] },
     { pattern: "qos-goals:*", scope: "per-browser", role: "identity-scoped personal goals", owners: ["packages/browser/src/goal-store.ts"] },
+    { pattern: "qos-ballot:*", scope: "per-browser", role: "identity-scoped secret-ballot state: tallier key seeds, held packets, heard tallier keys (draft, #504)", owners: ["packages/browser/src/app.ts"] },
     { pattern: "qos-rholang-draft", scope: "per-browser", role: "rholang editor draft", owners: [APP, "packages/browser/src/rholang-editor.ts"] },
     // Session records
     { pattern: "qos-focused-group", scope: "session", role: "focused governance group", owners: [APP] },
