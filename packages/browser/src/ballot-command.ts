@@ -1,6 +1,7 @@
 // ballot-command.ts — `/ballot`, the room's screen for a secret ballot.
-// DRAFT (quantum-os#504): it sends packets with share-delivery.js, which waits
-// on Aria's concurrence on the ML-KEM exception. Do not merge before that.
+// DRAFT (quantum-os#504): it sends packets with share-delivery.js, which is under review
+// on #512; Aria concurred with the narrow ML-KEM design exception on #504, not with this
+// implementation. Not for production.
 //
 // The steps live in ballot-flow.js; this file parses the command, keeps the
 // tallier keys this browser has heard, and turns flow answers into lines.

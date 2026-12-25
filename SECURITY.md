@@ -272,6 +272,22 @@ does), that the round is the authorized one, or who the tallier is.
 - *Retention of packets.* Voters and talliers keep packets as long as they choose; the code does
   not limit it.
 
+**Qualification gates.** The integrated feature (`share-delivery.js`, `ballot-flow.js`,
+`/ballot`) is not production-qualified, and must not be described as qualified, until each of
+these has evidence:
+
+1. recipient-key authorization bound to the tallier's chain identity (for example a fingerprint
+   recorded at `start`), not only to a dyncap identity;
+2. seed custody and deletion after the tally;
+3. a packet-retention rule;
+4. an independent review of the pinned `@noble/post-quantum` dependency;
+5. ballot acceptance and tally qualified beyond one fixture: the authoritative round,
+   membership and weights, availability, and independently checkable results (see
+   `docs/secret-ballots.md`, "What a `/ballot` result does and does not establish").
+
+The ACVP vectors check selected outputs of the primitive. They do not establish the security of
+the envelope or of the ballot protocol.
+
 **Conformance evidence.** `packages/browser/test/share-delivery.test.mjs` checks the primitive
 against NIST ACVP-Server vectors for ML-KEM-768 (keyGen, encapsulation, decapsulation including
 modified ciphertexts, and the encapsulation-key check), pinned to ACVP-Server commit `3adf083`, in

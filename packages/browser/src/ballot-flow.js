@@ -1,6 +1,6 @@
 // ballot-flow.js — the steps of one secret ballot, for a voter and a tallier.
-// DRAFT (quantum-os#504): depends on share-delivery.js, which waits on Aria's
-// concurrence on the ML-KEM exception. Do not merge before that.
+// DRAFT (quantum-os#504, #512): uses share-delivery.js. Aria concurred with the narrow
+// ML-KEM design exception on #504; this implementation is not approved. Not for production.
 //
 // Glue only. The arithmetic is secret-ballot.js, the envelopes are
 // share-delivery.js, the contract calls are rgov-core.js builders. This file

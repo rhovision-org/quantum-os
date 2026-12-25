@@ -174,7 +174,38 @@ channel to carry the envelopes.
 A key heard in the room is trusted on first sight and is bound to the announcer's dyncap identity,
 not to their REV address; a fingerprint on chain at `start` would close that gap. `/ballot` output
 is never rebroadcast to the room. [`scripts/localnet/ballot-flow-check.mjs`](../scripts/localnet/ballot-flow-check.mjs)
-runs the flow for four voters and three talliers, with a changed vote, on a local chain.
+runs the flow for four voters and three talliers, with a changed vote, on a disposable local
+chain, in the *Council native* workflow (which runs when the ballot files change). It is one
+fixture, not governance assurance.
+
+#### What a `/ballot` result does and does not establish
+
+- **Which round counts.** The round is the Issue/5 install the reader named with `/ballot use`
+  and the issue id given. That choice is local to each browser: nothing ties it to the group's
+  recorded issue contract, so two readers who name different installs read different rounds.
+  Within one install, the committee, threshold and options are what `start` recorded, and only
+  the opener could record them.
+- **Who counts, and with what weight.** The voters are the addresses with a commitment on chain
+  when the issue closed; the contract admits voters and guests of the issue, one commitment per
+  address, the latest replacing earlier ones. `/ballot` sums every valid ballot with **weight 1**.
+  The group's trust or delegation weights are not applied, and the result says nothing about
+  them.
+- **Opening, acceptance and the result are three different things.** Opening an envelope shows
+  it is well formed and sealed to this tallier for this issue. A tallier accepts a packet only if
+  it matches the voter's commitment as recorded at close, and counts it only if the voter passed
+  the published 0/1 check. The result is what the talliers' published sums open to. None of
+  this is finality of the issue itself, which is the contract's ordinary close.
+- **Availability.** A result needs every committee member to publish its nonce and both validity
+  rounds, and at least *t* to publish sums. A tallier who never comes online stops the tally at
+  that step; nothing replaces a tallier or times one out. A voter whose packet never reached a
+  tallier is not counted by that tallier, and with *t* = *n* that drops the voter.
+- **Consistency, not independent verification.** `openTotals` checks that the published sums of
+  different tallier subsets agree, and the validity check is recomputed from public posts by
+  anyone. That shows the talliers are consistent with each other and that counted ballots were
+  0/1. It does not show that a tallier summed every packet it received: *t* colluding talliers
+  can omit or alter ballots consistently, and with *t* = *n* there is no second subset to
+  compare. The only independent evidence a voter has is their own packet and commitment, which
+  they can publish in a complaint; complaints are not built.
 
 ## Guarantees and limits
 
@@ -258,7 +289,7 @@ The idea is to split each ballot into secret shares, not to encrypt it. A voter 
 
 This would be one optional setting per group, beside the open ballot rhogov has today and a simpler *sealed* ballot (hidden until close, then shown with names). Open stays the default.
 
-Three limits remain. In small groups, or when weights differ, the totals alone can reveal votes. Getting shares to talliers privately needs one non-hash primitive, a post-quantum key exchange (ML-KEM). And a voter can still prove their vote to someone who pays them. The decisions are recorded at the end. One, the ML-KEM exception, waits on Aria’s concurrence.
+Three limits remain. In small groups, or when weights differ, the totals alone can reveal votes. Getting shares to talliers privately needs one non-hash primitive, a post-quantum key exchange (ML-KEM). And a voter can still prove their vote to someone who pays them. The decisions are recorded at the end. Aria concurred on #504 with the narrow ML-KEM design exception; its implementation is a draft under review on #512.
 
 ## Why secret ballots
 
@@ -372,7 +403,7 @@ Each setting has a light default, and the settings used are recorded on the issu
 | Weights in secret votes | the group’s weight rule · equal | the group’s rule, with a warning when weights can identify voters |
 | Small groups | a warning below a number the group sets, never a block | warn below 5 voters |
 | Delegates | each delegate chooses whether to vote openly; their delegators see that choice and can re-delegate | delegate’s choice |
-| Delivery to talliers | ML-KEM · direct WebRTC | ML-KEM, WebRTC allowed (pending Aria's concurrence) |
+| Delivery to talliers | ML-KEM · direct WebRTC | ML-KEM, WebRTC allowed (design exception concurred on #504; implementation under review) |
 
 The integrity layer stays rigid. Commitments are checked, one ballot per address, the roll at close, complaint handling and the cross-check between tallier subsets. None of these are settings.
 
@@ -405,7 +436,7 @@ Applying “maximum autonomy and choice” settles four of the six questions. Ji
 
 **Decided by best practice**
 
-5. **ML-KEM for delivering shares: a narrow, documented exception.** It is used only to encrypt shares sent to talliers. It never signs anything, never touches tokens, dyncap or the vault, and nothing it encrypts goes on chain. SECURITY.md gets an entry like the one for sealed ideation. Because it bends the hash-only rule, it **needs Aria’s concurrence** before any code, under the team norm of seeking concurrence. It would come from `@noble/post-quantum` until browsers offer ML-KEM in WebCrypto. Direct WebRTC delivery stays allowed.
+5. **ML-KEM for delivering shares: a narrow, documented exception.** It is used only to encrypt shares sent to talliers. It never signs anything, never touches tokens, dyncap or the vault, and nothing it encrypts goes on chain. SECURITY.md gets an entry like the one for sealed ideation. Because it bends the hash-only rule, it needed Aria’s concurrence, under the team norm of seeking concurrence: he concurred with the narrow design exception on #504 (2026-12-25). That is not approval of the implementation, which is under review on #512. It would come from `@noble/post-quantum` until browsers offer ML-KEM in WebCrypto. Direct WebRTC delivery stays allowed.
 6. **Group default ballot: open.** Sealed and secret are offered when an issue is created. Open needs no committee, so a new group can vote at once, and the choice of secrecy stays with the group.
 
 ## Testing the EIES result

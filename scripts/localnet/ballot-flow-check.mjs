@@ -4,7 +4,8 @@
 //
 // Same keys and chains as secret-ballot-check.mjs. Each identity gets its own
 // ballot flow and private store; envelopes pass between them in memory, as
-// they would over the room. Not in CI while the delivery draft waits on Aria.
+// they would over the room. Runs in the Council native workflow; one fixture,
+// not governance assurance.
 //
 //   node scripts/localnet/ballot-flow-check.mjs [--node <url>]
 import { readFileSync } from "node:fs";
