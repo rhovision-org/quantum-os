@@ -109,7 +109,9 @@ shown beside it, so the spread is never hidden behind one number. Nothing new is
 group's rating from the closed vote it holds, and `/rate why` shows it with how it was counted
 (E/T/A).
 
-**Counts hidden until you vote** (#484): ending `/poll new`, `/gov vote` or `/gov rate` with
+**Counts hidden until you vote, an option for trials** (#484): votes are transparent by default,
+and a group's running votes are shown to everyone (Jim, 25 December). Hiding them is an opt-in
+for trials, never the default: ending `/poll new`, `/gov vote` or `/gov rate` with
 `blind` sets `Poll.hideUntilVoted` at open, fixed after and carried on `poll-open` and sync. While
 the vote is open, a person who hasn't voted sees how many have voted but no counts, bars or running
 rating; once they vote, or once it closes, they see everything. It exists to test the anchoring
