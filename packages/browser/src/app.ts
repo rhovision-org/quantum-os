@@ -24,7 +24,7 @@ import { executeRhoProcessAsync, countRhoProcessCommands, type RhoFlatProcess } 
 import { formatRhoQuProcess, openRhoQuPackageUI } from "./rhoqu-package-ui.js";
 import { allowsRhoQuCommand, rhoquCommandProducesId } from "./rhoqu-dispatch.js";
 import { tally, liveCounts, summarizeWinners, decisionFor, optionId, sortedOptions,
-         tallyApproval, isCountedBy, type CountedBy, type Poll, type PollMethod, type PollOption } from "./polls.js";
+         tallyApproval, isCountedBy, resultsHiddenFor, type CountedBy, type Poll, type PollMethod, type PollOption } from "./polls.js";
 import { PollStore } from "./state/owners/poll-store.js";
 import { loadNoteLedger, saveNoteLedger,
          type NoteLedgerState } from "./state/persist/note-ledger.js";
@@ -5414,7 +5414,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       if (!sub || sub === "list") {
         if (pollStore.size === 0) {
           sys("no polls yet");
-          sys("  /poll new <question> [| seed1, seed2] [ranked]   — then /poll add <option> to collect ideas");
+          sys("  /poll new <question> [| seed1, seed2] [ranked] [blind]   — then /poll add <option> to collect ideas");
         } else {
           sys(`polls (${pollStore.size}):`);
           for (const p of [...pollStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
@@ -5424,17 +5424,18 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         break;
       }
       if (sub === "new") {
-        let rest = parts.slice(2).join(" ");
+        const bl = takeBlind(parts.slice(2).join(" "));
+        let rest = bl.text;
         let method: PollMethod = "approval";
         if (/\s(ranked|irv)\s*$/i.test(" " + rest)) { method = "ranked"; rest = rest.replace(/\s*(ranked|irv)\s*$/i, "").trim(); }
         else if (/\sapproval\s*$/i.test(" " + rest)) { rest = rest.replace(/\s*approval\s*$/i, "").trim(); }
         const bar = rest.indexOf("|");
         const question = (bar < 0 ? rest : rest.slice(0, bar)).trim();
         const options = bar < 0 ? [] : rest.slice(bar + 1).split(",").map((s) => s.trim()).filter(Boolean);
-        if (!question) { sys("a poll needs a question: /poll new <question> [| seed options] [ranked]"); break; }
-        const poll = createPoll(question, options, method);
+        if (!question) { sys("a poll needs a question: /poll new <question> [| seed options] [ranked] [blind]"); break; }
+        const poll = createPoll(question, options, method, bl.blind);
         commandOptions.recordId?.(poll.id);
-        sys(`poll created: "${question}" [${method}]${options.length ? ` — ${options.length} seed options` : " — open for nominations (use /poll add … or the card's add box)"}`);
+        sys(`poll created: "${question}" [${method}]${bl.blind ? ` (${BLIND_NOTE})` : ""}${options.length ? ` — ${options.length} seed options` : " — open for nominations (use /poll add … or the card's add box)"}`);
         break;
       }
       if (sub === "add") {
@@ -5480,12 +5481,13 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
           break;
         }
         const counts = liveCounts(poll);
-        sys(`"${poll.question}" [${poll.method}] — ${poll.status}${poll.nominationsLocked ? " · locked" : ""} (${poll.options.length} options · ${Object.keys(poll.ballots).length} ballots)`);
-        for (const o of sortedOptions(poll)) sys(`  ${o.text}: ${counts[o.id] ?? 0}`);
+        const hidden = resultsHiddenFor(poll, myPeerId());
+        sys(`"${poll.question}" [${poll.method}] — ${poll.status}${poll.nominationsLocked ? " · locked" : ""} (${poll.options.length} options · ${Object.keys(poll.ballots).length} ballots)${hidden ? ` · ${BLIND_NOTE}` : ""}`);
+        for (const o of sortedOptions(poll)) sys(`  ${o.text}: ${hidden ? "?" : counts[o.id] ?? 0}`);
         if (poll.status === "closed" && poll.result) sys("  " + summarizeWinners(poll, poll.result));
         break;
       }
-      sys("usage: /poll new <q> [| seeds] [ranked] · add <opt> · vote [id] <choices> · status · lock · close · remove · list");
+      sys("usage: /poll new <q> [| seeds] [ranked] [blind] · add <opt> · vote [id] <choices> · status · lock · close · remove · list");
       break;
     }
 
@@ -5593,14 +5595,15 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         // step 5). A vote with fixed star options; once it closes, the weighted
         // median of the ballots is the group's rating, recounted in every browser.
         if (!isMember(g, meId, meAnchor)) { sys("only members can ask the group"); break; }
-        const words = grest.split(/\s+/).filter(Boolean);
+        const bl = takeBlind(grest);
+        const words = bl.text.split(/\s+/).filter(Boolean);
         const last = (words[words.length - 1] ?? "").toLowerCase();
         const method: RatingMethod = isRatingMethod(last) ? last : "rms";
         const targetText = (isRatingMethod(last) ? words.slice(0, -1) : words).join(" ");
         const s = ratingTarget(targetText);
         if (s === "unverified") { sys(`${targetText}'s identity isn't verified yet, so the group's rating can't be tied to them. Try again in a moment.`); break; }
-        if (!s) { sys("usage: /gov rate <person|file|group|@lemma> [rms|median|max]"); break; }
-        const issue = govOpenRating(g, s, method);
+        if (!s) { sys("usage: /gov rate <person|file|group|@lemma> [rms|median|max] [blind]"); break; }
+        const issue = govOpenRating(g, s, method, bl.blind);
         sys(`🗳 asked ${g.name} to rate ${s.label}: “${issue.title}”. Members pick stars on the poll card; when it closes, the ${RATING_METHOD_TEXT[issue.ratingMethod ?? "median"]} of the ballots is the group's rating. Until then it is nobody's but the voters'.`);
         break;
       }
@@ -5687,15 +5690,16 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       }
       if (gsub === "vote") {
         if (!isMember(g, meId, meAnchor)) { sys("only members can open a vote"); break; }
-        let rest = grest; let method: PollMethod = "approval";
+        const bl = takeBlind(grest);
+        let rest = bl.text; let method: PollMethod = "approval";
         if (/\branked\b/i.test(rest)) { method = "ranked"; rest = rest.replace(/\branked\b/i, "").trim(); }
         const bar = rest.indexOf("|");
         const title = (bar === -1 ? rest : rest.slice(0, bar)).trim();
         const opts = bar === -1 ? [] : rest.slice(bar + 1).split(",").map((s) => s.trim()).filter(Boolean);
-        if (!title) { sys("usage: /gov vote <issue> | option1, option2 [ranked]"); break; }
+        if (!title) { sys("usage: /gov vote <issue> | option1, option2 [ranked] [blind]"); break; }
         if (opts.length < 2) { sys("provide at least two options after |"); break; }
         const issue = govNewIssue(g, title);
-        govOpenVote(g, issue, method, opts);
+        govOpenVote(g, issue, method, opts, bl.blind);
         sys(`🗳 vote opened on “${issue.title}” (${method}). Members vote on the poll card; non-voters' weight flows to their delegate.`);
         showGroupCard(g);
         break;
@@ -11011,6 +11015,7 @@ async function connect(): Promise<void> {
             creator: from,
             creatorLabel: String(d.creatorLabel ?? peerLabel(from)),
             createdAt: typeof d.createdAt === "number" ? d.createdAt : Date.now(),
+            ...(d.hideUntilVoted === true ? { hideUntilVoted: true } : {}),
           }, { id: dyncapEventId(d) }, ctx);
           return;
         }
@@ -13878,7 +13883,13 @@ function forgetNote(token: string): void {
   addMessage("", `· deleted ${n.currency} ${n.denomination} note (value destroyed)`, "system");
 }
 
-function createPoll(question: string, optionTexts: string[], method: PollMethod): Poll {
+/** Strip a trailing `blind` word: the asker wants counts hidden until each person votes. */
+function takeBlind(text: string): { text: string; blind: boolean } {
+  const m = /\s+blind\s*$/i.exec(" " + text);
+  return m ? { text: (" " + text).slice(0, m.index).trim(), blind: true } : { text, blind: false };
+}
+const BLIND_NOTE = "counts hidden until you vote — on screen only; ballots are not secret";
+function createPoll(question: string, optionTexts: string[], method: PollMethod, hideUntilVoted = false): Poll {
   const now = Date.now();
   const id = `poll-${myPeerId().slice(-4)}-${now.toString(36)}`;
   const by = myName || shortId(myPeerId());
@@ -13891,6 +13902,7 @@ function createPoll(question: string, optionTexts: string[], method: PollMethod)
   dispatchPoll({
     type: "open", source: "local", id, question, method, options,
     creator: poll.creator, creatorLabel: poll.creatorLabel, createdAt: poll.createdAt,
+    ...(hideUntilVoted ? { hideUntilVoted: true } : {}),
   });
   return pollStore.get(id) ?? poll;
 }
@@ -13946,7 +13958,7 @@ function buildPollCard(poll: Poll): HTMLElement {
 
     const count = document.createElement("span");
     count.className = "poll-count";
-    count.textContent = String(opt.count);
+    count.textContent = opt.countText;
     row.appendChild(count);
 
     if (opt.voteLabel !== null) {
@@ -15232,13 +15244,13 @@ function govOpenRuleVote(g: Group, kind: RuleIssueKind): Issue {
   return issue;
 }
 /** Ask the group to rate something: one open question per subject at a time. */
-function govOpenRating(g: Group, s: RatedSubject, method: RatingMethod = "rms"): Issue {
+function govOpenRating(g: Group, s: RatedSubject, method: RatingMethod = "rms", hideUntilVoted = false): Issue {
   const open = g.issues.find((i) => i.subject && i.subject.kind === s.kind && i.subject.id === s.id &&
     i.pollId && pollStore.get(i.pollId)?.status === "open");
   if (open) { addIssueCard(g, open); return open; }
   const when = new Date().toISOString().slice(0, 16).replace("T", " ");
   const issue = govNewIssue(g, `How would we rate ${s.label}? (${when})`, undefined, { kind: s.kind, id: s.id, label: s.label }, method);
-  govOpenVote(g, issue, "approval", [...RATING_OPTIONS]);
+  govOpenVote(g, issue, "approval", [...RATING_OPTIONS], hideUntilVoted);
   showGroupCard(g);
   return issue;
 }
@@ -15373,8 +15385,8 @@ function govNewIssue(g: Group, title: string, rule?: RuleIssueKind, subject?: Ra
   }
   return iss;
 }
-function govOpenVote(g: Group, issue: Issue, method: PollMethod, optionTexts: string[]): void {
-  const poll = createPoll(`[${g.name}] ${issue.title}`, optionTexts, method);
+function govOpenVote(g: Group, issue: Issue, method: PollMethod, optionTexts: string[], hideUntilVoted = false): void {
+  const poll = createPoll(`[${g.name}] ${issue.title}`, optionTexts, method, hideUntilVoted);
   issue.pollId = poll.id; issue.status = "open";
   saveGroups(); renderGroups(); refreshGroupCard(g); refreshIssueCard(g, issue);
   signedBroadcast({ kind: "group-vote", groupId: g.id, issueId: issue.id, pollId: poll.id });
@@ -15395,6 +15407,10 @@ function issueResultText(g: Group, issue: Issue): string {
   if (!issue.pollId) return "no vote yet";
   const poll = pollStore.get(issue.pollId);
   if (!poll) return "vote pending sync";
+  if (resultsHiddenFor(poll, myPeerId())) {
+    const n = Object.keys(poll.ballots).length;
+    return `${n} vote${n === 1 ? "" : "s"} so far · ${BLIND_NOTE}`;
+  }
   const weights = govWeights(g, issue, poll);
   if (issue.subject) {
     // A rating question: worked out by the question's method, the group's only once closed.

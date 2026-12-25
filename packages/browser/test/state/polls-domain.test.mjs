@@ -312,4 +312,17 @@ await runner.test("coercePollOption sanitizes untrusted option shapes determinis
   assertEqual(coercePollOption([]), null);
 });
 
+await runner.test("hide-until-voted is fixed at open and survives broadcast, sync and storage (#484)", () => {
+  const opened = decidePoll(emptyPollState(), { type: "open", source: "local", id: "b1", question: "Q?",
+    method: "approval", options: [], creator: "alice", creatorLabel: "Alice", createdAt: 1, hideUntilVoted: true });
+  assertEqual(opened.state.polls.b1.hideUntilVoted, true);
+  assertEqual(opened.effects.find((e) => e.kind === "broadcast").payload.hideUntilVoted, true);
+  const synced = decidePoll(emptyPollState(), { type: "sync", source: "sync", raw: { ...opened.state.polls.b1 } });
+  assertEqual(synced.state.polls.b1.hideUntilVoted, true);
+  assert(domain.isPollDomainState(opened.state));
+  const plain = decidePoll(emptyPollState(), { type: "open", source: "local", id: "b2", question: "Q?",
+    method: "approval", options: [], creator: "alice", creatorLabel: "Alice", createdAt: 1 });
+  assertEqual("hideUntilVoted" in plain.state.polls.b2, false);
+});
+
 runner.summary();

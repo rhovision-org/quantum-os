@@ -62,3 +62,20 @@ test("group rating: ask the group to rate a claim; it is the group's only once t
     await a.context.close();
   }
 });
+
+test("blind poll: counts stay hidden until you vote", async ({ browser }) => {
+  const a = await openUser(browser);
+  try {
+    await connectSolo(a.page, "Alice");
+    await run(a.page, "/poll new Lunch? | Park, Beach blind");
+    const card = a.page.locator(".poll-card").last();
+    await expect(card).toContainText("counts hidden until you vote");
+    await expect(card.locator(".poll-count").first()).toHaveText("?");
+    await card.locator(".poll-opt button").first().click();
+    await expect(card).toContainText("counts shown: you voted");
+    await expect(card.locator(".poll-count")).toHaveText(["1", "0"]);
+    expect(a.errors).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});

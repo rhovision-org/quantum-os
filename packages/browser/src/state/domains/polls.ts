@@ -44,6 +44,7 @@ export interface PollOpenEvent {
   creator: string;
   creatorLabel: string;
   createdAt: number;
+  hideUntilVoted?: boolean;
 }
 
 export interface PollOptionEvent {
@@ -379,6 +380,7 @@ function openEvent(state: PollDomainState, event: PollOpenEvent): PollDecision {
     creatorLabel: String(event.creatorLabel ?? "?"),
     createdAt: typeof event.createdAt === "number" && Number.isFinite(event.createdAt) ? event.createdAt : 0,
     status: "open",
+    ...(event.hideUntilVoted === true ? { hideUntilVoted: true as const } : {}),
     ballots: {},
   };
   const flushed = flushPendingForPoll(state, poll);
@@ -396,6 +398,7 @@ function openEvent(state: PollDomainState, event: PollOpenEvent): PollDecision {
         options: flushed.poll.options,
         creator: flushed.poll.creator, creatorLabel: flushed.poll.creatorLabel,
         createdAt: flushed.poll.createdAt,
+        ...(flushed.poll.hideUntilVoted ? { hideUntilVoted: true } : {}),
       },
     });
   }
@@ -588,6 +591,7 @@ function syncEvent(state: PollDomainState, event: PollSyncEvent): PollDecision {
       createdAt: typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
       status: "open",
       nominationsLocked: raw.nominationsLocked === true,
+      ...(raw.hideUntilVoted === true ? { hideUntilVoted: true as const } : {}),
       ballots: {},
       ...(Object.keys(admissions).length > 0 ? { ballotAdmissions: sortedRecord(admissions) } : {}),
       ...(Object.keys(seqs).length > 0 ? { ballotSeqs: sortedRecord(seqs) } : {}),
@@ -715,6 +719,7 @@ function isPollShape(raw: unknown): raw is Poll {
     for (const value of Object.values(raw.groupWeights)) if (typeof value !== "number" || !Number.isFinite(value)) return false;
   }
   if (raw.nominationsLocked !== undefined && typeof raw.nominationsLocked !== "boolean") return false;
+  if (raw.hideUntilVoted !== undefined && raw.hideUntilVoted !== true) return false;
   if (raw.result !== undefined && typeof raw.result !== "object") return false;
   return true;
 }
@@ -756,6 +761,7 @@ function pollFromStored(key: string, raw: unknown): Poll | null {
     createdAt: typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
     status: raw.status === "closed" ? "closed" : "open",
     nominationsLocked: raw.nominationsLocked === true,
+    ...(raw.hideUntilVoted === true ? { hideUntilVoted: true as const } : {}),
     ballots: {},
   };
   if (Array.isArray(raw.options)) {
