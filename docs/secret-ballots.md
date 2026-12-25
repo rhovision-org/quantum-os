@@ -101,7 +101,7 @@ module is not agreement on the delivery decision.
 
 ## Summary
 
-Groups can have a quantum-safe secret ballot. The chain shows who voted, with what weight, and the totals, but never anyone’s choice. It needs no new chain native, and no public-key cryptography in the ballot itself.
+Groups could have a secret ballot whose privacy does not rest on factoring or discrete logs. The chain would show who voted, with what weight, and the totals, but not anyone’s choice, as long as fewer than *t* talliers collude and shares reach them privately. It needs no new chain native, and no public-key cryptography in the ballot itself; delivering shares privately is the one place a post-quantum key exchange is proposed (see *Decisions*).
 
 The idea is to split each ballot into secret shares, not to encrypt it. A voter splits their ballot into random shares, one for each of a small committee of talliers (for example any 2 of 3). Only salted hash commitments to the shares go on chain. Each tallier adds up the shares it holds and publishes its sums, and anyone can rebuild the totals from those sums. One share, or any set smaller than the threshold, says nothing about the vote, whatever computer is used. That holds only under the assumptions in *Guarantees and limits* below. The hash commitments are a separate, computational property.
 
@@ -147,12 +147,12 @@ The hard part on a blockchain is that **everything posted is public forever**. A
 
 ## Options compared
 
-Secret sharing among talliers is the only option that is secret after close, quantum-safe, and possible on rholo without a new native.
+Of these, secret sharing among talliers is the only one that keeps choices secret after close (under the assumptions above), relies on no factoring or discrete-log hardness, and needs no new rholo native.
 
 | Option | Secret after close | Quantum-safe on chain | Weights and delegation | Needs from rholo | Main risk |
 | --- | --- | --- | --- | --- | --- |
 | **Sealed (commit, then reveal)** | no | yes (hash) | unchanged | nothing (Issue/5 has it) | anonymity is never gained |
-| **Secret-shared tally** (Prio-style) | yes | yes; shares reveal nothing on their own | public weights multiply shares | nothing; modular sums in rholang | enough colluding talliers can open ballots; talliers must be online at close |
+| **Secret-shared tally** (Prio-style) | yes, if fewer than *t* talliers collude | yes for shares (fewer than *t* reveal nothing); commitments are computational (SHA-256) | public weights multiply shares | nothing for commitments and complaints; checking tallier sums on chain is deferred (122-bit products) | enough colluding talliers can open ballots; talliers must be online at close |
 | **Homomorphic encryption** (Helios-style ElGamal) | yes | **no**: a quantum computer can later decrypt the archived ballots | works | elliptic-curve arithmetic native | breaks the security rule |
 | **Lattice encryption** (e.g. Epoque, T-EVOLVE) | yes | yes, in theory | works | large proofs; new verifier native | research-grade, heavy in a browser |
 | **Anonymous tokens with nullifiers** (Semaphore-style, using STARK proofs) | yes, and ballots are public but unlinkable | yes (STARKs are hash-based) | weight must be split into unit tokens; liquid delegation is hard | STARK verifier native | large build; a weight can identify a voter |
@@ -162,7 +162,7 @@ The rvote discussion from 2020 ([issue 18](https://github.com/rhovision-org/rvot
 
 ## Recommended design: the secret-shared tally
 
-Each ballot is split into Shamir shares for a committee of *n* talliers, and any *t* of them can open the **totals**. Fewer than *t* learn nothing about any ballot. The suggested default is 2 of 3. All arithmetic is mod the prime 2^61 − 1. A smaller field would let a voter search for a challenge that hides a bad ballot.
+Each ballot is split into Shamir shares for a committee of *n* talliers, and any *t* of them can open the **totals**. Fewer than *t* learn nothing about any ballot from their shares, given the assumptions in *Guarantees and limits*. The suggested default is 2 of 3. All arithmetic is mod the prime 2^61 − 1. A smaller field would let a voter search for a challenge that hides a bad ballot.
 
 **How a vote runs**
 
@@ -173,7 +173,7 @@ Each ballot is split into Shamir shares for a committee of *n* talliers, and any
 5. **Deliver off chain.** Each share and salt is encrypted to its tallier and sent through the room, or held by the room daemon until the tallier is online. Nothing encrypted goes on chain, so breaking ML-KEM later would reveal nothing from the chain.
 6. **Close.** The roll is fixed. `rho:gov:resolveWeights` runs as today, with the voters who committed as the direct voters, so delegation and trust weights stay public and unchanged.
 7. **Sum.** Each tallier checks its shares against the commitments, runs the validity check with the other talliers, multiplies each share by the voter’s public weight, and publishes one sum per cell.
-8. **Open totals.** Anyone combines any *t* tallier sums into the weighted totals. With *n* > *t* every subset must agree, so a tallier who lies is caught.
+8. **Open totals.** Anyone combines any *t* tallier sums into the weighted totals. With *n* > *t* every subset must agree, so a lying tallier shows up as an inconsistency (and is named when *n* ≥ *t* + 2), unless *n* − *t* + 1 or more talliers lie together.
 9. **Decide.** The totals go to the existing `rho:gov:tally` (see the rholo section), and the result is recorded as today.
 
 **Complaints without losing secrecy.** If a tallier says a share never arrived or didn’t match, the voter can publish that one share and its salt. One share reveals nothing when *t* ≥ 2, so the dispute is settled in public at no cost to the voter’s secrecy.
