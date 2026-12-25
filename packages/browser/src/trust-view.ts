@@ -38,6 +38,9 @@ export interface MyRating extends Subject {
 /** A rating someone published, as this browser heard it. `rater` is their anchor. */
 export interface HeardRating extends Subject {
   rater: string;
+  /** Who gave it: a person (their anchor, the default) or a group (its id), whose
+   *  closed rating vote counts like a person's published rating (#484). */
+  raterKind?: "person" | "group";
   raterLabel: string;
   bot?: boolean;
   value: number;
@@ -202,29 +205,46 @@ export interface ViewEntry {
  * at level L counts at most L - 1. Increasing fixed point, so a chain of trust
  * reaches as far as it earns and no further. Bots are counted like anyone, and
  * named as bots in the reason.
+ *
+ * A group is rated like anyone (Jim, 2026-12-25): its decided ratings count
+ * like a person's published ones, at most its own level − 1, and its level
+ * comes only from people outside it — `membersOf(groupId)` names the anchors
+ * whose ratings of that group are not counted, yours included.
  */
-export function viewOf(mine: MyRating[], heard: HeardRating[], me: string): Map<string, ViewEntry> {
+export function viewOf(
+  mine: MyRating[], heard: HeardRating[], me: string,
+  membersOf: (groupId: string) => ReadonlySet<string> = () => new Set(),
+): Map<string, ViewEntry> {
   const level = new Map<string, number>();
   const why = new Map<string, ViewEntry>();
+  const insider = (subject: Pick<Subject, "kind" | "id">, rater: string, raterKind?: string) =>
+    subject.kind === "group" && ((raterKind ?? "person") === "group" ? rater === subject.id : membersOf(subject.id).has(rater));
   for (const r of mine) {
+    if (insider(r, me)) {
+      why.set(subjectKey(r), { level: 0, direct: false,
+        reason: `your own rating, ${r.value}, isn't counted: you are in this group, and a group is rated from outside it` });
+      continue;
+    }
     level.set(subjectKey(r), r.value);
     why.set(subjectKey(r), { level: r.value, direct: true,
       reason: r.from ? `${r.value}, your own rating (${r.from})` : `${r.value}, your own rating` });
   }
-  const raterLevel = (a: string) => a === me ? RATING_MAX + 1 : (level.get(`person:${a}`) ?? 0);
-  const labelOf = (a: string, fallback: string) => mine.find((r) => r.kind === "person" && r.id === a)?.label ?? fallback;
+  const raterKey = (h: HeardRating) => `${h.raterKind ?? "person"}:${h.rater}`;
+  const raterLevel = (h: HeardRating) => (h.raterKind ?? "person") === "person" && h.rater === me ? RATING_MAX + 1 : (level.get(raterKey(h)) ?? 0);
+  const labelOf = (h: HeardRating) => mine.find((r) => subjectKey(r) === raterKey(h))?.label ?? h.raterLabel;
   for (let round = 0; round <= RATING_MAX + 1; round++) {
     let changed = false;
     for (const h of heard) {
       const k = subjectKey(h);
       if (why.get(k)?.direct) continue;                 // your own rating is your view
       if (h.kind === "person" && h.id === me) continue; // your view of yourself is not computed
-      const rl = raterLevel(h.rater);
+      if (insider(h, h.rater, h.raterKind)) continue;   // a group is rated from outside it
+      const rl = raterLevel(h);
       const v = Math.min(h.value, rl - 1);
       if (v <= 0 || v <= (level.get(k) ?? 0)) continue;
       level.set(k, v);
-      const who = labelOf(h.rater, h.raterLabel) + (h.bot ? " (a bot)" : "");
-      const via = why.get(`person:${h.rater}`)?.direct ? `you gave ${who} ${rl}` : `you trust ${who} at ${rl}`;
+      const who = labelOf(h) + (h.bot ? " (a bot)" : "") + (h.raterKind === "group" ? " (a group's decision)" : "");
+      const via = why.get(raterKey(h))?.direct ? `you gave ${labelOf(h)} ${rl}` : `you trust ${labelOf(h)} at ${rl}`;
       why.set(k, { level: v, direct: false, reason: `${v}, because ${via} and ${who} gave this ${h.value}` });
       changed = true;
     }
