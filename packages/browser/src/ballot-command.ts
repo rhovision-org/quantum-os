@@ -22,7 +22,7 @@ export interface BallotEnv {
   broadcast(envelope: Record<string, unknown>): void;
   say(line: string): void;
   /** The group's rule and, under "trust", the natives' weights; null if this room does not know the group. */
-  weightsOf?(gid: string, iid: string, voters: string[]): Promise<{ rule: string; weights: Record<string, number> } | null>;
+  weightsOf?(gid: string, iid: string, voters: string[]): Promise<{ rule: string; weights: Record<string, number> | null } | null>;
   store: { get(key: string): unknown; set(key: string, value: unknown): void };
 }
 
@@ -52,11 +52,12 @@ export function createBallotCommand(env: BallotEnv) {
   const heard = (): HeardKeys => (env.store.get(KEYS) as HeardKeys | undefined) ?? {};
   const slot = (iid: string) => `${contract()}|${iid}`;
   const flow = () => createBallotFlow({ deploy: env.deploy, read: env.read, store: env.store, me: env.me, issueUri: contract(), weightsOf: env.weightsOf ?? null });
-  type Preview = { rule: string; weights: Record<string, number>; warnings: string[]; collusion: { text: string } };
+  type Preview = { rule: string; delegation?: boolean; weights: Record<string, number>; warnings: string[]; collusion: { text: string } };
   const showPreview = (p: Preview | null, say: (l: string) => void) => {
     if (!p) return;
     say(`  ${p.collusion.text}`);
-    say(p.rule === "trust" ? "  Votes count by trust, with the weights frozen on chain right after close." : "  Every vote counts 1.");
+    say(p.rule === "trust" ? "  Votes count by trust and delegation, with the weights recorded on chain right after close."
+      : p.delegation ? "  Votes count one each plus delegations, with the weights recorded on chain right after close." : "  Every vote counts 1.");
     for (const w of p.warnings) say(`  ⚠ ${w}`);
   };
 

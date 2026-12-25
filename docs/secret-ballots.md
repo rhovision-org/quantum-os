@@ -44,7 +44,7 @@ holds commitments and what talliers publish, never a choice or a share.
 | `key [fingerprint]` | a tallier | while open, once | records the SHA-256 fingerprint (64 hex) of that tallier's share-delivery key, under the tallier's own derived address |
 | `commit [digests]` | a voter or enrolled guest | while open | stores one 64-hex digest per tallier, concatenated; a re-vote replaces it |
 | `withdraw []` | that voter | while open | removes their commitment |
-| `publish [kind, payload]` | a tallier | after close | `weights`, `nonce`, `round1`, `round2` or `sums`, once each; base64 text up to 64 KB |
+| `publish [kind, payload]` | a tallier | after close | `weights`, `nonce`, `round1`, `round2` or `sums`, once each, except that `weights` may be re-published until any tallier has posted a `nonce`; base64 text up to 64 KB |
 | read `secretOf [iid]` | anyone | any time | the whole round; `secretSupported` probes for it |
 
 Once a round starts, an open `cast` (including an enrolled guest's) and `addOption` are refused,
@@ -187,7 +187,8 @@ uses only a heard key that matches the fingerprint each tallier recorded, ignori
 announced for that tallier. `/ballot` output
 is never rebroadcast to the room. [`scripts/localnet/ballot-flow-check.mjs`](../scripts/localnet/ballot-flow-check.mjs)
 runs the flow for four voters and three talliers, with a changed vote, then again in a group that
-counts by trust (one member rated 3), on a disposable local chain, in the *Council native* workflow (which runs when the ballot files change). It is one
+counts by trust (one member rated 3, and another rating changed while the talliers record the
+weights), and in a group that counts one each with a delegation, on a disposable local chain, in the *Council native* workflow (which runs when the ballot files change). It is one
 fixture, not governance assurance.
 
 #### What a `/ballot` result does and does not establish
@@ -200,15 +201,21 @@ fixture, not governance assurance.
 - **Who counts, and with what weight.** The voters are the addresses with a commitment on chain
   when the issue closed; the contract admits voters and guests of the issue, one commitment per
   address, the latest replacing earlier ones. The weight follows the group's rule as this room
-  records it (#498). Where the group counts **by trust**, each tallier's first step after close
-  reads the weights from the node's natives (`rgov-core.js` `secretWeightsProgram`: trust levels
-  after censure, then `rho:gov:resolveWeights` with the committed voters as the direct voters,
-  as `/gov chain check` recounts an open vote) and publishes them as its `weights` post. Every
-  tallier must have published the same weights before anyone sums, and the result is opened only
-  with them; if the group changed between two talliers' reads, they differ and the round cannot
-  be summed. Everywhere else every vote counts **1**, and delegation is not applied. Different
-  browsers could record different rules for one group; the frozen `weights` posts are what every
-  reader checks against.
+  records it (#498), and delegation applies under either rule, as it does in an open vote. Each
+  tallier's first step after close reads the weights from the node's natives (`rgov-core.js`
+  `secretWeightsProgram`: delegation through `rho:gov:resolveWeights` with the committed voters
+  as the direct voters, and trust after censure as the base weight where the group counts by
+  trust, as `/gov chain check` recounts an open vote) and publishes them as its `weights` post.
+  Nobody sums until every tallier has published the same weights. If the group changed between
+  two talliers' reads, any tallier whose post no longer matches a fresh read re-publishes it,
+  until they agree; once a tallier posts its nonce the contract refuses any further `weights`.
+  So the weights are those of the moment the talliers agree, shortly after close, not of the
+  closing block itself (the contract does not record that block). Someone who keeps changing
+  ratings can delay agreement, at the cost of a deploy per change, and a tallier who never
+  re-reads stalls the round like any absent tallier. If the room knows no group contract for the
+  issue's group, every vote counts **1** and delegations do not count; `/ballot` says so before
+  anyone votes. Different browsers could record different rules for one group; the agreed
+  `weights` posts are what every reader checks against.
 - **Opening, acceptance and the result are three different things.** Opening an envelope shows
   it is well formed and sealed to this tallier for this issue. A tallier accepts a packet only if
   it matches the voter's commitment as recorded at close, and counts it only if the voter passed

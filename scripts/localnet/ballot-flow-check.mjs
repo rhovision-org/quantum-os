@@ -175,18 +175,56 @@ for (const n of names) {
   for (const [j, t] of talliers.entries()) await tflow[t].receive(envs[j]);
 }
 await write("close", key.alice, C.closeIssueProgram(ISSUE, tiid), has("closed"));
-for (let round = 0; round < 8; round++) {
+// alice records the weights, then a rating changes before bob and carol read theirs.
+check("alice records weights first", (await tflow.alice.step(tiid)).did === "weights");
+await write("a rating changes mid-recording (alice rates carol 2)", key.alice, C.rateProgram(GROUP, gid, addr.carol, 2), (v) => !JSON.stringify(v).includes("gov-error"));
+let sawDiffer = false;
+for (let round = 0; round < 10; round++) {
   const out = [];
   for (const t of talliers) out.push(await tflow[t].step(tiid));
+  if (!sawDiffer && agreedWeights(describe(await tflow.alice.issueOf(tiid))).differ) sawDiffer = true;
   console.log(`  round ${round}: ${out.map((o) => o.did ?? o.waiting).join(" · ")}`);
   if (out.every((o) => /done/.test(o.waiting ?? ""))) break;
 }
 const tres = await tflow.dave.result(tiid);
 const tw = tres.weights ?? {};
 const texpected = options.map((o) => names.filter((n) => tchoices[n].includes(o)).reduce((a, n) => a + (tw[addr[n]] ?? 0), 0));
-check("trust rule: frozen weights match the natives' preview", tres.rule === "trust" && JSON.stringify(tw) === JSON.stringify(pv.weights), JSON.stringify(tw));
+check("talliers saw different weights after the change", sawDiffer);
+check("trust rule: talliers re-read and agreed on the new weights (carol counts more)", tres.rule === "trust" && tw[addr.carol] > pv.weights[addr.carol], JSON.stringify(tw));
+const late = await write("weights cannot be re-read once a nonce is posted", key.bob, C.secretPublishProgram(ISSUE, tiid, "weights", { rule: "trust", weights: {} }), (v) => JSON.stringify(v).includes("gov-error"));
 check("trust rule: weighted totals from the chain", tres.ok && JSON.stringify(tres.totals) === JSON.stringify(texpected), JSON.stringify(tres.totals ?? tres.reason) + " expected " + JSON.stringify(texpected));
 check("trust rule: bob's trust counts", texpected[1] > 2, JSON.stringify(texpected));
+
+// --- A group that counts one each still counts delegations ---------------
+console.log("\n-- equal rule, with a delegation --");
+await write("dave delegates to carol", key.dave, C.delegateProgram(GROUP, gid, addr.carol), (v) => !JSON.stringify(v).includes("gov-error"));
+const eqOf = async (g, i, voters) => ({ rule: "equal", weights: C.secretWeightsOf((await read(C.secretWeightsProgram(GROUP, g, i, voters, "equal")))[0]) });
+const eflow = Object.fromEntries(names.map((n) => [n, createBallotFlow({
+  deploy: (program) => write(`${n} deploys`, key[n], program, () => true),
+  read, store: mem(), me: addr[n], issueUri: ISSUE, weightsOf: eqOf,
+})]));
+const eiid = "eq-" + Date.now().toString(36);
+await write("open issue", key.alice, C.openIssueProgram(ISSUE, eiid, gid, "Lunch", "approval", options, names.map((n) => addr[n])), has("opened"));
+check("start secret", has("secret-started")(await eflow.alice.start(eiid, talliers.map((n) => addr[n]), 2)));
+for (const n of talliers) await eflow[n].recordKey(eiid);
+const ekeys = Object.fromEntries(talliers.map((n) => [addr[n], eflow[n].tallierKey(eiid).publicKey]));
+const evoters = { alice: ["Pizza"], bob: ["Pizza"], carol: ["Soup"] }; // dave does not vote: his vote flows to carol
+for (const [n, c] of Object.entries(evoters)) {
+  const envs = await eflow[n].vote(eiid, c, ekeys);
+  for (const [j, t] of talliers.entries()) await eflow[t].receive(envs[j]);
+}
+await write("close", key.alice, C.closeIssueProgram(ISSUE, eiid), has("closed"));
+for (let round = 0; round < 8; round++) {
+  const out = [];
+  for (const t of talliers) out.push(await eflow[t].step(eiid));
+  console.log(`  round ${round}: ${out.map((o) => o.did ?? o.waiting).join(" · ")}`);
+  if (out.every((o) => /done/.test(o.waiting ?? ""))) break;
+}
+const eres = await eflow.alice.result(eiid);
+check("equal rule: dave's delegation gives carol 2, trust ignored", eres.ok && eres.weights?.[addr.carol] === 2 && eres.weights?.[addr.alice] === 1, JSON.stringify(eres.weights));
+check("equal rule with delegation: totals", JSON.stringify(eres.totals) === JSON.stringify([2, 0, 2]), JSON.stringify(eres.totals ?? eres.reason));
+const nopv = await flow.alice.preview(iid);
+check("no group contract: the warning says delegations won't count", nopv.warnings.some((w) => /Delegations will not count/.test(w)), JSON.stringify(nopv.warnings));
 
 console.log(`\nballot-flow check: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

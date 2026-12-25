@@ -73,17 +73,18 @@ export function agreedWeights(d) {
 
 /**
  * `weightsOf(gid, iid, voters)` answers { rule, weights } — the group's rule
- * and, under "trust", the natives' weights for those voters; omitted or null,
- * every voter counts 1.
+ * and the natives' weights for those voters (delegation applied, and trust
+ * under "trust"); omitted, null, or with no weights, every voter counts 1 and
+ * delegations do not count.
  * @param {{ deploy: any, read: any, store: any, me: any, issueUri: any,
- *   weightsOf?: ((gid: string, iid: string, voters: string[]) => Promise<{ rule: string, weights: Record<string, number> } | null>) | null }} opts
+ *   weightsOf?: ((gid: string, iid: string, voters: string[]) => Promise<{ rule: string, weights: Record<string, number> | null } | null>) | null }} opts
  */
 export function createBallotFlow({ deploy, read, store, me, issueUri, weightsOf = null }) {
   const weightsFor = async (issue, voters) => {
     const sorted = [...voters].sort();
     const got = weightsOf ? await weightsOf(issue.gid, issue.iid, sorted) : null;
-    if (!got || got.rule !== "trust") return { rule: "equal", weights: Object.fromEntries(sorted.map((v) => [v, 1])) };
-    return { rule: "trust", weights: Object.fromEntries(sorted.map((v) => [v, got.weights?.[v] ?? 0])) };
+    if (!got?.weights) return { rule: "equal", delegation: false, weights: Object.fromEntries(sorted.map((v) => [v, 1])) };
+    return { rule: got.rule === "trust" ? "trust" : "equal", delegation: true, weights: Object.fromEntries(sorted.map((v) => [v, got.weights[v] ?? 0])) };
   };
   const issueOf = async (iid) => (await read(C.readProgram(issueUri, "issueOf", [JSON.stringify(iid)])))[0];
   const keyName = (iid) => `ballot-key:${issueUri}:${iid}`;
@@ -100,7 +101,9 @@ export function createBallotFlow({ deploy, read, store, me, issueUri, weightsOf 
       if (!d) return null;
       const roll = [...Object.keys(issue.voters ?? {}), ...Object.keys(issue.guests ?? {})];
       const w = await weightsFor({ ...issue, iid }, roll);
-      return { ...w, warnings: S.beforeVoteWarnings(w.weights), collusion: S.collusion(d.committee) };
+      const warnings = S.beforeVoteWarnings(w.weights);
+      if (!w.delegation) warnings.push("Delegations will not count in this secret ballot: this room has no group contract on chain for the issue's group, so every voter counts 1.");
+      return { ...w, warnings, collusion: S.collusion(d.committee) };
     },
 
     /** Opener: make an open, empty issue secret. */
@@ -197,10 +200,18 @@ export function createBallotFlow({ deploy, read, store, me, issueUri, weightsOf 
       };
       // Weights first, straight after close, so every tallier freezes the same
       // ones before anything is summed; the chain keeps what each one read.
-      if (mine.weights === undefined) return publish("weights", await weightsFor({ ...(await issueOf(iid)), iid }, Object.keys(d.record.commits)));
+      const readWeights = async () => weightsFor({ ...(await issueOf(iid)), iid }, Object.keys(d.record.commits));
+      if (mine.weights === undefined) return publish("weights", await readWeights());
       if (!all("weights")) return { waiting: "other talliers' weights" };
       const aw = agreedWeights(d);
-      if (aw.differ) return { waiting: "talliers read different weights — the group changed while they froze them; this round cannot be summed" };
+      if (aw.differ) {
+        // The group changed between two talliers' reads. Nobody has posted a
+        // nonce (that needs agreement), so the contract still lets a tallier
+        // re-read: whoever is out of date re-publishes until all agree.
+        const fresh = await readWeights();
+        if (JSON.stringify(C.secretPostOf(mine.weights)) !== JSON.stringify(fresh)) return publish("weights", fresh);
+        return { waiting: "the other talliers to re-read the weights (the group changed while they were recorded)" };
+      }
       if (mine.nonce === undefined) return publish("nonce", randomHex(16));
       if (!all("nonce")) return { waiting: "other talliers' nonces" };
       const r = await challengeOf(d.record);

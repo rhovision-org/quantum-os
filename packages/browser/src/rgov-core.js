@@ -1248,12 +1248,14 @@ const COUNCIL_HELPERS = String.raw`contract councilSeal(@me, @iid, @action, @arg
               r != {} and i.get("status") == "closed",
               r.getOrElse("committee", []).toSet().contains(me),
               ["weights", "nonce", "round1", "round2", "sums"].toSet().contains(kind)
-                and mine.contains(kind) == false and payload.length() > 0 and payload.length() <= 65536
+                and (mine.contains(kind) == false or (kind == "weights" and r.getOrElse("nonced", false) == false))
+                and payload.length() > 0 and payload.length() <= 65536
             ] {
               [true, true, true] => {
-                ret!((i.set("secret", r.set("posts", r.get("posts").set(me, mine.set(kind, payload)))), ("secret-published", iid, me, kind)))
+                ret!((i.set("secret", r.set("posts", r.get("posts").set(me, mine.set(kind, payload)))
+                  .set("nonced", r.getOrElse("nonced", false) or kind == "nonce")), ("secret-published", iid, me, kind)))
               }
-              _ => { ret!((i, ("gov-error", "only a tallier publishes, once per kind, after close", iid))) }
+              _ => { ret!((i, ("gov-error", "only a tallier publishes, once per kind (weights may be re-read until a nonce is posted), after close", iid))) }
             }
           }
         }
@@ -2433,12 +2435,12 @@ export const secretPostOf = (stored) => {
   try { return JSON.parse(text); } catch { return text; }
 };
 /**
- * The weights a secret ballot counts with, from the natives, for a group that
- * counts by trust: the given voters are the direct voters, delegation flows to
- * them, trust after censure is the base weight (as /gov chain check recounts an
- * open vote). Read-only. A tallier publishes the answer as its "weights" post.
+ * The weights a secret ballot counts with, from the natives: the given voters
+ * are the direct voters and delegation flows to them; under rule "trust" the
+ * base weight is trust after censure, under "equal" it is 1 (as /gov chain
+ * check recounts an open vote). Read-only. A tallier publishes the answer as its "weights" post.
  */
-export const secretWeightsProgram = (groupUri, gid, iid, voters) => {
+export const secretWeightsProgram = (groupUri, gid, iid, voters, rule = "trust") => {
   const list = `[${voters.map(q).join(", ")}]`;
   return `new return, lookup(\`rho:registry:lookup\`), stored,
     trustLevels(\`rho:gov:trustLevels\`), censure(\`rho:gov:censure\`),
@@ -2459,7 +2461,7 @@ export const secretWeightsProgram = (groupUri, gid, iid, voters) => {
               for (@levels <- lv) {
                 censure!(censures, levels, ratings, *cs) |
                 for (@(_, levels2) <- cs) {
-                  match ratings.length() == 0 {
+                  match ${rule === "trust" ? "ratings.length() == 0" : "true"} {
                     true  => { trustCh!({}) }
                     false => { trustCh!(levels2) }
                   } |

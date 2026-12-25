@@ -1625,13 +1625,16 @@ function ballots(): ReturnType<typeof createBallotCommand> {
     async weightsOf(gid, iid, voters) {
       const g = [...groupStore.values()].find((x) => x.id === gid);
       if (!g) return null;
-      const rule = voteWeightRule(g).rule;
-      if (rule !== "trust") return { rule: "equal", weights: {} };
+      const rule = voteWeightRule(g).rule === "trust" ? "trust" : "equal";
       const groupUri = g.chain?.group;
-      if (!groupUri) throw new Error(`${g.name} counts by trust, but no group contract is recorded for it — an admin: /gov chain install`);
-      const w = rgov.secretWeightsOf(firstValue((await evalTerm(cfg(), rgov.secretWeightsProgram(groupUri, gid, iid, voters))).values));
+      if (!groupUri) {
+        if (rule === "trust") throw new Error(`${g.name} counts by trust, but no group contract is recorded for it — an admin: /gov chain install`);
+        return { rule, weights: null }; // one vote each; /ballot says delegations won't count
+      }
+      // Delegation applies under both rules, as in an open vote; trust only under "trust".
+      const w = rgov.secretWeightsOf(firstValue((await evalTerm(cfg(), rgov.secretWeightsProgram(groupUri, gid, iid, voters, rule))).values));
       if (!w) throw new Error("the chain gave no weights for this group");
-      return { rule: "trust", weights: w };
+      return { rule, weights: w as Record<string, number> };
     },
     store: {
       get(key) { try { const v = localStorage.getItem(`qos-ballot:${anchor}:${key}`); return v ? JSON.parse(v) : undefined; } catch { return undefined; } },
