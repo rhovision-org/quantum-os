@@ -52,8 +52,51 @@ with. It cannot be turned off. Who may vote is unchanged: `setRoll` and `enroll`
 and closing is the ordinary `close`. Issue/4 and every issue that never starts a round behave
 exactly as before.
 
+**Lifecycle and who may do what.** Open ballots stay the default: an issue is secret only if
+its opener runs `start` while it is open and empty, and the contract has no default that turns
+it on. The secret round has its own policy, separate from the open ballot's:
+
+1. *Open.* `open` works as today and records the options and the roll.
+2. *Make secret.* Only the opener may, and only before any ballot. The committee and *t* are the
+   opener's choice; the contract checks only their shape (distinct, 2 ≤ *t* ≤ *n* ≤ 32), not who
+   the talliers are or whether the group agreed to them. Choosing talliers is deferred (#504).
+3. *Vote.* Anyone on the roll, or an enrolled guest, may commit, re-commit or withdraw while the
+   issue is open. Options are fixed from here; the roll is not (Jim's open-roll rule), and the
+   opener's `setRoll`/`enroll` stay as they are. Eligibility at tally time is the reader's check
+   against the roll and roll log, as for open ballots.
+4. *Close.* The opener's ordinary `close`. Commitments are fixed from then on.
+5. *Tally.* Each listed tallier may publish each of its four posts once. The opener's `propose`
+   records the result as for any issue.
+
+This is a candidate contract. It does not change the team's existing policy for open ballots,
+and nothing here authorizes deploying it.
+
+**What is recorded, and what it proves.** The chain keeps three kinds of record, and none of them
+is a verification:
+
+| Record | Holds | Private? |
+| --- | --- | --- |
+| commitments | one salted SHA-256 digest per voter per tallier | public; reveals nothing without the packet, computationally |
+| validity posts (`round1`, `round2`) | each tallier's shares of values the check opens anyway (0, 1 and masked differences) | public by design |
+| sums | each tallier's weighted sums, with the voters and weights it used | public by design |
+
+The raw ballot material, each voter's packets and salts, never goes on chain. It stays with the
+voter and the tallier it was sent to, and how long they keep it is theirs to decide: the
+contract cannot delete it or limit it. A complaint publishes one packet on purpose.
+
+A result rebuilt from these posts, by the check script or any other client, is a recomputation
+from what the talliers said. It shows the posts are consistent with one another. It does not
+show on its own that every committed ballot was included, that the voters and weights the
+talliers used are the right roll and weights, or that the totals are correct if *n* − *t* + 1
+talliers collude. Those stay the reader's obligations, as *Guarantees and limits* lists them.
+
 The challenge is `challengeFrom` over every voter's address and commitment (sorted), then each
 tallier's nonce in committee order, all read from the chain after close.
+
+**Evidence.** `scripts/localnet/secret-ballot-check.mjs` runs in the *Council native* workflow
+on a fresh disposable chain from the pinned `bin/rnode`, after the existing Council checks pass on
+the same chain. It also checks that an ordinary issue on the same contract still takes open
+ballots and new options. It has passed by hand on a local chain and on the playground.
 
 **What the contract does not check.** It does not verify the sums, the validity rounds or that a
 tallier used the right packets; a reader does that from the posts (the check script shows how).

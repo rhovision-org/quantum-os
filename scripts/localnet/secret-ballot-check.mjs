@@ -102,6 +102,14 @@ const committeeAddrs = [addr.alice, addr.bob, addr.carol];
 const talliers = ["alice", "bob", "carol"];
 const committee = { t: 2, n: 3 };
 
+// The ordinary open ballot is unchanged on the same contract: no round, no refusals.
+const plain = iid + "-open";
+await write("open an ordinary issue", key.alice, C.openIssueProgram(ISSUE, plain, gid, "Open", "approval", options, voters), has("opened"));
+await write("ordinary cast still works", key.bob, C.castProgram(ISSUE, plain, ["A"]), has("cast"));
+await write("ordinary new option still works", key.bob, C.writeProgram(ISSUE, "self", "addOption", [JSON.stringify(plain), JSON.stringify("D")]), has("option"));
+await write("secret start refused once a ballot exists", key.alice, C.secretStartProgram(ISSUE, plain, committeeAddrs, 2), refused);
+check("ordinary issue has no secret round", JSON.stringify((await read(C.secretOfProgram(ISSUE, plain)))[0]) === "{}");
+
 await write("open issue", key.alice, C.openIssueProgram(ISSUE, iid, gid, "Lunch", "approval", options, voters), has("opened"));
 await write("non-opener cannot make it secret", key.bob, C.secretStartProgram(ISSUE, iid, committeeAddrs, 2), refused);
 await write("start secret 2 of 3", key.alice, C.secretStartProgram(ISSUE, iid, committeeAddrs, 2), has("secret-started"));
