@@ -221,4 +221,61 @@ await runner.test("connecting groups takes both sides; a release sends what the 
   assert(!gov.isRelease({ from: "a" }));
 });
 
+await runner.test("a vote delegated outside counts once, as one linked ballot (#484 step 10)", () => {
+  const now = 1000;
+  const mk = (id, name, members) => ({ id, name, members: Object.fromEntries(members.map((m) => [m, { peerId: m, role: "member", label: m, at: 0 }])), delegations: {}, issues: [] });
+  const a = mk("a", "A", ["x", "y", "z"]), b = mk("b", "B", ["y", "q"]);
+  gov.mergeLink(a, "b", { name: "B", on: true, at: 1 }); gov.mergeLink(b, "a", { name: "A", on: true, at: 1 });
+  const issue = { id: "i1", title: "Q?", by: "x", at: 1, status: "open" };
+  a.issues.push(issue);
+  const opts = [{ id: "o-yes", text: "Yes" }, { id: "o-no", text: "No" }];
+  const rel = { from: "b", fromName: "B", to: "a", issueId: "bi1", title: "Q?", winners: ["yes"], count: 2, by: "q", at: 5, forIssue: "i1" };
+  gov.mergeRelease(a, rel);
+  // Off by default: no linked ballot, and the delegation is not in the map.
+  assertEqual(gov.linkedBallots(a, issue, opts, (id) => (id === "b" ? b : a)), {});
+  assert(/doesn't count/.test(gov.linkRefusal(a, issue, rel, b)));
+  a.outside = { on: true, at: 2 };
+  const od = (at, until) => ({ group: "b", groupName: "B", at, ...(until ? { until } : {}) });
+  gov.mergeOutsideDelegation(a, "y", "*", od(3), 3);
+  gov.mergeOutsideDelegation(a, "z", "i1", od(3, 2000), 3);
+  const linked = gov.linkedBallots(a, issue, opts, (id) => (id === "b" ? b : a));
+  assertEqual(linked, { "group:b": ["o-yes"] });
+  const deleg = gov.delegationMapWithOutside(a, "i1", now);
+  assertEqual([deleg.y, deleg.z], ["group:b", "group:b"]);
+  // y votes directly too (y is also a member of B): counted by that ballot only.
+  const direct = new Set(["y", "group:b"]);
+  const r = gov.resolveWeights(["x", "y", "z"], deleg, direct, {}, new Set(["group:b"]));
+  assertEqual(r.weightByVoter, { y: 1, "group:b": 1 });
+  assertEqual(r.abstained, ["x"]);
+  // The end date lapses; a later inside delegation in the same scope wins; take back clears.
+  assertEqual(gov.delegationMapWithOutside(a, "i1", 3000).z, undefined);
+  a.delegations.y = { delegate: "x", at: 9 };
+  assertEqual(gov.delegationMapWithOutside(a, "i1", now).y, "x");
+  assert(gov.mergeOutsideDelegation(a, "z", "i1", null, 10));
+  assertEqual(gov.outsideDelegateFor(a, "z", "i1", now), undefined);
+  // A members-only question refuses it; a linked ballot with no voter carried is a dead end.
+  assert(/kept for members/.test(gov.linkRefusal(a, { ...issue, membersOnly: true }, rel, b)));
+  const none = gov.resolveWeights(["x"], { x: "group:c" }, new Set(), {}, new Set());
+  assertEqual(none.abstained, ["x"]);
+  // An answer to an asked question carries forIssue back only to the group that asked.
+  const bq = { id: "bi1", title: "Q?", by: "q", at: 1, status: "closed", askedBy: { group: "a", groupName: "A", issueId: "i1" } };
+  const closed = { winners: ["Yes"], count: 2, ballots: {}, weights: {} };
+  assertEqual(gov.releasePayload(b, bq, closed, a, "q", 6).forIssue, "i1");
+  assertEqual("forIssue" in gov.releasePayload(b, bq, closed, mk("c", "C", []), "q", 6), false);
+  // The answering group counts once in its own right (coordinator, per Jim 2026-12-25): its own weight,
+  // 1 + its level from members outside it where A counts by trust, plus what lands on it.
+  const own = gov.resolveWithLinked(["x", "y", "z"], { z: "group:b" }, new Set(["y", "group:b"]), {}, { "group:b": 3 });
+  assertEqual(own.weightByVoter, { y: 1, "group:b": 4 });
+  a.members.x.role = "admin";                          // x is level 5, y level 0
+  gov.mergeGroupRating(a, "x", "b", 3, 1);
+  gov.mergeGroupRating(a, "y", "b", 5, 1);              // y is in B: left out
+  assertEqual(gov.groupLevelIn(a, b), 3);
+  assertEqual(gov.linkedOwnWeight(a, b), 1);            // A counts equally
+  a.voteWeights = { rule: "trust", at: 1 };
+  assertEqual(gov.linkedOwnWeight(a, b), 4);
+  assert(!gov.mergeGroupRating(a, "x", "b", 4, 0));     // older word loses
+  const ask = { from: "a", fromName: "A", to: "b", issueId: "i1", title: "Q?", options: ["Yes", "No"], method: "approval", by: "x", at: 4 };
+  assert(gov.isAsk(ask) && gov.mergeAsk(b, ask) && !gov.mergeAsk(b, { ...ask, at: 3 }));
+});
+
 runner.summary();
