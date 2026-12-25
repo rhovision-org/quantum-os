@@ -132,19 +132,40 @@ await runner.test("a rule vote's options read back as the rule, case and spacing
   assertEqual(gov.ruleValueOf("weights", gov.RULE_ISSUES.change.options.vote), null);
 });
 
-await runner.test("a group's rating is the weighted median of its ballots (#484 step 5)", () => {
+await runner.test("a group's rating: root mean square by default, median or max by choice (#484)", () => {
   const options = gov.RATING_OPTIONS.map((text, i) => ({ id: `o${i + 1}`, text }));
   const poll = (ballots) => ({ options, ballots });
-  // one vote each: 1, 4, 5 → 4 (the mean, 3.3, would be pulled by the 1)
-  assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o4"], c: ["o5"] }), { a: 1, b: 1, c: 1 }), { value: 4, voters: 3, weight: 3 });
+  const m = (b, w) => gov.groupRating(poll(b), w, "median");
+  // the median: one vote each 1, 4, 5 → 4
+  assertEqual(m({ a: ["o1"], b: ["o4"], c: ["o5"] }, { a: 1, b: 1, c: 1 }),
+    { value: 4, voters: 3, weight: 3, method: "median", min: 1, max: 5 });
   // weight moves it: a carries 3 (assigned votes) → 1
-  assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o4"], c: ["o5"] }), { a: 3, b: 1, c: 1 }).value, 1);
+  assertEqual(m({ a: ["o1"], b: ["o4"], c: ["o5"] }, { a: 3, b: 1, c: 1 }).value, 1);
   // an even split takes the lower median, so every browser agrees
-  assertEqual(gov.groupRating(poll({ a: ["o2"], b: ["o4"] }), { a: 1, b: 1 }).value, 2);
+  assertEqual(m({ a: ["o2"], b: ["o4"] }, { a: 1, b: 1 }).value, 2);
   // a ballot naming several stars counts as their median; no weight, no vote
-  assertEqual(gov.groupRating(poll({ a: ["o5", "o1", "o3"] }), { a: 1 }).value, 3);
-  assertEqual(gov.groupRating(poll({ a: ["o5"] }), {}), null);
-  assertEqual(gov.groupRating(poll({}), {}), null);
+  assertEqual(m({ a: ["o5", "o1", "o3"] }, { a: 1 }).value, 3);
+  // the default: sqrt((1+16+25)/3) = 3.74 → 3.7, leaning above the mean (3.3)
+  assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o4"], c: ["o5"] }), { a: 1, b: 1, c: 1 }).value, 3.7);
+  // many low ratings don't drown a strong one as they do in the mean: 1,1,1,5 → mean 2, rms 2.6
+  assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o1"], c: ["o1"], d: ["o5"] }), { a: 1, b: 1, c: 1, d: 1 }).value, 2.6);
+  // weight counts linearly: d at weight 3 → sqrt((1+1+1+75)/6) = 3.6
+  assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o1"], c: ["o1"], d: ["o5"] }), { a: 1, b: 1, c: 1, d: 3 }).value, 3.6);
+  // a trust-counted rms question freezes w = (1 + trust)²: two at trust 4 rating 5,
+  // ten at trust 0 rating 1 → sqrt((2·25·25 + 10·1·1)/60) = 4.6; the crowd counts little
+  const crowd = { x: ["o5"], y: ["o5"] }, cw = { x: 25, y: 25 };
+  for (let i = 0; i < 10; i++) { crowd[`z${i}`] = ["o1"]; cw[`z${i}`] = 1; }
+  assertEqual(gov.groupRating(poll(crowd), cw).value, 4.6);
+  // the same in any ballot order
+  assertEqual(gov.groupRating(poll({ d: ["o5"], c: ["o1"], b: ["o1"], a: ["o1"] }), { a: 1, b: 1, c: 1, d: 3 }).value, 3.6);
+  // max: the highest rating with weight; a weightless 5 is not counted
+  assertEqual(gov.groupRating(poll({ a: ["o2"], b: ["o3"], c: ["o5"] }), { a: 1, b: 1 }, "max").value, 3);
+  for (const method of gov.RATING_METHODS) {
+    assertEqual(gov.groupRating(poll({ a: ["o5"] }), {}, method), null);
+    assertEqual(gov.groupRating(poll({}), {}, method), null);
+    assert(gov.isRatingMethod(method));
+  }
+  assert(!gov.isRatingMethod("mean"));
   assertEqual(gov.ratingOptionValue(" 4 Stars "), 4);
   assertEqual(gov.ratingOptionValue("Pizza"), null);
   assert(gov.isRatedSubject({ kind: "claim", id: "lemma:x:1", label: "@x" }));

@@ -47,11 +47,16 @@ test("group rating: ask the group to rate a claim; it is the group's only once t
     await run(a.page, "/gov rate @wet");
     await expect.poll(async () => (await group(a.page))?.issues?.filter((i) => i.subject?.label === "@wet").length).toBe(1);
     const issue = (await group(a.page)).issues.find((i) => i.subject?.label === "@wet");
+    expect(issue.ratingMethod).toBe("rms");
     await run(a.page, `/poll vote ${issue.pollId} 4 stars`);
     const card = a.page.locator(".gov-card").last();
     await expect(card).toContainText("not the group's until it closes");
     await run(a.page, `/poll close ${issue.pollId}`);
-    await expect(a.page.locator(".gov-card").last()).toContainText("the group rated it 4 of 5");
+    await expect(a.page.locator(".gov-card").last()).toContainText("the group rated it 4 of 5 (root mean square of 1 vote, all 4");
+    // the asker can pick another method; it is recorded on the question
+    await run(a.page, "/lemma Fire is @hot");
+    await run(a.page, "/gov rate @hot median");
+    await expect.poll(async () => (await group(a.page))?.issues?.find((i) => i.subject?.label === "@hot")?.ratingMethod).toBe("median");
     expect(a.errors).toEqual([]);
   } finally {
     await a.context.close();

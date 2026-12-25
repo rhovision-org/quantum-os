@@ -85,13 +85,27 @@ copy of that closed vote, counted with the group's weights, has that winner
 
 **Ask the group to rate something** (#484 step 5): **`/gov rate <person|file|group|@lemma>`**,
 or *Ask <group> to rate this* in the ☆ dialog, opens a group vote with fixed options (1 to 5
-stars, `RATING_OPTIONS`). Any member may ask. While it is open its median is shown as "not the
-group's until it closes"; once closed, the group's rating is the **weighted median** of the
-ballots under the weights frozen at closure (`groupRating` in `gov.ts`): a ballot counts the
-median of the stars it chose, a voter's weight carries the votes assigned to them and, where the
-group counts by trust, their trust, and an even split takes the lower median so every browser
-gets the same number. The median rather than the mean, so a few extreme ballots cannot drag the
-result (the choice `/estimate` already makes). Nothing new is sent: each browser recounts the
+stars, `RATING_OPTIONS`). Any member may ask. While it is open its running figure is shown as
+"not the group's until it closes"; once closed, the group's rating is worked out from the ballots
+under the weights frozen at closure (`groupRating` in `gov.ts`). A ballot counts the median of
+the stars it chose, and a voter's weight w carries the votes assigned to them and, where the group
+counts by trust, 1 + their trust level, so a zero-trust member still counts. How the ballots are
+combined is chosen by whoever asks and recorded on the question (`Issue.ratingMethod`), so every
+closed rating keeps the method it closed with:
+
+- **`rms`, the default**: the weighted root mean square, sqrt(Σ w·r² / Σ w) (Jim, 25 Dec). It
+  leans toward the higher ratings, so many low ratings do not drown out a strong one the way they
+  do in a mean (1, 1, 1, 5 is 2.6, not 2), while no single rater sets the result. For this method
+  each member's trust weight is squared, w = Σ (1 + trust)² over the members a voter carries, so
+  the number of low-trust raters matters little (two at trust 4 rating 5 against ten at trust 0
+  rating 1 gives 4.6) while a zero-trust rater still counts 1, and a vote assigned to someone
+  still adds one member. In an equal group every w is 1, so it is the plain root mean square.
+- **`median`**: the weighted median (lower median on an even split), robust to extremes. Questions
+  asked before the choice existed closed this way and still read this way.
+- **`max`**: the highest rating anyone with weight gave.
+
+The result is rounded to one decimal and summed in a fixed order, and the range of ratings is
+shown beside it, so the spread is never hidden behind one number. Nothing new is sent: each browser recounts the
 group's rating from the closed vote it holds, and `/rate why` shows it with how it was counted
 (E/T/A).
 
