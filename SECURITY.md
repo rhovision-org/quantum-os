@@ -286,7 +286,12 @@ these has evidence:
 5. ballot acceptance and tally qualified beyond one fixture: the authoritative round,
    membership and weights (trust weights are now read from the natives and frozen on chain
    after close), availability, and independently checkable results; today any *n* − *t* + 1
-   colluding talliers can change the totals undetected (see
+   colluding talliers can change the totals undetected; and
+6. an authoritative, versioned voting rule and round, and a weight-snapshot policy tied to the
+   close event. Today the round is the install each reader selects, the rule is the room's local
+   record of it, and the weights are what the talliers agree on after close, not a closing-state
+   snapshot; with no group contract known, votes count 1 each with no delegation, a distinct mode.
+   Agreement among talliers is not independent verification of authority or tally correctness (see
    `docs/secret-ballots.md`, "What a `/ballot` result does and does not establish").
 
 The ACVP vectors check selected outputs of the primitive. They do not establish the security of
