@@ -5331,7 +5331,8 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
             const poll = issue?.pollId ? pollStore.get(issue.pollId) : undefined;
             if (!issue || !poll || poll.id !== pollId || poll.status !== "closed" || poll.method !== "approval")
               throw new Error("ratification evidence changed; prepare again");
-            const gate = evaluateCharterPollGate(rule, poll, govWeights(group, issue, poll), Object.keys(group.members));
+            const gate = evaluateCharterPollGate(rule, poll, group.members,
+              (direct: Set<string>) => govWeights(group, issue, poll, direct));
             if (!gate.passed || gate.approve !== evidence.yes || gate.reject !== evidence.no ||
                 gate.abstain !== evidence.abstain || gate.totalWeight !== evidence.total ||
                 gate.cast !== evidence.cast || gate.eligible !== evidence.eligible || gate.quorumMet !== evidence.quorumMet ||
@@ -5364,7 +5365,8 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
             }
             let gate: ReturnType<typeof evaluateCharterPollGate>;
             try {
-              gate = evaluateCharterPollGate(previewRule, poll, govWeights(g, iss, poll), Object.keys(g.members));
+              gate = evaluateCharterPollGate(previewRule, poll, g.members,
+                (direct: Set<string>) => govWeights(g, iss, poll, direct));
             } catch (e) { sys(String(e)); break; }
             if (!gate.passed) {
               sys("no ratified approval under the selected charter rule: " + gate.reason); break;
@@ -5425,6 +5427,8 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
                   + ", abstain=" + gate.abstain + ", cast=" + gate.cast + "/" + gate.eligible
                   + ", weighted total=" + gate.totalWeight + ", quorum="
                   + (previewRule.id === "majority-with-quorum" ? (gate.quorumMet ? "met" : "not met") : "not required") + ")"
+                  + "\nOmitted ballot records: empty=" + gate.omitted.empty + ", invalid=" + gate.omitted.invalid
+                  + ", ineligible=" + gate.omitted.ineligible
                   + "\nVoter-roll preview: " + voters.join(", ") + "\nPublic reference preview: " + plan.title
                   + "\nPhlo limit/price: " + target.phloLimit + "/" + target.phloPrice
                   + "\nSigned settings describe the pending proposal, not a live policy or ratification."
@@ -14183,10 +14187,10 @@ function syncedGroupWeights(value: unknown): Record<string, number> | undefined 
     typeof weight === "number" && Number.isFinite(weight) && weight >= 0));
 }
 
-function govWeights(g: Group, issue: Issue, poll: Poll): Record<string, number> {
+function govWeights(g: Group, issue: Issue, poll: Poll, acceptedDirect?: Set<string>): Record<string, number> {
   const members = Object.keys(g.members);
   const deleg = delegationMapFor(g, issue.id);
-  const direct = new Set(members.filter(p =>
+  const direct = acceptedDirect ?? new Set(members.filter(p =>
     (poll.ballots[p]?.length ?? 0) > 0 && g.members[p].admission === poll.ballotAdmissions?.[p]));
   // Trust-weighted liquid democracy: a member carries 1 + the affirmative trust
   // others place in them (flat 1 each when no ratings exist → plain one-vote).

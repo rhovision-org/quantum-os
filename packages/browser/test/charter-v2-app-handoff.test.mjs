@@ -153,22 +153,111 @@ test("abstention counts for quorum but is excluded from the approve/reject major
   assert.match(evidence.weightHash,/^[a-f0-9]{64}$/);
 });
 
-test("missing ballots do not count as abstentions and malformed ballots fail closed", ()=>{
+const pollFixture = {
+  id:"p",status:"closed",method:"approval",
+  options:[{id:"y",text:"Approve"},{id:"n",text:"Reject"},{id:"a",text:"Abstain"}],
+};
+const simple = {id:"simple-majority",version:1,settings:{}};
+const unitWeights = direct => Object.fromEntries([...direct].map(peer => [peer,1]));
+
+test("missing ballots do not count as abstentions", ()=>{
   const rule={id:"majority-with-quorum",version:1,settings:{quorum:{numerator:3,denominator:4}}};
-  const poll={id:"p",status:"closed",method:"approval",
-    options:[{id:"y",text:"Approve"},{id:"n",text:"Reject"},{id:"a",text:"Abstain"}],
-    ballots:{one:["y"]}};
-  const below=evaluateCharterPollGate(rule,poll,{one:1},["one","two"]);
+  const poll={...pollFixture,ballots:{one:["y"]}};
+  const members={one:{},two:{}};
+  const below=evaluateCharterPollGate(rule,poll,members,unitWeights);
   assert.equal(below.passed,false);
   assert.equal(below.reason,"quorum-not-met");
   const abstained=evaluateCharterPollGate(rule,{...poll,ballots:{one:["y"],two:["a"]}},
-    {one:1,two:1},["one","two"]);
+    members,unitWeights);
   assert.equal(abstained.passed,true);
   assert.equal(abstained.cast,2);
-  assert.throws(()=>evaluateCharterPollGate(rule,{...poll,ballots:{one:["y","n"]}},
-    {one:1},["one","two"]),/invalid or non-single-choice ballot/);
-  assert.throws(()=>evaluateCharterPollGate(rule,{...poll,ballots:{outsider:["y"]}},
-    {outsider:1},["one","two"]),/invalid or non-single-choice ballot/);
+});
+
+test("non-participating ballot records are omitted from the accepted snapshot", ()=>{
+  const members={one:{},two:{}};
+  for (const [ballots,reason] of [
+    [{one:["y"],two:[]},"empty"],
+    [{one:["y"],two:["y","n"]},"invalid"],
+    [{one:["y"],two:["unknown"]},"invalid"],
+    [{one:["y"],departed:["n"]},"ineligible"],
+  ]) {
+    const baseline=evaluateCharterPollGate(simple,{...pollFixture,ballots:{one:["y"]}},members,unitWeights);
+    const result=evaluateCharterPollGate(simple,{...pollFixture,ballots},members,direct=>{
+      assert.deepEqual([...direct],["one"]);
+      return unitWeights(direct);
+    });
+    assert.equal(result.cast,baseline.cast);
+    assert.equal(result.approve,baseline.approve);
+    assert.equal(result.reject,baseline.reject);
+    assert.equal(result.passed,baseline.passed);
+    assert.equal(result.ballotHash,baseline.ballotHash);
+    assert.equal(result.weightHash,baseline.weightHash);
+    assert.equal(result.omitted[reason],1);
+  }
+});
+
+test("current admissions govern accepted seat participation", ()=>{
+  const members={one:{admission:"seat-one"},two:{admission:"seat-two"}};
+  const ballots={one:["y"],two:["a"]};
+  const verified=evaluateCharterPollGate(simple,{...pollFixture,ballots,
+    ballotAdmissions:{one:"seat-one",two:"seat-two"}},members,unitWeights);
+  assert.equal(verified.cast,2);
+  assert.equal(verified.abstain,1);
+  const stale=evaluateCharterPollGate(simple,{...pollFixture,ballots,
+    ballotAdmissions:{one:"seat-one",two:"retired-seat"}},members,direct=>{
+      assert.deepEqual([...direct],["one"]);
+      return unitWeights(direct);
+    });
+  assert.equal(stale.cast,1);
+  assert.equal(stale.abstain,0);
+  assert.equal(stale.omitted.ineligible,1);
+});
+
+test("the resolver receives only accepted direct voters; delegated weight is not turnout", async()=>{
+  const members={one:{admission:"seat-one"},two:{admission:"seat-two"},three:{admission:"seat-three"}};
+  const source=readFileSync(new URL("../src/gov.ts",import.meta.url),"utf8");
+  const {code}=await transform(source,{loader:"ts",target:"es2022",format:"esm"});
+  const {resolveWeights,delegationMapFor,trustWeightsFor}=await import(
+    "data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+  const port=await transform(slice("function govWeights(", "function createGroup("),
+    {loader:"ts",target:"es2022"});
+  const productionWeights=new Function("resolveWeights","delegationMapFor","trustWeightsFor",
+    port.code+"\nreturn govWeights;")(resolveWeights,delegationMapFor,trustWeightsFor);
+  const group={members,delegations:{two:{delegate:"one"},three:{delegate:"one"}}};
+  const issue={id:"issue"};
+  const poll={...pollFixture,ballots:{one:["y"]},ballotAdmissions:{one:"seat-one"}};
+  const result=evaluateCharterPollGate(simple,poll,members,direct=>{
+    assert.deepEqual([...direct],["one"]);
+    return productionWeights(group,issue,poll,direct);
+  });
+  assert.equal(result.cast,1);
+  assert.equal(result.eligible,3);
+  assert.equal(result.approve,3);
+  assert.equal(result.totalWeight,3);
+});
+
+test("invalid rule, electorate, option mapping or weights still fail closed", ()=>{
+  const poll={...pollFixture,ballots:{one:["y"]}};
+  const members={one:{}};
+  assert.throws(()=>evaluateCharterPollGate({...simple,id:"unknown"},poll,members,unitWeights));
+  assert.throws(()=>evaluateCharterPollGate(simple,poll,{},unitWeights),/invalid charter poll electorate/);
+  assert.throws(()=>evaluateCharterPollGate(simple,{...poll,options:[]},members,unitWeights),/ratification poll/);
+  assert.throws(()=>evaluateCharterPollGate(simple,poll,members,()=>({one:-1})),/invalid vote weight/);
+  assert.throws(()=>evaluateCharterPollGate(simple,poll,members,()=>({})),/invalid vote weight/);
+});
+
+test("preview displays omitted ballots without changing the accepted evidence", async()=>{
+  const {env,run,log,poll}=setup();
+  poll.ballots.legacy=[];
+  env.govWeights=(_group,_issue,_poll,direct)=>{
+    assert.deepEqual([...direct],["local"]);
+    return {local:2};
+  };
+  run(prepare); await setImmediate();
+  assert.match(log.outputs.at(-1)[1],/Omitted ballot records: empty=1, invalid=0, ineligible=0/);
+  run(send); await setImmediate();
+  assert.equal(log.submit.length,1);
+  assert.equal(log.submit[0].charter.decisions[0].quorum.cast,1);
 });
 
 test("non-admin members remain refused under the admin default", async()=>{
