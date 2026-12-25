@@ -1738,7 +1738,33 @@ function heardStore(): HeardStore {
 }
 function myView() {
   const r = ratingsForIdentity();
-  return viewOf(r?.list() ?? [], heardStore().list(), dyncapState?.anchor ?? "");
+  return viewOf(r?.list() ?? [], [...heardStore().list(), ...groupDecisionsHeard()], dyncapState?.anchor ?? "", groupMemberAnchors);
+}
+/** The anchors of a group's members: their ratings of the group don't set its weight (#484). */
+function groupMemberAnchors(groupId: string): ReadonlySet<string> {
+  const g = groupStore.get(groupId);
+  return new Set(g ? Object.values(g.members).map((m) => m.anchor).filter((a): a is string => !!a) : []);
+}
+/**
+ * Every group's decided ratings, as ratings the group gave (#484): a group is
+ * rated like anyone, so what it decides counts in your view as far as your view
+ * of the group earns — at most the group's own level − 1 — never more.
+ */
+function groupDecisionsHeard(): HeardRating[] {
+  const out: HeardRating[] = [];
+  for (const g of groupStore.values()) {
+    const seen = new Set<string>();
+    for (const i of [...g.issues].sort((a, b) => b.at - a.at)) {
+      if (!i.subject) continue;
+      const k = `${i.subject.kind}:${i.subject.id}`;
+      if (seen.has(k)) continue;
+      const d = decidedRating(g, i);
+      if (!d) continue;
+      seen.add(k);
+      out.push({ ...i.subject, rater: g.id, raterKind: "group", raterLabel: g.name, value: d.value, at: i.at, room: activeRoom.roomId });
+    }
+  }
+  return out;
 }
 /** A person to rate, by their identity. A peer whose identity isn't verified yet can't be rated. */
 function personSubject(peerId: string): Subject | null {

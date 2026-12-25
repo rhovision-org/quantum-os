@@ -92,8 +92,17 @@ median of the stars it chose, a voter's weight carries the votes assigned to the
 group counts by trust, their trust, and an even split takes the lower median so every browser
 gets the same number. The median rather than the mean, so a few extreme ballots cannot drag the
 result (the choice `/estimate` already makes). Nothing new is sent: each browser recounts the
-group's rating from the closed vote it holds, and `/rate why` shows it beside, never inside,
-your own view, with how it was counted (E/T/A).
+group's rating from the closed vote it holds, and `/rate why` shows it with how it was counted
+(E/T/A).
+
+**A group is rated like anyone** (Jim, 2026-12-25), and **only from outside it**. Its decided
+ratings count in your view the way a person's published ratings do: at most the group's own
+level in your view minus one, so a group you have not rated, directly or through people you
+trust, moves nothing (`groupDecisionsHeard` in `app.ts`, `viewOf` in `trust-view.ts`). A
+member's rating of their own group, yours included, is not counted toward the group's level, and
+a group's decision about itself is ignored. The same rating is what will weigh the group's
+decision wherever it takes part beyond itself (a vote delegated to it, a federation): #484 steps
+9–10.
 
 **Every closed vote records how it was counted**, frozen with its weights
 (`Poll.countedBy`, carried on `poll-close` and `sync-polls`), shown as a

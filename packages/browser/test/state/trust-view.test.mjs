@@ -115,4 +115,34 @@ await runner.test("publishing is recorded per room on your own rating", () => {
   assertEqual(r.get(file).publishedTo, undefined);
 });
 
+await runner.test("a group is rated like anyone, only from outside it (Jim, 2026-12-25)", () => {
+  const garden = { kind: "group", id: "g-garden", label: "Garden" };
+  const decided = (value) => ({ ...file, rater: "g-garden", raterKind: "group", raterLabel: "Garden", value, at: 1, room: "r" });
+  const members = (ids) => (gid) => new Set(gid === "g-garden" ? ids : []);
+  // Unrated group: its decision counts for nothing.
+  let v = tv.viewOf([], [decided(5)], me, members([ana]));
+  assertEqual(v.get(tv.subjectKey(file)), undefined);
+  // Rated 4 by you (an outsider): it lends at most 3, like a person at 4.
+  v = tv.viewOf([{ ...garden, value: 4, at: 1 }], [decided(5)], me, members([ana]));
+  assertEqual(v.get(tv.subjectKey(file)).level, 3);
+  assert(v.get(tv.subjectKey(file)).reason.includes("Garden"), "the reason names the group");
+  // A member's rating of their own group is not counted — yours included.
+  v = tv.viewOf([{ ...garden, value: 5, at: 1 }], [decided(5)], me, members([me, ana]));
+  assertEqual(v.get(tv.subjectKey(garden)).level, 0);
+  assert(v.get(tv.subjectKey(garden)).reason.includes("you are in this group"));
+  assertEqual(v.get(tv.subjectKey(file)), undefined);
+  // Ana (a member) publishing 5 about Garden is ignored; Bo (outside) publishing counts through your trust in Bo.
+  const pub = (rater, value) => ({ ...garden, rater, raterLabel: rater === ana ? "Ana" : "Bo", value, at: 1, room: "r" });
+  v = tv.viewOf([person(ana, "Ana"), person(bo, "Bo")].map((p) => ({ ...p, value: 5, at: 1 })), [pub(ana, 5)], me, members([ana]));
+  assertEqual(v.get(tv.subjectKey(garden)), undefined);
+  v = tv.viewOf([person(ana, "Ana"), person(bo, "Bo")].map((p) => ({ ...p, value: 5, at: 1 })), [pub(bo, 5), decided(5)], me, members([ana]));
+  assertEqual(v.get(tv.subjectKey(garden)).level, 4, "Bo at 5 lends Garden 4");
+  assertEqual(v.get(tv.subjectKey(file)).level, 3, "Garden at 4 lends its decision 3");
+  // A group's decision about itself does not count.
+  v = tv.viewOf([{ ...garden, value: 4, at: 1 }], [{ ...decided(5), kind: "group", id: "g-garden", label: "Garden" }], me, members([]));
+  assertEqual(v.get(tv.subjectKey(garden)).level, 4);
+  // A published rating can't pose as a group's: heardFrom never sets raterKind.
+  assertEqual(tv.heardFrom({ subject: file, value: 5, at: 1, raterKind: "group" }, ana, "Ana", "r").raterKind, undefined);
+});
+
 runner.summary();
