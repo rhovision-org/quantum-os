@@ -14,6 +14,10 @@ export interface PollCardContext {
   viewerPeerId: string;
   decisionRecorded(name: string): boolean;
   retracted?: boolean;
+  /** How much of a group's poll this viewer may be shown (#484 step 8); absent = everything. */
+  shown?: "all" | "count" | "nothing";
+  /** A line saying who sees what, shown on a group's poll before anyone votes. */
+  opennessNote?: string;
 }
 
 export interface PollOptionView {
@@ -69,7 +73,8 @@ export function projectPollCard(poll: Poll | undefined, ctx: PollCardContext): P
   }
   const opts = sortedOptions(poll);
   // Hide-until-voted: before you vote, no option shows a count or a bar.
-  const hidden = resultsHiddenFor(poll, ctx.viewerPeerId);
+  const shown = ctx.shown ?? "all";
+  const hidden = resultsHiddenFor(poll, ctx.viewerPeerId) || shown !== "all";
   const counts = hidden ? {} : liveCounts(poll);
   const maxCount = Math.max(1, ...Object.values(counts));
   const mine = poll.ballots[ctx.viewerPeerId] ?? [];
@@ -78,6 +83,7 @@ export function projectPollCard(poll: Poll | undefined, ctx: PollCardContext): P
   const badges: string[] = [poll.method === "ranked" ? "ranked-choice" : "approval"];
   if (poll.status === "closed") badges.push("closed");
   else if (!poll.nominationsLocked) badges.push("open for ideas");
+  if (ctx.opennessNote) badges.push(ctx.opennessNote);
   if (poll.hideUntilVoted && poll.status === "open") badges.push(hidden ? "counts hidden until you vote" : "counts shown: you voted");
 
   const options: PollOptionView[] = opts.map((opt) => {
@@ -91,7 +97,7 @@ export function projectPollCard(poll: Poll | undefined, ctx: PollCardContext): P
       count: counts[opt.id] ?? 0,
       countText: hidden ? "?" : String(counts[opt.id] ?? 0),
       fraction: (counts[opt.id] ?? 0) / maxCount,
-      winner: !!result && result.winners.includes(opt.id),
+      winner: !!result && shown !== "nothing" && result.winners.includes(opt.id),
       voted,
       rank,
       rankLabel: poll.method === "ranked" && rank >= 0 ? (RANK_CIRCLED[rank] ?? `#${rank + 1}`) : "",
@@ -104,7 +110,13 @@ export function projectPollCard(poll: Poll | undefined, ctx: PollCardContext): P
   });
 
   let footer: string;
-  if (poll.status === "closed" && result) {
+  if (shown === "nothing") {
+    footer = poll.status === "closed" ? "decided — the group keeps the result within the group" : "being decided — the group shows non-members nothing yet";
+  } else if (shown === "count") {
+    footer = poll.status === "closed" && result
+      ? `${summarizeWinners(poll, result)} · ${result.totalBallots} vote${result.totalBallots === 1 ? "" : "s"} — the group shows non-members the result and the count`
+      : `${Object.keys(poll.ballots).length} answered so far — the group shows non-members only the count`;
+  } else if (poll.status === "closed" && result) {
     footer = summarizeWinners(poll, result);
   } else if (mine.length > 0) {
     footer = "you voted: " + mine
@@ -120,7 +132,7 @@ export function projectPollCard(poll: Poll | undefined, ctx: PollCardContext): P
   }
 
   let roundsText: string | null = null;
-  if (poll.status === "closed" && result && result.method === "ranked" && result.rounds.length > 1) {
+  if (shown === "all" && poll.status === "closed" && result && result.method === "ranked" && result.rounds.length > 1) {
     roundsText = result.rounds.map((r, k) => {
       const line = opts.map((o) => (r.counts[o.id] < 0 ? `${o.text}:✗` : `${o.text}:${r.counts[o.id] ?? 0}`)).join("  ");
       return `round ${k + 1}: ${line}${r.eliminated ? `  — out: ${poll.options.find((o) => o.id === r.eliminated)?.text ?? ""}` : ""}`;

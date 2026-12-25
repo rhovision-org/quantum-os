@@ -133,17 +133,19 @@ try {
   check("both independent browser sessions connected to signaling", true);
   // The visible roster is name-oriented. Distinct names let this test
   // prove that the two browser sessions see each other, not just the facilitator.
+  // A row is the name, then its marks and the rating button (☆, #484), so the
+  // name is the row's first text node, not the whole row's text.
   stage = "peer-roster-browser-1-sees-browser-2";
   await a.waitForFunction(
     (name) => [...document.querySelectorAll("#peer-list li")]
-      .some((li) => li.textContent?.trim() === name),
+      .some((li) => li.firstChild?.textContent?.trim() === name),
     nameB,
     { timeout: 30_000 },
   );
   stage = "peer-roster-browser-2-sees-browser-1";
   await b.waitForFunction(
     (name) => [...document.querySelectorAll("#peer-list li")]
-      .some((li) => li.textContent?.trim() === name),
+      .some((li) => li.firstChild?.textContent?.trim() === name),
     nameA,
     { timeout: 30_000 },
   );
