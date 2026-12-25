@@ -1606,7 +1606,6 @@ function ballots(): ReturnType<typeof createBallotCommand> {
   const anchor = dyncapState?.anchor ?? "";
   if (ballotCommand && ballotAnchor === anchor) return ballotCommand;
   ballotAnchor = anchor;
-  const prefix = `qos-ballot:${ballotAnchor}:`;
   const cfg = () => loadNodeConfig();
   ballotCommand = createBallotCommand({
     get me() { const k = cfg().key; return k ? revAddressOf(k) : undefined; },
@@ -1622,8 +1621,8 @@ function ballots(): ReturnType<typeof createBallotCommand> {
     broadcast: (e) => signedBroadcast(e),
     say: (t) => addMessage("", t, "system"),
     store: {
-      get(key) { try { const v = localStorage.getItem(prefix + key); return v ? JSON.parse(v) : undefined; } catch { return undefined; } },
-      set(key, value) { try { if (value === null || value === undefined) localStorage.removeItem(prefix + key); else localStorage.setItem(prefix + key, JSON.stringify(value)); } catch { /* storage refused */ } },
+      get(key) { try { const v = localStorage.getItem(`qos-ballot:${anchor}:${key}`); return v ? JSON.parse(v) : undefined; } catch { return undefined; } },
+      set(key, value) { try { if (value === null || value === undefined) localStorage.removeItem(`qos-ballot:${anchor}:${key}`); else localStorage.setItem(`qos-ballot:${anchor}:${key}`, JSON.stringify(value)); } catch { /* storage refused */ } },
     },
   });
   return ballotCommand;
