@@ -193,4 +193,32 @@ await runner.test("how open a group is: open by default; members always see all;
   assertEqual(gov.opennessOf(g), o);
 });
 
+await runner.test("connecting groups takes both sides; a release sends what the group's openness allows (#484 step 9)", () => {
+  const a = { id: "a", name: "A", members: {}, issues: [] }, b = { id: "b", name: "B", members: {}, issues: [] };
+  assert(!gov.connected(a, b));
+  assert(gov.mergeLink(a, "b", { name: "B", on: true, at: 1 }));
+  assert(!gov.connected(a, b));                       // an offer, not a connection
+  assert(gov.mergeLink(b, "a", { name: "A", on: true, at: 2 }));
+  assert(gov.connected(a, b));
+  assert(!gov.mergeLink(a, "b", { name: "B", on: false, at: 1 }));   // older word loses
+  assert(gov.mergeLink(a, "b", { name: "B", on: false, at: 3 }));
+  assert(!gov.connected(a, b));                       // either side can withdraw
+  const closed = { winners: ["yes"], count: 3, ballots: { x: ["yes"] }, weights: { x: 1 } };
+  const open = gov.releasePayload(a, { id: "i1", title: "Q?", by: "x", at: 1, status: "closed" }, closed, b, "Ann", 10);
+  assert(open.record && open.record.weights.x === 1);
+  assert(gov.isRelease(open));
+  const partly = gov.releasePayload(a, { id: "i2", title: "Q2?", by: "x", at: 1, status: "closed",
+    openness: { whileDeciding: "closed", onceDecided: "closed", at: 1 } }, closed, b, "Ann", 10);
+  assertEqual("record" in partly, false);
+  assertEqual([partly.winners, partly.count], [["yes"], 3]);
+  // one per question, the latest
+  assert(gov.mergeRelease(b, open));
+  assert(!gov.mergeRelease(b, { ...open, at: 9 }));
+  assert(gov.mergeRelease(b, { ...open, at: 11, count: 4 }));
+  assert(gov.mergeRelease(b, partly));
+  assertEqual(b.received.map((r) => [r.issueId, r.count]), [["i2", 3], ["i1", 4]]);
+  assertEqual(b.received.length, 2);
+  assert(!gov.isRelease({ from: "a" }));
+});
+
 runner.summary();

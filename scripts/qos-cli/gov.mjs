@@ -122,5 +122,7 @@ export function normalizeGroup(g) {
     ...(g.voteWeights ? { voteWeights: g.voteWeights } : {}),
     ...(g.ruleChange ? { ruleChange: g.ruleChange } : {}),
     ...(g.openness ? { openness: g.openness } : {}),
+    ...(g.links ? { links: g.links } : {}),
+    ...(g.received ? { received: g.received } : {}),
   };
 }

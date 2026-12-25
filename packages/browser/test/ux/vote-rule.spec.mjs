@@ -98,3 +98,35 @@ test("openness: a closed group's question is asked under that setting, and says 
     await a.context.close();
   }
 });
+
+test("connect two groups and release a decision, with a preview first", async ({ browser }) => {
+  const a = await openUser(browser);
+  const groups = () => a.page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith("qos-groups-"));
+    const raw = JSON.parse(localStorage.getItem(k) ?? "{}");
+    return Object.values(raw.data ?? raw);
+  });
+  try {
+    await connectSolo(a.page, "Alice");
+    await run(a.page, "/gov new Elm");
+    await run(a.page, "/gov new Oak");
+    await run(a.page, "/gov connect Elm");                // Oak offers
+    await run(a.page, "/gov show Elm");
+    await run(a.page, "/gov connect Oak");                // Elm agrees
+    await expect(a.page.locator("#messages")).toContainText("Elm and Oak are connected");
+    await run(a.page, "/gov vote Plant a tree? | yes, no");
+    const elm = (await groups()).find((g) => g.name === "Elm");
+    const pollId = elm.issues[0].pollId;
+    await run(a.page, `/poll vote ${pollId} yes`);
+    await run(a.page, `/poll close ${pollId}`);
+    await run(a.page, "/gov release Plant to Oak");
+    await expect(a.page.locator("#messages")).toContainText("Preview — releasing");
+    expect((await groups()).find((g) => g.name === "Oak").received ?? []).toEqual([]);
+    await run(a.page, "/gov release Plant to Oak confirm");
+    await expect.poll(async () => (await groups()).find((g) => g.name === "Oak").received?.[0]?.winners).toEqual(["yes"]);
+    expect((await groups()).find((g) => g.name === "Oak").received[0].record).toBeTruthy();
+    expect(a.errors).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});
