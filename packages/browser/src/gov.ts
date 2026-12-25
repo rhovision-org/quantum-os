@@ -62,6 +62,8 @@ export interface Issue {
   /** A question asking the group to rate something (#484 step 5). Once its vote
    *  closes, the weighted median of the ballots is the group's rating. */
   subject?: RatedSubject;
+  /** How its rating is worked out; absent = the weighted median (questions from before the choice). */
+  ratingMethod?: RatingMethod;
 }
 
 /** What a group is asked to rate — the same shape as trust-view.ts's Subject. */
@@ -83,32 +85,56 @@ export function ratingOptionValue(text: string): number | null {
 }
 
 /**
- * The group's rating from a closed vote: the weighted median of the ballots
- * (#484 step 5). A ballot's value is the median of the stars it chose; its
- * weight is the voter's frozen group weight, which already carries the votes
- * assigned to them and, where the group counts by trust, their trust. The
- * median, not the mean, so a few extreme ballots cannot drag the result — the
- * same choice /estimate makes. The lower median on an even split, so every
- * browser gets the same number. Null when nobody voted.
+ * How a group's rating is worked out (#484). Chosen by whoever asks, recorded
+ * on the question, so each closed rating keeps the method it closed with and
+ * trials can compare them.
+ * - `rms` (default, Jim 2026-12-25): the weighted root mean square,
+ *   sqrt(Σ w·r² / Σ w). It leans toward the higher ratings, so a few strong
+ *   ratings are not drowned out by many low ones, without letting one rater
+ *   set the result the way the maximum does.
+ * - `median`: the weighted median, robust to extremes (what #505 shipped).
+ * - `max`: the highest rating anyone with weight gave.
+ */
+export type RatingMethod = "rms" | "median" | "max";
+export const RATING_METHODS: readonly RatingMethod[] = ["rms", "median", "max"];
+export function isRatingMethod(v: unknown): v is RatingMethod {
+  return v === "rms" || v === "median" || v === "max";
+}
+
+export interface GroupRating { value: number; voters: number; weight: number; method: RatingMethod; min: number; max: number }
+
+/**
+ * The group's rating from a closed vote. A ballot's value is the median of the
+ * stars it chose; its weight w is the voter's frozen group weight, which already
+ * carries the votes assigned to them and, where the group counts by trust,
+ * 1 + their trust level (so a zero-trust member still counts, as Jim chose).
+ * Rows are summed in voter order and the result rounded to one decimal, so
+ * every browser recounts the same number. Null when nobody with weight voted.
  */
 export function groupRating(
   poll: { options: Array<{ id: string; text: string }>; ballots: Record<string, string[]> },
   weights: Record<string, number>,
-): { value: number; voters: number; weight: number } | null {
+  method: RatingMethod = "rms",
+): GroupRating | null {
   const byId = new Map(poll.options.map((o) => [o.id, ratingOptionValue(o.text)]));
   const rows: Array<{ v: number; w: number }> = [];
-  for (const [voter, ids] of Object.entries(poll.ballots)) {
+  for (const voter of Object.keys(poll.ballots).sort()) {
     const w = weights[voter] ?? 0;
-    const vals = ids.map((id) => byId.get(id)).filter((v): v is number => typeof v === "number").sort((a, b) => a - b);
-    if (w <= 0 || !vals.length) continue;
+    const vals = poll.ballots[voter].map((id) => byId.get(id)).filter((v): v is number => typeof v === "number").sort((a, b) => a - b);
+    if (!(w > 0) || !vals.length) continue;
     rows.push({ v: vals[Math.floor((vals.length - 1) / 2)], w });
   }
   if (!rows.length) return null;
-  rows.sort((a, b) => a.v - b.v);
   const total = rows.reduce((t, r) => t + r.w, 0);
-  let run = 0;
-  for (const r of rows) { run += r.w; if (run * 2 >= total) return { value: r.v, voters: rows.length, weight: total }; }
-  return { value: rows[rows.length - 1].v, voters: rows.length, weight: total };
+  const lo = Math.min(...rows.map((r) => r.v)), hi = Math.max(...rows.map((r) => r.v));
+  let value: number;
+  if (method === "max") value = hi;
+  else if (method === "median") {
+    const sorted = [...rows].sort((a, b) => a.v - b.v);
+    let run = 0; value = sorted[sorted.length - 1].v;
+    for (const r of sorted) { run += r.w; if (run * 2 >= total) { value = r.v; break; } }
+  } else value = Math.sqrt(rows.reduce((t, r) => t + r.w * r.v * r.v, 0) / total);
+  return { value: Math.round(value * 10) / 10, voters: rows.length, weight: total, method, min: lo, max: hi };
 }
 
 /**

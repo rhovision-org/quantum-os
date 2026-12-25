@@ -42,7 +42,7 @@ import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from ".
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
          rekeyMember, memberKeyFor, countedByFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
-         ruleChangeMode, mayChangeRule, mergeRuleChange, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
+         ruleChangeMode, mayChangeRule, mergeRuleChange, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
          type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
@@ -1798,7 +1798,7 @@ function ratingSummary(s: Subject): string[] {
     out.push(`  ${h.raterLabel}${h.bot ? " (bot)" : ""} published ${h.value}`);
   }
   for (const d of groupDecisionsOn(s)) {
-    out.push(`  ${d.g.name} decided ${d.value} of ${RATING_MAX} (weighted median of ${d.voters} vote${d.voters === 1 ? "" : "s"}${d.countedBy ? `, ${COUNTED_BY_LABEL[d.countedBy].letter} ${COUNTED_BY_LABEL[d.countedBy].word}` : ""})`);
+    out.push(`  ${d.g.name} decided ${groupRatingText(d)}`);
   }
   return out;
 }
@@ -1867,7 +1867,7 @@ function rateDialog(s: Subject): void {
   for (const g of mine.slice(0, 4)) {
     const b = document.createElement("button"); b.className = "qos-dialog-secondary"; b.dataset.askGroup = g.id;
     b.textContent = `Ask ${g.name} to rate this`;
-    b.title = "opens a group vote with star options; when it closes, the weighted median is the group's rating";
+    b.title = "opens a group vote with star options; when it closes, the root mean square of the stars is the group's rating";
     b.addEventListener("click", () => { govOpenRating(g, s); close(); });
     ask.appendChild(b);
   }
@@ -5592,11 +5592,15 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         // step 5). A vote with fixed star options; once it closes, the weighted
         // median of the ballots is the group's rating, recounted in every browser.
         if (!isMember(g, meId, meAnchor)) { sys("only members can ask the group"); break; }
-        const s = ratingTarget(grest);
-        if (s === "unverified") { sys(`${grest}'s identity isn't verified yet, so the group's rating can't be tied to them. Try again in a moment.`); break; }
-        if (!s) { sys("usage: /gov rate <person|file|group|@lemma>"); break; }
-        const issue = govOpenRating(g, s);
-        sys(`🗳 asked ${g.name} to rate ${s.label}: “${issue.title}”. Members pick stars on the poll card; when it closes, the weighted median is the group's rating. Until then it is nobody's but the voters'.`);
+        const words = grest.split(/\s+/).filter(Boolean);
+        const last = (words[words.length - 1] ?? "").toLowerCase();
+        const method: RatingMethod = isRatingMethod(last) ? last : "rms";
+        const targetText = (isRatingMethod(last) ? words.slice(0, -1) : words).join(" ");
+        const s = ratingTarget(targetText);
+        if (s === "unverified") { sys(`${targetText}'s identity isn't verified yet, so the group's rating can't be tied to them. Try again in a moment.`); break; }
+        if (!s) { sys("usage: /gov rate <person|file|group|@lemma> [rms|median|max]"); break; }
+        const issue = govOpenRating(g, s, method);
+        sys(`🗳 asked ${g.name} to rate ${s.label}: “${issue.title}”. Members pick stars on the poll card; when it closes, the ${RATING_METHOD_TEXT[issue.ratingMethod ?? "median"]} of the ballots is the group's rating. Until then it is nobody's but the voters'.`);
         break;
       }
       if (gsub === "member") {
@@ -11460,7 +11464,8 @@ async function connect(): Promise<void> {
           if (!g.issues.find((i) => i.id === iid)) {
             const iss: Issue = { id: iid, title, by: String(r!.by ?? peerLabel(from)), at: typeof r!.at === "number" ? r!.at as number : Date.now(), status: "open",
               ...(r!.rule === "weights" || r!.rule === "change" ? { rule: r!.rule } : {}),
-              ...(isRatedSubject(r!.subject) ? { subject: { kind: r!.subject.kind, id: r!.subject.id, label: r!.subject.label } } : {}) };
+              ...(isRatedSubject(r!.subject) ? { subject: { kind: r!.subject.kind, id: r!.subject.id, label: r!.subject.label } } : {}),
+              ...(isRatingMethod(r!.ratingMethod) ? { ratingMethod: r!.ratingMethod } : {}) };
             g.issues.push(iss);
             saveGroups(); renderGroups(); refreshGroupCard(g);
             addIssueCard(g, iss);
@@ -12803,7 +12808,8 @@ function mergeGroupFromSync(raw: unknown): boolean {
     const cur = existing.issues.find((x) => x.id === iid);
     if (!cur) { existing.issues.push({ id: iid, title, by: String(i.by ?? "?"), at: typeof i.at === "number" ? i.at as number : 0, status: i.status === "closed" ? "closed" : "open", pollId: i.pollId ? String(i.pollId) : undefined,
       ...(i.rule === "weights" || i.rule === "change" ? { rule: i.rule } : {}),
-      ...(isRatedSubject(i.subject) ? { subject: { kind: i.subject.kind, id: i.subject.id, label: i.subject.label } } : {}) }); changed = true; }
+      ...(isRatedSubject(i.subject) ? { subject: { kind: i.subject.kind, id: i.subject.id, label: i.subject.label } } : {}),
+      ...(isRatingMethod(i.ratingMethod) ? { ratingMethod: i.ratingMethod } : {}) }); changed = true; }
     else if (i.pollId && !cur.pollId) { cur.pollId = String(i.pollId); changed = true; }
   }
   // How votes count (#484): a newer recorded rule wins; a group that carries
@@ -15175,27 +15181,38 @@ function govOpenRuleVote(g: Group, kind: RuleIssueKind): Issue {
   return issue;
 }
 /** Ask the group to rate something: one open question per subject at a time. */
-function govOpenRating(g: Group, s: RatedSubject): Issue {
+function govOpenRating(g: Group, s: RatedSubject, method: RatingMethod = "rms"): Issue {
   const open = g.issues.find((i) => i.subject && i.subject.kind === s.kind && i.subject.id === s.id &&
     i.pollId && pollStore.get(i.pollId)?.status === "open");
   if (open) { addIssueCard(g, open); return open; }
   const when = new Date().toISOString().slice(0, 16).replace("T", " ");
-  const issue = govNewIssue(g, `How would we rate ${s.label}? (${when})`, undefined, { kind: s.kind, id: s.id, label: s.label });
+  const issue = govNewIssue(g, `How would we rate ${s.label}? (${when})`, undefined, { kind: s.kind, id: s.id, label: s.label }, method);
   govOpenVote(g, issue, "approval", [...RATING_OPTIONS]);
   showGroupCard(g);
   return issue;
 }
 /** A group's rating from one closed question, or null while it is open or had no votes. */
-function decidedRating(g: Group, issue: Issue): { value: number; voters: number; weight: number; countedBy?: CountedBy } | null {
+function decidedRating(g: Group, issue: Issue): (GroupRating & { countedBy?: CountedBy }) | null {
   if (!issue.subject || !issue.pollId) return null;
   const poll = pollStore.get(issue.pollId);
   if (!poll || poll.status !== "closed" || !poll.groupWeights) return null;
-  const r = groupRating(poll, poll.groupWeights);
+  const r = groupRating(poll, poll.groupWeights, issueRatingMethod(issue));
   return r ? { ...r, ...(poll.countedBy ? { countedBy: poll.countedBy } : {}) } : null;
 }
+/** A question's method; one asked before the choice existed closed as a weighted median. */
+function issueRatingMethod(issue: Issue): RatingMethod { return issue.ratingMethod ?? "median"; }
+const RATING_METHOD_TEXT: Record<RatingMethod, string> = {
+  rms: "root mean square", median: "weighted median", max: "highest rating",
+};
+/** "4.2 of 5 (root mean square of 3 votes, ratings 3–5, E Equal)" */
+function groupRatingText(r: GroupRating & { countedBy?: CountedBy }): string {
+  const range = r.min === r.max ? `all ${r.min}` : `ratings ${r.min}–${r.max}`;
+  const how = r.countedBy ? `, ${COUNTED_BY_LABEL[r.countedBy].letter} ${COUNTED_BY_LABEL[r.countedBy].word}` : "";
+  return `${r.value} of ${RATING_MAX} (${RATING_METHOD_TEXT[r.method]} of ${r.voters} vote${r.voters === 1 ? "" : "s"}, ${range}${how})`;
+}
 /** Every group's decided rating of a subject: the latest closed question in each group. */
-function groupDecisionsOn(s: RatedSubject): Array<{ g: Group; value: number; voters: number; countedBy?: CountedBy }> {
-  const out: Array<{ g: Group; value: number; voters: number; countedBy?: CountedBy }> = [];
+function groupDecisionsOn(s: RatedSubject): Array<{ g: Group } & GroupRating & { countedBy?: CountedBy }> {
+  const out: Array<{ g: Group } & GroupRating & { countedBy?: CountedBy }> = [];
   for (const g of groupStore.values()) {
     const issues = g.issues.filter((i) => i.subject?.kind === s.kind && i.subject.id === s.id).sort((a, b) => b.at - a.at);
     for (const i of issues) { const d = decidedRating(g, i); if (d) { out.push({ g, ...d }); break; } }
@@ -15292,11 +15309,11 @@ function govPublishVault(g: Group, rec: VaultRecord): void {
   signedBroadcast({ kind: "gov-vault", groupId: g.id, handle: rec.handle, anchor: rec.anchor, blob: rec.blob, at: rec.at });
 }
 
-function govNewIssue(g: Group, title: string, rule?: RuleIssueKind, subject?: RatedSubject): Issue {
+function govNewIssue(g: Group, title: string, rule?: RuleIssueKind, subject?: RatedSubject, ratingMethod?: RatingMethod): Issue {
   const iid = issueId(title);
   let iss = g.issues.find((i) => i.id === iid);
   if (!iss) {
-    iss = { id: iid, title, by: govLabel(), at: Date.now(), status: "open", ...(rule ? { rule } : {}), ...(subject ? { subject } : {}) };
+    iss = { id: iid, title, by: govLabel(), at: Date.now(), status: "open", ...(rule ? { rule } : {}), ...(subject ? { subject } : {}), ...(ratingMethod ? { ratingMethod } : {}) };
     g.issues.push(iss); saveGroups(); renderGroups(); refreshGroupCard(g);
     addIssueCard(g, iss);
     signedBroadcast({ kind: "group-issue", groupId: g.id, issue: iss });
@@ -15329,12 +15346,13 @@ function issueResultText(g: Group, issue: Issue): string {
   if (!poll) return "vote pending sync";
   const weights = govWeights(g, issue, poll);
   if (issue.subject) {
-    // A rating question: the weighted median, the group's only once closed.
+    // A rating question: worked out by the question's method, the group's only once closed.
     const closed = poll.status === "closed" && poll.groupWeights;
-    const r = groupRating(poll, closed ? poll.groupWeights! : weights);
+    const r = groupRating(poll, closed ? poll.groupWeights! : weights, issueRatingMethod(issue));
     if (!r) return closed ? "closed with no votes — no group rating" : "no votes yet";
     const how = closed ? poll.countedBy : countedByFor(g, govResolution(g, issue, poll));
-    return `${closed ? `the group rated it ${r.value} of ${RATING_MAX}` : `median so far ${r.value} — not the group's until it closes`} · ${r.voters} vote${r.voters === 1 ? "" : "s"}${how ? ` · ${countedByText(how)}` : ""}`;
+    return closed ? `the group rated it ${groupRatingText({ ...r, ...(how ? { countedBy: how } : {}) })}`
+      : `${r.value} so far — not the group's until it closes · ${RATING_METHOD_TEXT[r.method]} of ${r.voters} vote${r.voters === 1 ? "" : "s"}`;
   }
   const res = poll.status === "closed" && poll.groupWeights && poll.result ? poll.result : tally(poll, weights);
   const verb = poll.status === "closed" ? "winner" : "leading";
