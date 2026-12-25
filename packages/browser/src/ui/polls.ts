@@ -6,7 +6,7 @@
 // content regardless of appearance/tier.
 
 import {
-  decisionFor, liveCounts, sortedOptions, summarizeWinners, tally,
+  decisionFor, liveCounts, resultsHiddenFor, sortedOptions, summarizeWinners, tally,
   type Poll, type PollMethod, type PollResult,
 } from "../polls.js";
 
@@ -21,6 +21,8 @@ export interface PollOptionView {
   text: string;
   by: string;
   count: number;
+  /** "?" while counts are hidden until the viewer votes; else the count. */
+  countText: string;
   fraction: number;
   winner: boolean;
   voted: boolean;
@@ -66,7 +68,9 @@ export function projectPollCard(poll: Poll | undefined, ctx: PollCardContext): P
     };
   }
   const opts = sortedOptions(poll);
-  const counts = liveCounts(poll);
+  // Hide-until-voted: before you vote, no option shows a count or a bar.
+  const hidden = resultsHiddenFor(poll, ctx.viewerPeerId);
+  const counts = hidden ? {} : liveCounts(poll);
   const maxCount = Math.max(1, ...Object.values(counts));
   const mine = poll.ballots[ctx.viewerPeerId] ?? [];
   const result: PollResult | null = poll.status === "closed" ? (poll.result ?? tally(poll)) : null;
@@ -74,6 +78,7 @@ export function projectPollCard(poll: Poll | undefined, ctx: PollCardContext): P
   const badges: string[] = [poll.method === "ranked" ? "ranked-choice" : "approval"];
   if (poll.status === "closed") badges.push("closed");
   else if (!poll.nominationsLocked) badges.push("open for ideas");
+  if (poll.hideUntilVoted && poll.status === "open") badges.push(hidden ? "counts hidden until you vote" : "counts shown: you voted");
 
   const options: PollOptionView[] = opts.map((opt) => {
     const voted = mine.includes(opt.id);
@@ -84,6 +89,7 @@ export function projectPollCard(poll: Poll | undefined, ctx: PollCardContext): P
       text: opt.text,
       by: opt.by,
       count: counts[opt.id] ?? 0,
+      countText: hidden ? "?" : String(counts[opt.id] ?? 0),
       fraction: (counts[opt.id] ?? 0) / maxCount,
       winner: !!result && result.winners.includes(opt.id),
       voted,
@@ -105,9 +111,10 @@ export function projectPollCard(poll: Poll | undefined, ctx: PollCardContext): P
       .map((id) => poll.options.find((o) => o.id === id)?.text ?? id)
       .join(poll.method === "ranked" ? " > " : ", ");
   } else if (opts.length > 0) {
-    footer = poll.method === "ranked"
+    footer = (poll.method === "ranked"
       ? "click options in your order of preference"
-      : "click every option you'd be happy with";
+      : "click every option you'd be happy with")
+      + (hidden ? ` · ${Object.keys(poll.ballots).length} voted so far; the counts show once you vote (on your screen only: ballots are not secret)` : "");
   } else {
     footer = "no options yet — add the first one above";
   }

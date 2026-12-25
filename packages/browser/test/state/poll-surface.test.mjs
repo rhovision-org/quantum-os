@@ -135,4 +135,22 @@ await runner.test("projection is pure and renders one snapshot into independent 
   assertEqual(host.painted()[0].snapshot, snapshot);
 });
 
+await runner.test("hide-until-voted: no counts before you vote, all of them after (#484)", async () => {
+  const blind = poll({ hideUntilVoted: true, ballots: { alice: ["o1"], bob: ["o1", "o2"] } });
+  const before = projectPollCard(blind, { viewerPeerId: "carol", decisionRecorded: () => false });
+  assertEqual(before.options.map((o) => [o.countText, o.fraction]), [["?", 0], ["?", 0]]);
+  assert(before.badges.includes("counts hidden until you vote"));
+  assert(before.footer.includes("2 voted so far"));
+  assert(before.footer.includes("ballots are not secret"));
+  const after = projectPollCard(blind, { viewerPeerId: "bob", decisionRecorded: () => false });
+  assertEqual(after.options.map((o) => o.countText), ["2", "1"]);
+  assert(after.badges.includes("counts shown: you voted"));
+  // closed: everyone sees the result
+  const closed = projectPollCard({ ...blind, status: "closed" }, { viewerPeerId: "carol", decisionRecorded: () => false });
+  assertEqual(closed.options.map((o) => o.countText), ["2", "1"]);
+  // an ordinary poll is unchanged
+  const plain = projectPollCard(poll({ ballots: { alice: ["o1"] } }), { viewerPeerId: "carol", decisionRecorded: () => false });
+  assertEqual(plain.options.map((o) => o.countText), ["1", "0"]);
+});
+
 runner.summary();
