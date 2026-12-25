@@ -42,7 +42,7 @@ import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from ".
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
          rekeyMember, memberKeyFor, countedByFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
-         ruleChangeMode, mayChangeRule, mergeRuleChange, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
+         ruleChangeMode, mayChangeRule, mergeRuleChange, opennessOf, mergeOpenness, isGroupOpenness, shownTo, chainPublishable, type Openness, type GroupOpenness, type Shown, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
          type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
@@ -5538,6 +5538,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         const trusted = Object.values(tw).some((w) => w !== 1);   // votes weighted by trust?
         const discredited = new Set(discreditedMembers(g));
         sys(`  votes: ${voteRuleSummary(g)} · ${ruleChangeText(ruleChangeMode(g))}`);
+        sys(`  open to non-members: ${opennessText(opennessOf(g))}`);
         for (const m of Object.values(g.members)) {
           const del = g.delegations[m.peerId]?.delegate;
           const wt = trusted ? `  [wt ${tw[m.peerId] ?? 1}]` : "";
@@ -5551,6 +5552,28 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         if (discredited.size) sys("  (⚠ discredited = censured for undeserved trust; their vouchers were slashed)");
         for (const i of g.issues) sys(`  ▸ ${i.title} — ${issueResultText(g, i)}`);
         showGroupCard(g);
+        break;
+      }
+      if (gsub === "openness" || gsub === "open") {
+        // /gov openness [while] [once] — how open the group is to non-members (#484 step 8).
+        const [w, o] = grest.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const cur = opennessOf(g);
+        if (!w) {
+          sys(`${g.name} is open to non-members: ${opennessText(cur)}`);
+          sys("  /gov openness <open|partly|closed> [open|partly|closed] — while deciding, then once decided");
+          sys(`  ${OPENNESS_LIMIT}`);
+          break;
+        }
+        const ok = (x: string | undefined): x is Openness => x === "open" || x === "partly" || x === "closed";
+        if (!ok(w) || (o !== undefined && !ok(o))) { sys("usage: /gov openness <open|partly|closed> [open|partly|closed]"); break; }
+        if (!isAdmin(g, meId, meAnchor)) { sys("only an admin records how open the group is"); break; }
+        if (ruleChangeMode(g) === "vote") { sys(`${g.name} lets only a group vote change its rules, and a vote on openness isn't built yet — so it stays ${opennessText(cur)}`); break; }
+        const next: GroupOpenness = { whileDeciding: w, onceDecided: o ?? w, at: Date.now() };
+        mergeOpenness(g, next);
+        saveGroups(); renderGroups(); refreshGroupCard(g);
+        signedBroadcast({ kind: "group-meta", groupId: g.id, openness: g.openness });
+        sys(`🏛 ${g.name} is now open to non-members: ${opennessText(next)}. Questions already asked keep the setting they were asked under.`);
+        sys(`  ${OPENNESS_LIMIT}`);
         break;
       }
       if (gsub === "weights") {
@@ -6211,6 +6234,12 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
               for (const iss of g.issues) {
                 const poll = iss.pollId ? pollStore.get(iss.pollId) : undefined;
                 const opts = poll ? poll.options.map((o) => o.id) : [];
+                // A public chain is open to everyone, so a question the group
+                // kept less than fully open stays off it (#484 step 8).
+                if (!chainPublishable(iss.openness)) {
+                  addMessage("", `  skipping “${iss.title}” — it was asked while ${g.name} was not fully open, and a chain is public`, "system");
+                  continue;
+                }
                 if (iss.by === (mine ?? meId)) {
                   steps.push([`open issue “${iss.title}”`,
                     rgov.openIssueProgram(refs.issue!, iss.id, g.id, iss.title,
@@ -11379,6 +11408,9 @@ async function connect(): Promise<void> {
           if (!senderAdmin) { if (ruled) { saveGroups(); renderGroups(); refreshGroupCard(g); } return; }    // only admins set the rest
           if (typeof d.treasury === "string") g.treasury = d.treasury;
           if (typeof d.kudos === "string") g.kudos = d.kudos;
+          if (isGroupOpenness(d.openness) && ruleChangeMode(g) === "admin" && mergeOpenness(g, d.openness)) {
+            addMessage("", `🏛 ${g.name} is now open to non-members: ${opennessText(opennessOf(g))} (recorded by ${peerLabel(from)})`, "system");
+          }
           if (typeof d.uri === "string" && looksLikeRegistryUri(d.uri)) g.uri = d.uri;
           if (typeof d.locker === "string" && looksLikeRegistryUri(d.locker)) g.locker = d.locker;
           if (d.chain && typeof d.chain === "object") g.chain = { ...g.chain, ...sanitizeChain(d.chain as Record<string, unknown>) };
@@ -11514,7 +11546,8 @@ async function connect(): Promise<void> {
             const iss: Issue = { id: iid, title, by: String(r!.by ?? peerLabel(from)), at: typeof r!.at === "number" ? r!.at as number : Date.now(), status: "open",
               ...(r!.rule === "weights" || r!.rule === "change" ? { rule: r!.rule } : {}),
               ...(isRatedSubject(r!.subject) ? { subject: { kind: r!.subject.kind, id: r!.subject.id, label: r!.subject.label } } : {}),
-              ...(isRatingMethod(r!.ratingMethod) ? { ratingMethod: r!.ratingMethod } : {}) };
+              ...(isRatingMethod(r!.ratingMethod) ? { ratingMethod: r!.ratingMethod } : {}),
+              ...(isGroupOpenness(r!.openness) ? { openness: r!.openness } : {}) };
             g.issues.push(iss);
             saveGroups(); renderGroups(); refreshGroupCard(g);
             addIssueCard(g, iss);
@@ -12858,7 +12891,8 @@ function mergeGroupFromSync(raw: unknown): boolean {
     if (!cur) { existing.issues.push({ id: iid, title, by: String(i.by ?? "?"), at: typeof i.at === "number" ? i.at as number : 0, status: i.status === "closed" ? "closed" : "open", pollId: i.pollId ? String(i.pollId) : undefined,
       ...(i.rule === "weights" || i.rule === "change" ? { rule: i.rule } : {}),
       ...(isRatedSubject(i.subject) ? { subject: { kind: i.subject.kind, id: i.subject.id, label: i.subject.label } } : {}),
-      ...(isRatingMethod(i.ratingMethod) ? { ratingMethod: i.ratingMethod } : {}) }); changed = true; }
+      ...(isRatingMethod(i.ratingMethod) ? { ratingMethod: i.ratingMethod } : {}),
+      ...(isGroupOpenness(i.openness) ? { openness: i.openness } : {}) }); changed = true; }
     else if (i.pollId && !cur.pollId) { cur.pollId = String(i.pollId); changed = true; }
   }
   // How votes count (#484): a newer recorded rule wins; a group that carries
@@ -12872,6 +12906,7 @@ function mergeGroupFromSync(raw: unknown): boolean {
   const vw = r.voteWeights;
   if (isVoteWeights(vw) && (isNew || ruleChangeMode(existing) === "admin" ||
       ruleDecision(existing, "weights", vw.byIssue) === vw.rule) && mergeVoteWeights(existing, vw)) changed = true;
+  if (isGroupOpenness(r.openness) && (isNew || ruleChangeMode(existing) === "admin") && mergeOpenness(existing, r.openness)) changed = true;
   if (pinVoteWeights(existing)) changed = true;
   return changed;
 }
@@ -13908,9 +13943,14 @@ function createPoll(question: string, optionTexts: string[], method: PollMethod,
 }
 
 function buildPollCard(poll: Poll): HTMLElement {
+  const linkedIssue = groupPoll(poll)?.issue;
   const view = projectPollCard(poll, {
     viewerPeerId: myPeerId(),
     decisionRecorded: (name) => lemmaStore.has(name),
+    shown: pollShownHere(poll),
+    // Said on a group's poll before anyone votes, when it isn't fully open (#484 step 8).
+    ...(linkedIssue?.openness && !chainPublishable(linkedIssue.openness)
+      ? { opennessNote: `non-members see ${OPENNESS_WORDS[linkedIssue.openness.whileDeciding][0]}, then ${OPENNESS_WORDS[linkedIssue.openness.onceDecided][1]} (on screen only)` } : {}),
   });
   const card = document.createElement("div");
   card.className = "poll-card";
@@ -15205,6 +15245,23 @@ function govSetDelegate(g: Group, delegate: string | null, issueId?: string): vo
 // trust extension). rating 0 clears. Self-signed — you set only your own row.
 /** What a /gov trust level is (#484 step 2): a computation, not the group's view. */
 const GOV_LEVELS_ARE = "worked out from the admins' ratings, not decided by the group";
+const OPENNESS_WORDS: Record<Openness, [string, string]> = {
+  open: ["each answer as it comes in", "the whole record"],
+  partly: ["the question and how many have answered", "the result and the count"],
+  closed: ["nothing", "nothing, until released"],
+};
+/** "while deciding: …; once decided: …" */
+function opennessText(o: GroupOpenness): string {
+  return `while deciding, ${OPENNESS_WORDS[o.whileDeciding][0]}; once decided, ${OPENNESS_WORDS[o.onceDecided][1]}`;
+}
+/** What the setting does and doesn't do — said wherever it is set or shown. */
+const OPENNESS_LIMIT = "Members always see everything. This decides what non-members are shown and what goes on a public chain; every browser in this room still receives the votes, so for votes nobody else can read use sealed ballots.";
+/** How much of a group poll this viewer is shown (#484 step 8). */
+function pollShownHere(poll: Poll): Shown {
+  const linked = groupPoll(poll);
+  if (!linked) return "all";
+  return shownTo(linked.issue.openness, poll.status === "closed", isMember(linked.group, myPeerId(), dyncapState?.anchor));
+}
 function voteRuleText(rule: VoteWeightRule): string {
   return rule === "trust" ? "by trust (1 + trust level)" : "one member, one vote";
 }
@@ -15376,7 +15433,8 @@ function govNewIssue(g: Group, title: string, rule?: RuleIssueKind, subject?: Ra
   const iid = issueId(title);
   let iss = g.issues.find((i) => i.id === iid);
   if (!iss) {
-    iss = { id: iid, title, by: govLabel(), at: Date.now(), status: "open", ...(rule ? { rule } : {}), ...(subject ? { subject } : {}), ...(ratingMethod ? { ratingMethod } : {}) };
+    iss = { id: iid, title, by: govLabel(), at: Date.now(), status: "open", ...(rule ? { rule } : {}), ...(subject ? { subject } : {}), ...(ratingMethod ? { ratingMethod } : {}),
+      ...(isGroupOpenness(g.openness) ? { openness: { ...g.openness } } : {}) };
     g.issues.push(iss); saveGroups(); renderGroups(); refreshGroupCard(g);
     addIssueCard(g, iss);
     signedBroadcast({ kind: "group-issue", groupId: g.id, issue: iss });
@@ -15389,6 +15447,7 @@ function govOpenVote(g: Group, issue: Issue, method: PollMethod, optionTexts: st
   const poll = createPoll(`[${g.name}] ${issue.title}`, optionTexts, method, hideUntilVoted);
   issue.pollId = poll.id; issue.status = "open";
   saveGroups(); renderGroups(); refreshGroupCard(g); refreshIssueCard(g, issue);
+  refreshPollCard(poll);   // now linked to the issue, the card can say who sees what
   signedBroadcast({ kind: "group-vote", groupId: g.id, issueId: issue.id, pollId: poll.id });
 }
 function forgetGroup(g: Group): void {
@@ -15407,6 +15466,9 @@ function issueResultText(g: Group, issue: Issue): string {
   if (!issue.pollId) return "no vote yet";
   const poll = pollStore.get(issue.pollId);
   if (!poll) return "vote pending sync";
+  const shown = shownTo(issue.openness, poll.status === "closed", isMember(g, myPeerId(), dyncapState?.anchor));
+  if (shown === "nothing") return poll.status === "closed" ? "decided — kept within the group" : "being decided — kept within the group";
+  if (shown === "count" && poll.status !== "closed") { const n = Object.keys(poll.ballots).length; return `${n} answer${n === 1 ? "" : "s"} so far — the group shows non-members only the count`; }
   if (resultsHiddenFor(poll, myPeerId())) {
     const n = Object.keys(poll.ballots).length;
     return `${n} vote${n === 1 ? "" : "s"} so far · ${BLIND_NOTE}`;
@@ -15526,7 +15588,7 @@ function buildGroupCard(g: Group): HTMLElement {
     const vr = voteWeightRule(g);
     const vn = document.createElement("div"); vn.className = "poll-you";
     const mode = ruleChangeMode(g);
-    vn.textContent = `votes count ${voteRuleSummary(g)} · ${ruleChangeText(mode)}`;
+    vn.textContent = `votes count ${voteRuleSummary(g)} · ${ruleChangeText(mode)} · non-members see: ${opennessText(opennessOf(g))}`;
     card.appendChild(vn);
     const direct = admin && mode === "admin";
     if (!direct && member) {

@@ -153,4 +153,17 @@ await runner.test("hide-until-voted: no counts before you vote, all of them afte
   assertEqual(plain.options.map((o) => o.countText), ["1", "0"]);
 });
 
+await runner.test("a group poll shown to a non-member: count only, or nothing (#484 step 8)", async () => {
+  const p = poll({ ballots: { alice: ["o1"], bob: ["o1", "o2"] } });
+  const count = projectPollCard(p, { viewerPeerId: "carol", decisionRecorded: () => false, shown: "count", opennessNote: "non-members see the count" });
+  assertEqual(count.options.map((o) => o.countText), ["?", "?"]);
+  assert(count.footer.includes("2 answered so far"));
+  assert(count.badges.includes("non-members see the count"));
+  const nothing = projectPollCard({ ...p, status: "closed" }, { viewerPeerId: "carol", decisionRecorded: () => false, shown: "nothing" });
+  assertEqual(nothing.options.map((o) => [o.countText, o.winner]), [["?", false], ["?", false]]);
+  assert(nothing.footer.includes("keeps the result within the group"));
+  const closedCount = projectPollCard({ ...p, status: "closed" }, { viewerPeerId: "carol", decisionRecorded: () => false, shown: "count" });
+  assert(closedCount.footer.includes("2 votes"));
+});
+
 runner.summary();

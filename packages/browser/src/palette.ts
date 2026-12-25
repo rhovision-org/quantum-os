@@ -129,6 +129,7 @@ export const CMD_HELP: Record<string, string[]> = {
         "/gov weights [equal|trust] — show or change how the group's votes count: one member, one vote (default) or 1 + trust level. An admin records it, or a member opens a group vote on it.",
         "/gov rate <person|file|group|@lemma> [rms|median|max] — ask the group to rate it: a vote with 1–5 stars; once closed, its root mean square (or the median or highest rating, if chosen) is the group's rating.",
         "/gov weights by admin|vote — who may change it: an admin (default) or only a group vote. Once it's a vote, only a vote switches it back.",
+        "/gov openness [open|partly|closed] [open|partly|closed] — how much non-members are shown while deciding, then once decided (default open). Fixed on each question when it opens; members always see everything; a chain push leaves out questions that weren't fully open.",
         "/gov censure <member> · uncensure <member> — flag undeserved trust; a ⅔ quorum of eligible censurers (min 2, even over an admin) discredits the target and slashes their vouchers.",
         "/gov vote <issue> | opt1, opt2 [ranked] — opens a delegation- and trust-weighted poll bound to the issue.",
         "/gov treasury declare|grant <m> <n>|balance · kudos <m> <n>|balance · say <msg> · status",

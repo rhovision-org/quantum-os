@@ -109,6 +109,26 @@ shown beside it, so the spread is never hidden behind one number. Nothing new is
 group's rating from the closed vote it holds, and `/rate why` shows it with how it was counted
 (E/T/A).
 
+**How open the group is** (#484 step 8): **`/gov openness <while> [once]`** sets what non-members
+are shown, while a question is being decided and once it is decided (`Group.openness`, admin-recorded
+on `group-meta` and sync; while the group lets only a vote change its rules, it stays as it is,
+since a vote on openness isn't built yet). Members always see everything. Open is the default (Jim:
+a transparent group shows its running votes), and each group may choose to be more closed:
+
+| | `closed` | `partly` | `open` |
+|---|---|---|---|
+| **While deciding** | nothing | the question and how many have answered | each answer as it comes in |
+| **Once decided** | nothing, until released | the result and the count | the whole record |
+
+The setting is **fixed on each question when it opens** (`Issue.openness`), so a change applies only
+to questions asked after it, and a question asked under a less open setting says so on its card
+before anyone votes. What enforces it: in a room, every browser present still receives the votes, so
+this decides what non-members are **shown** (`shownTo` in `gov.ts`), not what they could read.
+That is said wherever it is set. A public chain is open to everyone, so `/gov chain push` leaves out
+any question that wasn't open both ways (`chainPublishable`). For votes nobody else can read,
+[docs/secret-ballots.md](docs/secret-ballots.md) is the sealed mode. Releasing a decision to
+connected groups is step 9.
+
 **Counts hidden until you vote, an option for trials** (#484): votes are transparent by default,
 and a group's running votes are shown to everyone (Jim, 25 December). Hiding them is an opt-in
 for trials, never the default: ending `/poll new`, `/gov vote` or `/gov rate` with

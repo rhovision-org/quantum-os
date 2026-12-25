@@ -172,4 +172,25 @@ await runner.test("a group's rating: root mean square by default, median or max 
   assert(!gov.isRatedSubject({ kind: "planet", id: "x", label: "x" }));
 });
 
+await runner.test("how open a group is: open by default; members always see all; partly shows counts; closed nothing (#484 step 8)", () => {
+  const g = { id: "g", members: {}, issues: [] };
+  assertEqual(gov.opennessOf(g), gov.OPEN);
+  assertEqual(gov.shownTo(undefined, false, false), "all");
+  const o = { whileDeciding: "closed", onceDecided: "partly", at: 5 };
+  assert(gov.isGroupOpenness(o));
+  assert(!gov.isGroupOpenness({ whileDeciding: "secret", onceDecided: "open", at: 1 }));
+  assertEqual(gov.shownTo(o, false, true), "all");
+  assertEqual(gov.shownTo(o, false, false), "nothing");
+  assertEqual(gov.shownTo(o, true, false), "count");
+  assertEqual(gov.shownTo({ whileDeciding: "open", onceDecided: "open", at: 1 }, true, false), "all");
+  // a public chain is only for questions open both ways
+  assert(gov.chainPublishable(undefined));
+  assert(!gov.chainPublishable(o));
+  assert(!gov.chainPublishable({ whileDeciding: "open", onceDecided: "partly", at: 1 }));
+  // latest wins; an older setting does not replace a newer one
+  assert(gov.mergeOpenness(g, o));
+  assert(!gov.mergeOpenness(g, { whileDeciding: "open", onceDecided: "open", at: 4 }));
+  assertEqual(gov.opennessOf(g), o);
+});
+
 runner.summary();

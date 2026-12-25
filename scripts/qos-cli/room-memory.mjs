@@ -236,6 +236,14 @@ function takeRuleChange(g, v) {
   g.ruleChange = { mode: v.mode, at: v.at, ...(typeof v.byIssue === "string" ? { byIssue: v.byIssue } : {}) };
   return true;
 }
+// How open the group is to non-members (#484 step 8). Admin-recorded, latest `at` wins.
+const OPENNESS = new Set(["open", "partly", "closed"]);
+function takeOpenness(g, v) {
+  if (!v || !OPENNESS.has(v.whileDeciding) || !OPENNESS.has(v.onceDecided) || typeof v.at !== "number" || !(v.at > 0)) return false;
+  if (g.openness && typeof g.openness.at === "number" && v.at <= g.openness.at) return false;
+  g.openness = { whileDeciding: v.whileDeciding, onceDecided: v.onceDecided, at: v.at };
+  return true;
+}
 function mergeGroup(raw) {
   if (!raw || typeof raw !== "object") return false;
   const id = String(raw.id ?? ""); if (!id || retracted.has("group:" + id)) return false;
@@ -280,6 +288,7 @@ function mergeGroup(raw) {
   if (typeof raw.kudos === "string" && !ex.kudos) { ex.kudos = raw.kudos; changed = true; }
   if (takeVoteWeights(ex, raw.voteWeights)) changed = true;
   if (takeRuleChange(ex, raw.ruleChange)) changed = true;
+  if (takeOpenness(ex, raw.openness)) changed = true;
   // Members' encrypted identity vaults (handle -> record). LWW by `at`, same-anchor
   // overwrite only (squat-proof). Ciphertext only — the daemon can't decrypt it.
   for (const [h, v] of Object.entries((raw.vaults && typeof raw.vaults === "object") ? raw.vaults : {})) {
@@ -413,6 +422,7 @@ function applyEnvelope(from, d, silent = false) {
       if (!admin) { persistGroups(); break; }
       if (typeof d.treasury === "string") g.treasury = d.treasury;
       if (typeof d.kudos === "string") g.kudos = d.kudos;
+      if (g.ruleChange?.mode !== "vote") takeOpenness(g, d.openness);
       persistGroups(); break;
     }
     case "gov-delegate": {

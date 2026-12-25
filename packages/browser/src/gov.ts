@@ -64,6 +64,54 @@ export interface Issue {
   subject?: RatedSubject;
   /** How its rating is worked out; absent = the weighted median (questions from before the choice). */
   ratingMethod?: RatingMethod;
+  /** How open the group was when this was asked, fixed at open (#484 step 8). Absent = open. */
+  openness?: GroupOpenness;
+}
+
+/**
+ * How open a group is to people who aren't its members (#484 step 8). Members
+ * always see how their own group decides. Open is the default (Jim: a
+ * transparent group shows its running votes; maximum autonomy and choice), and
+ * a group may choose to be more closed, before and after a decision:
+ * - `open`: each answer as it comes in, then the whole record;
+ * - `partly`: the question and how many have answered, then the result and the count;
+ * - `closed`: nothing, until released.
+ * A setting is fixed on each question when it opens, so it applies only to
+ * decisions started after it and is shown before anyone votes.
+ *
+ * What enforces it: in a room, every browser present still receives the votes,
+ * so this decides what non-members are SHOWN and what the group sends beyond
+ * the room (a chain push publishes ballots only for fully open questions). It
+ * is not secrecy; docs/secret-ballots.md is the sealed mode for that.
+ */
+export type Openness = "open" | "partly" | "closed";
+export interface GroupOpenness { whileDeciding: Openness; onceDecided: Openness; at: number }
+export const OPEN: GroupOpenness = { whileDeciding: "open", onceDecided: "open", at: 0 };
+const isOpenness = (v: unknown): v is Openness => v === "open" || v === "partly" || v === "closed";
+export function isGroupOpenness(v: unknown): v is GroupOpenness {
+  const o = v as GroupOpenness | null;
+  return !!o && typeof o === "object" && isOpenness(o.whileDeciding) && isOpenness(o.onceDecided) &&
+    typeof o.at === "number" && Number.isFinite(o.at);
+}
+export function opennessOf(g: Group): GroupOpenness { return isGroupOpenness(g.openness) ? g.openness : OPEN; }
+/** Take a newer setting; true if it changed anything. */
+export function mergeOpenness(g: Group, o: GroupOpenness): boolean {
+  const cur = g.openness;
+  if (cur && cur.at >= o.at) return false;
+  g.openness = { whileDeciding: o.whileDeciding, onceDecided: o.onceDecided, at: o.at };
+  return true;
+}
+/** What a viewer is shown of one question: everything, only the count (and once decided, the result), or nothing. */
+export type Shown = "all" | "count" | "nothing";
+export function shownTo(o: GroupOpenness | undefined, decided: boolean, member: boolean): Shown {
+  if (member) return "all";
+  const level = (o ?? OPEN)[decided ? "onceDecided" : "whileDeciding"];
+  return level === "open" ? "all" : level === "partly" ? "count" : "nothing";
+}
+/** Whether a question's ballots may be published on a public chain: only when it is open both ways. */
+export function chainPublishable(o: GroupOpenness | undefined): boolean {
+  const x = o ?? OPEN;
+  return x.whileDeciding === "open" && x.onceDecided === "open";
 }
 
 /** What a group is asked to rate — the same shape as trust-view.ts's Subject. */
@@ -282,6 +330,8 @@ export interface Group {
   voteWeights?: VoteWeights;
   /** Who may change `voteWeights`; absent = an admin may. See RuleChange. */
   ruleChange?: RuleChange;
+  /** How open the group is to non-members; absent = open. See GroupOpenness. */
+  openness?: GroupOpenness;
   // Optional `/note` currencies the group uses: a treasury (group funds) and a
   // kudos (reputation) currency. The admin declares them; balances are bearer
   // notes held privately by each member.
