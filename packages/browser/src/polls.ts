@@ -23,6 +23,13 @@ export interface Poll {
   createdAt: number;
   status: PollStatus;
   nominationsLocked?: boolean;         // creator may lock to stop new options
+  /**
+   * Set by the creator at open, fixed after (#484, EIES-style anchoring check):
+   * nobody sees the running counts until they have voted, so early votes don't
+   * steer later ones. A screen setting only — every browser still holds every
+   * ballot in the clear; for ballots nobody can read, see docs/secret-ballots.md.
+   */
+  hideUntilVoted?: true;
   ballots: Record<string, string[]>;   // peerId -> option ids (approval set / ranked order)
   ballotAdmissions?: Record<string, string>;   // group seat at the time of each ballot
   /** dyncap sequence of the accepted ballot per peer — ordering metadata, not arrival order. */
@@ -32,6 +39,12 @@ export interface Poll {
    *  one vote; by trust ratings; or with delegated votes. Frozen with the weights. */
   countedBy?: CountedBy;
   result?: PollResult;
+}
+
+/** True while `viewer` should not see the running counts: the creator chose
+ *  hide-until-voted, the poll is still open, and the viewer hasn't voted yet. */
+export function resultsHiddenFor(poll: Poll, viewer: string): boolean {
+  return poll.hideUntilVoted === true && poll.status === "open" && !((poll.ballots[viewer]?.length ?? 0) > 0);
 }
 
 /** "assigned": a vote assigned to another member of the group. "delegated":

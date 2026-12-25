@@ -109,6 +109,16 @@ shown beside it, so the spread is never hidden behind one number. Nothing new is
 group's rating from the closed vote it holds, and `/rate why` shows it with how it was counted
 (E/T/A).
 
+**Counts hidden until you vote** (#484): ending `/poll new`, `/gov vote` or `/gov rate` with
+`blind` sets `Poll.hideUntilVoted` at open, fixed after and carried on `poll-open` and sync. While
+the vote is open, a person who hasn't voted sees how many have voted but no counts, bars or running
+rating; once they vote, or once it closes, they see everything. It exists to test the anchoring
+effect seen in the EIES trials, where an early lead steers later votes. It is off by default and
+the asker's choice. It is a screen setting, not secrecy: every browser still receives every ballot
+in the clear, so it hides nothing from anyone who looks. For ballots nobody can read,
+[docs/secret-ballots.md](docs/secret-ballots.md) is the separate sealed mode; the two don't
+overlap. A sealed ballot shows no running counts to anyone, so `blind` adds nothing to it.
+
 **A group is rated like anyone** (Jim, 2026-12-25), and **only from outside it**. Its decided
 ratings count in your view the way a person's published ratings do: at most the group's own
 level in your view minus one, so a group you have not rated, directly or through people you
