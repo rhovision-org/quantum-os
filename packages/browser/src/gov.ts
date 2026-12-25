@@ -91,7 +91,9 @@ export function ratingOptionValue(text: string): number | null {
  * - `rms` (default, Jim 2026-12-25): the weighted root mean square,
  *   sqrt(Σ w·r² / Σ w). It leans toward the higher ratings, so a few strong
  *   ratings are not drowned out by many low ones, without letting one rater
- *   set the result the way the maximum does.
+ *   set the result the way the maximum does. For an rms question the app
+ *   freezes w = Σ (1 + trust)² over the members a voter carries, so the count
+ *   of low-trust raters matters little while a zero-trust rater still counts.
  * - `median`: the weighted median, robust to extremes (what #505 shipped).
  * - `max`: the highest rating anyone with weight gave.
  */

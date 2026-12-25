@@ -14983,7 +14983,14 @@ function govWeights(g: Group, issue: Issue, poll: Poll): Record<string, number> 
     (poll.ballots[p]?.length ?? 0) > 0 && g.members[p].admission === poll.ballotAdmissions?.[p]));
   // Trust-weighted liquid democracy: a member carries 1 + the affirmative trust
   // others place in them (flat 1 each when no ratings exist → plain one-vote).
-  return resolveWeights(members, deleg, direct, trustWeightsFor(g)).weightByVoter;
+  const trust = trustWeightsFor(g);
+  // A root-mean-square rating squares each member's trust weight (#484, 25 Dec):
+  // a crowd of low-trust raters counts for little, a zero-trust rater still
+  // counts 1, and votes assigned to someone still add one member at a time.
+  // An equal group is unchanged (1² = 1), so it gets the plain RMS.
+  const base = issue.subject && issue.ratingMethod === "rms" && trust
+    ? Object.fromEntries(Object.entries(trust).map(([m, w]) => [m, w * w])) : trust;
+  return resolveWeights(members, deleg, direct, base).weightByVoter;
 }
 
 function createGroup(name: string): Group {

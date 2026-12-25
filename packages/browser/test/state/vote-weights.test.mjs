@@ -151,6 +151,11 @@ await runner.test("a group's rating: root mean square by default, median or max 
   assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o1"], c: ["o1"], d: ["o5"] }), { a: 1, b: 1, c: 1, d: 1 }).value, 2.6);
   // weight counts linearly: d at weight 3 → sqrt((1+1+1+75)/6) = 3.6
   assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o1"], c: ["o1"], d: ["o5"] }), { a: 1, b: 1, c: 1, d: 3 }).value, 3.6);
+  // a trust-counted rms question freezes w = (1 + trust)²: two at trust 4 rating 5,
+  // ten at trust 0 rating 1 → sqrt((2·25·25 + 10·1·1)/60) = 4.6; the crowd counts little
+  const crowd = { x: ["o5"], y: ["o5"] }, cw = { x: 25, y: 25 };
+  for (let i = 0; i < 10; i++) { crowd[`z${i}`] = ["o1"]; cw[`z${i}`] = 1; }
+  assertEqual(gov.groupRating(poll(crowd), cw).value, 4.6);
   // the same in any ballot order
   assertEqual(gov.groupRating(poll({ d: ["o5"], c: ["o1"], b: ["o1"], a: ["o1"] }), { a: 1, b: 1, c: 1, d: 3 }).value, 3.6);
   // max: the highest rating with weight; a weightless 5 is not counted

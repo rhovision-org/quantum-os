@@ -95,7 +95,11 @@ closed rating keeps the method it closed with:
 
 - **`rms`, the default**: the weighted root mean square, sqrt(Σ w·r² / Σ w) (Jim, 25 Dec). It
   leans toward the higher ratings, so many low ratings do not drown out a strong one the way they
-  do in a mean (1, 1, 1, 5 is 2.6, not 2), while no single rater sets the result.
+  do in a mean (1, 1, 1, 5 is 2.6, not 2), while no single rater sets the result. For this method
+  each member's trust weight is squared, w = Σ (1 + trust)² over the members a voter carries, so
+  the number of low-trust raters matters little (two at trust 4 rating 5 against ten at trust 0
+  rating 1 gives 4.6) while a zero-trust rater still counts 1, and a vote assigned to someone
+  still adds one member. In an equal group every w is 1, so it is the plain root mean square.
 - **`median`**: the weighted median (lower median on an even split), robust to extremes. Questions
   asked before the choice existed closed this way and still read this way.
 - **`max`**: the highest rating anyone with weight gave.
