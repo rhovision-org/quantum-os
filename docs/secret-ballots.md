@@ -133,6 +133,30 @@ What it needs and what it does not give:
 - **A tallier's seed opens every packet sealed to it.** Keep it until the tally is published, then
   delete it.
 
+### `/ballot` in the room (draft)
+
+[`ballot-flow.js`](../packages/browser/src/ballot-flow.js) holds the steps;
+[`ballot-command.ts`](../packages/browser/src/ballot-command.ts) is the `/ballot` command over
+them (Advanced, *Chain* pack). It is in quantum-os rather than rhogov because rhogov has no room
+channel to carry the envelopes.
+
+1. `/ballot use <rho:id:…>` names an Issue/5 install (the group's recorded issue contract is
+   Issue/4, which has no secret round).
+2. The opener opens the issue as usual and runs `/ballot start <issue> <t> <addr> …`.
+3. Each tallier runs `/ballot key <issue>`: a key is made for that issue, kept in this browser
+   under its identity, and its public half is announced in a dyncap-signed `ballot-key`.
+4. A voter runs `/ballot vote <issue> A, B`: the commitment goes on chain, and one `ballot-share`
+   envelope per tallier goes to the room. Every peer receives every envelope; only its tallier
+   can open it. A vote is refused until every tallier's key has been heard, and refused if two
+   different keys were heard for one tallier.
+5. After close, each tallier runs `/ballot tally <issue>` until it says done (nonce, round 1,
+   round 2, sums). Anyone runs `/ballot result <issue>`.
+
+A key heard in the room is trusted on first sight and is bound to the announcer's dyncap identity,
+not to their REV address; a fingerprint on chain at `start` would close that gap. `/ballot` output
+is never rebroadcast to the room. [`scripts/localnet/ballot-flow-check.mjs`](../scripts/localnet/ballot-flow-check.mjs)
+runs the flow for four voters and three talliers, with a changed vote, on a local chain.
+
 ## Guarantees and limits
 
 This section states what the code establishes and under which assumptions. It is the bar the

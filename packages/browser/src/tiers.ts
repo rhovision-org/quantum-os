@@ -279,6 +279,7 @@ export const COMMAND_FEATURE: Readonly<Record<string, FeatureId>> = {
   macro: "automation",
   macros: "automation",
   rholang: "chain",
+  ballot: "chain",
   decide: "decisions",
   decision: "decisions",
   ideate: "ideation",

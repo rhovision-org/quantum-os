@@ -50,6 +50,8 @@ import { installProgram, registerProgram, bindProgram, resolveProgram,
 // The three on-chain governance contracts. `readProgram` is already taken by
 // the locker's, so rgov-core's call-site builders come in under a namespace.
 import * as rgov from "./rgov-core.js";
+import { createBallotCommand } from "./ballot-command.js";
+import { parseRendered } from "./chain-channel.js";
 import { firstValue, errorOf, postsOf, infoOf, channelIdFrom, validName, channelLabel, authorLabel, answerError, policyFrom, cursorKey, cursorsIn, type ChannelVerb, type CursorScope } from "./chain-channel.js";
 import { recountProgram, readRecount, compareRecount } from "./chain-recount.js";
 import { parseDefinition, parseInvocation, expandCommand, expandCallSites,
@@ -1596,6 +1598,37 @@ async function loadDyncap(): Promise<void> {
 // Sign-and-broadcast: enqueues the signing so seq order is preserved across
 // concurrent outbound envelopes. Falls back to an unsigned send if dyncap
 // hasn't been initialized yet (early-init edge cases).
+// `/ballot` (draft, #504). Storage is per identity: a tallier key opens the
+// shares sent to it, so it must not follow a different person on this browser.
+let ballotCommand: ReturnType<typeof createBallotCommand> | null = null;
+let ballotAnchor = "";
+function ballots(): ReturnType<typeof createBallotCommand> {
+  const anchor = dyncapState?.anchor ?? "";
+  if (ballotCommand && ballotAnchor === anchor) return ballotCommand;
+  ballotAnchor = anchor;
+  const prefix = `qos-ballot:${ballotAnchor}:`;
+  const cfg = () => loadNodeConfig();
+  ballotCommand = createBallotCommand({
+    get me() { const k = cfg().key; return k ? revAddressOf(k) : undefined; },
+    async deploy(program) {
+      const r = await deployTerm(cfg(), program);
+      if (!r.ok || !r.sig) throw new Error(r.message);
+      const out = await deployVerdict(cfg(), r.sig);
+      if (!out) throw new Error("deployed, but no status came back yet — check before repeating it");
+      if (!out.ok) throw new Error(`the deploy failed on chain — ${out.error}`);
+      return out.values.map(parseRendered);
+    },
+    async read(program) { return (await evalTerm(cfg(), program)).values.map(parseRendered); },
+    broadcast: (e) => signedBroadcast(e),
+    say: (t) => addMessage("", t, "system"),
+    store: {
+      get(key) { try { const v = localStorage.getItem(prefix + key); return v ? JSON.parse(v) : undefined; } catch { return undefined; } },
+      set(key, value) { try { if (value === null || value === undefined) localStorage.removeItem(prefix + key); else localStorage.setItem(prefix + key, JSON.stringify(value)); } catch { /* storage refused */ } },
+    },
+  });
+  return ballotCommand;
+}
+
 function signedBroadcast(envelope: Record<string, unknown>): void {
   const ctx=activeRoom, peer=qpeer, identity=dyncapState;
   signQueue = signQueue.then(async () => {
@@ -7249,6 +7282,11 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       break;
     }
 
+    case "ballot": {
+      void ballots().run(arg.split(/\s+/).filter(Boolean), arg);
+      break;
+    }
+
 
     case "conj": {
       let ctwists: Uint8Array | null = null;
@@ -11521,6 +11559,14 @@ async function connect(): Promise<void> {
           }
           return;
         }
+        if (d.kind === "ballot-key" || d.kind === "ballot-share") {
+          // A tallier key must be signed: whoever swaps it reads that tallier's shares.
+          if (d.kind === "ballot-key" && !d.dyncap) return;
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          await ballots().onEnvelope(from, d);
+          return;
+        }
         if (d.kind === "group-vote") {
           const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
@@ -12010,7 +12056,7 @@ function send(): void {
     if (cmd !== "help" && cmd !== "dump") {
       sessionLog.push({ who: myName || "you", cmd, arg, summary: lines[0] ?? "" });
     }
-    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "rate" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
+    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "rate" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset" && cmd !== "ballot") {
       qpeer.broadcast({ kind: "qlf", cmd, arg, lines });
     }
     return;
