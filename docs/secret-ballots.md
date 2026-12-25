@@ -105,33 +105,52 @@ A tallier colluding with a voter could try nonces offline until a bad ballot pas
 succeeds with probability at most 2*m*/P for a ballot of *m* cells, so 2^40 tries give about
 *m* × 2^−20. Committing to nonces before close would remove that search; it is not built.
 
-## Share delivery (draft, needs Aria's concurrence)
+## Share delivery (draft)
 
-> **Not merged.** This section describes the draft in
-> [`packages/browser/src/share-delivery.js`](../packages/browser/src/share-delivery.js), which
-> waits on the ML-KEM decision in #504. It is experimental.
+> **Not merged, not for production.** Aria concurred on #504 with the narrow design exception:
+> ML-KEM-768 only to encrypt packets to talliers. The implementation,
+> [`packages/browser/src/share-delivery.js`](../packages/browser/src/share-delivery.js), is a
+> draft under review on #512. It is experimental.
 
-Each tallier makes an ML-KEM-768 key pair for the issue (`newTallierKey`) and announces the
-public key, signed with their dyncap identity. A voter seals each packet to its tallier's key
-(`sealPacket`): a fresh ML-KEM encapsulation, HKDF-SHA256 to an AES-256-GCM key, with the issue,
-voter, tallier number and key fingerprint bound as additional data. The tallier opens it
-(`openPacket`) and then checks it against the on-chain commitment with `verifyPacket`.
+Each tallier makes an ML-KEM-768 key pair for the issue (`newTallierKey`; the 64-byte seed is
+FIPS 203's *d* ‖ *z*) and announces the public key. A voter seals each packet to its tallier's key
+(`sealPacket`): ML-KEM establishes a shared secret, HKDF-SHA256 derives an AES-256-GCM key, and
+AES-GCM keeps the packet confidential and detects tampering, with the version, issue, voter,
+tallier number and key fingerprint bound as additional data. A key that fails the FIPS 203
+encapsulation-key check is refused.
+
+**Format** (`secret-ballot-delivery/1`, `validateEnvelope`): exactly the fields `v`, `iid`,
+`voter`, `tallier`, `key`, `kem`, `iv`, `ct`; ids of 1 to 128 characters; tallier 1 to 32; `key`
+the 64-hex SHA-256 of the public key; `kem` 1088 bytes, `iv` 12 bytes and `ct` 17 bytes to 1 MB,
+all base64. Anything else is refused before any cryptography runs.
+
+**Opening is not acceptance.** `openPacket` succeeds only for a well-formed envelope sealed to this
+key, for this issue and tallier number, whose packet names the same issue, voter and tallier. A
+tallier still has to check it against the voter's commitment as recorded at close
+(`verifyPacket`; `ballot-flow.js` does), and that the round is the authorized one.
 
 Because only the tallier's key opens an envelope, it can travel over the room's ordinary channel,
 be held by the room daemon until the tallier comes online, or be passed any other way.
 
-What it needs and what it does not give:
+What it needs, and what it does not give:
 
 - **Talliers must be reachable before close.** A tallier who never receives a packet cannot sum
   it; the voter can re-send, or publish that one packet in a complaint.
 - **The tallier's public key must be authentic.** Whoever swaps it reads that tallier's shares.
-  Today that rests on a dyncap-signed announcement; recording fingerprints on chain at `start`
-  would be stronger and is not built.
-- **Recorded copies.** An envelope is not exposed to Shor's algorithm; a recorded copy stays
-  closed to a future quantum computer unless ML-KEM itself is broken. A copy sent over a direct
-  WebRTC channel without this envelope would not have that property.
-- **A tallier's seed opens every packet sealed to it.** Keep it until the tally is published, then
-  delete it.
+  The `/ballot` draft takes the first dyncap-signed announcement and stops on a conflict, which
+  binds the key to a dyncap identity, not to the tallier's REV address. Recording fingerprints on
+  chain at `start` would be stronger and is not built.
+- **Key custody is the tallier's.** The seed opens every packet sealed to it. It sits in this
+  browser's localStorage, unencrypted, under the identity. It should be deleted once the tally is
+  published; `forgetKey` does that, but nothing calls it automatically, and nothing can delete a
+  copy someone made.
+- **Recorded copies.** The key establishment is not exposed to Shor's algorithm, so a recorded
+  envelope stays closed to a future quantum computer unless ML-KEM itself is broken. That is a
+  property of the primitive, not an everlasting-privacy guarantee for the ballot, which also rests
+  on the assumptions in *Guarantees and limits*.
+- **Evidence and assurance.** The primitive matches NIST ACVP vectors (pinned in
+  `test/data/acvp-ml-kem-768.json`); the library (`@noble/post-quantum` 0.8.1) has not been
+  independently audited, per its own README. See SECURITY.md for the full statement.
 
 ### `/ballot` in the room (draft)
 

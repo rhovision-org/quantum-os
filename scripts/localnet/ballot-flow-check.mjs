@@ -107,7 +107,7 @@ const revote = await flow.dave.vote(iid, ["Soup"], keys);
 choices.dave = ["Soup"];
 let wrong;
 try { await flow.dave.receive(revote[0]); } catch (e) { wrong = e.message; }
-check("a non-tallier cannot open an envelope", /not a tallier/.test(wrong ?? ""), wrong);
+check("a non-tallier cannot open an envelope", /not a tallier|no tallier key/.test(wrong ?? ""), wrong);
 for (const [j, t] of talliers.entries()) await flow[t].receive(revote[j]);
 
 check("tallying waits for close", /still open/.test((await flow.alice.step(iid)).waiting ?? ""));
