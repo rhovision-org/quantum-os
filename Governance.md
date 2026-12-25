@@ -54,9 +54,90 @@ stakeholders through interlinked autonomous teams.
 **Liquid *trust*, not only liquid democracy (shipped).** The RGOV vision weights
 alternatives by **voter trust ratings** alongside delegation — affirmative trust,
 not just vote-flow. `/gov trust <member> <0–5>` lets each member confer a trust
-**level** on another, and a member's **base voting weight** becomes `1 + their
-trust level` instead of a flat `1`; that weighted vote then flows through the
-*same* delegation resolver. The defining rule (per Jim): **you can only confer a
+**level** on another. In a group whose rule is to count by trust, a member's
+**base voting weight** becomes `1 + their trust level` instead of a flat `1`;
+that weighted vote then flows through the *same* delegation resolver.
+
+**A rating never changes how votes count by itself**
+([#484](https://github.com/rhovision-org/quantum-os/issues/484) step 1). A
+group counts one member, one vote until it decides to count by trust, and an
+admin records that decision with **`/gov weights trust`** (or back with
+**`/gov weights equal`**; bare `/gov weights` shows the rule). The rule rides
+`group-meta` and `sync-gov` as `Group.voteWeights = {rule, at}`, latest `at`
+wins, and a vote already closed keeps the weights it was counted with. A group
+from before this rule that already held ratings keeps counting by trust, the
+rule it had, and its card and `/gov status` ask an admin to confirm it or
+switch; a browser pins a group with no recorded rule to what it counts by when
+it first sees it (`pinVoteWeights`, `at: 0`), so a later first rating cannot
+change the count.
+
+**Who may change the rule is the group's own choice** (Jim, 2026-12-24). By
+default an admin records it, or any member opens a group vote on it: a member
+who is not an admin running `/gov weights trust` opens one, with fixed options
+(`RULE_ISSUES` in `gov.ts`) so every peer reads the winner the same way.
+**`/gov weights by vote`** (an admin) hands the rule to the group: from then on
+no admin can change how votes count alone, and only a group vote can switch it
+back (`/gov weights by admin` opens that vote). When a vote on a rule closes,
+the closer records its single winner as `voteWeights` or `Group.ruleChange =
+{mode, at, byIssue}`, naming the vote, and each browser takes it only if its own
+copy of that closed vote, counted with the group's weights, has that winner
+(`mayChangeRule`). A tie or a vote with no ballots changes nothing.
+
+**Ask the group to rate something** (#484 step 5): **`/gov rate <person|file|group|@lemma>`**,
+or *Ask <group> to rate this* in the ☆ dialog, opens a group vote with fixed options (1 to 5
+stars, `RATING_OPTIONS`). Any member may ask. While it is open its running figure is shown as
+"not the group's until it closes"; once closed, the group's rating is worked out from the ballots
+under the weights frozen at closure (`groupRating` in `gov.ts`). A ballot counts the median of
+the stars it chose, and a voter's weight w carries the votes assigned to them and, where the group
+counts by trust, 1 + their trust level, so a zero-trust member still counts. How the ballots are
+combined is chosen by whoever asks and recorded on the question (`Issue.ratingMethod`), so every
+closed rating keeps the method it closed with:
+
+- **`rms`, the default**: the weighted root mean square, sqrt(Σ w·r² / Σ w) (Jim, 25 Dec). It
+  leans toward the higher ratings, so many low ratings do not drown out a strong one the way they
+  do in a mean (1, 1, 1, 5 is 2.6, not 2), while no single rater sets the result. For this method
+  each member's trust weight is squared, w = Σ (1 + trust)² over the members a voter carries, so
+  the number of low-trust raters matters little (two at trust 4 rating 5 against ten at trust 0
+  rating 1 gives 4.6) while a zero-trust rater still counts 1, and a vote assigned to someone
+  still adds one member. In an equal group every w is 1, so it is the plain root mean square.
+- **`median`**: the weighted median (lower median on an even split), robust to extremes. Questions
+  asked before the choice existed closed this way and still read this way.
+- **`max`**: the highest rating anyone with weight gave.
+
+The result is rounded to one decimal and summed in a fixed order, and the range of ratings is
+shown beside it, so the spread is never hidden behind one number. Nothing new is sent: each browser recounts the
+group's rating from the closed vote it holds, and `/rate why` shows it with how it was counted
+(E/T/A).
+
+**Counts hidden until you vote, an option for trials** (#484): votes are transparent by default,
+and a group's running votes are shown to everyone (Jim, 25 December). Hiding them is an opt-in
+for trials, never the default: ending `/poll new`, `/gov vote` or `/gov rate` with
+`blind` sets `Poll.hideUntilVoted` at open, fixed after and carried on `poll-open` and sync. While
+the vote is open, a person who hasn't voted sees how many have voted but no counts, bars or running
+rating; once they vote, or once it closes, they see everything. It exists to test the anchoring
+effect seen in the EIES trials, where an early lead steers later votes. It is off by default and
+the asker's choice. It is a screen setting, not secrecy: every browser still receives every ballot
+in the clear, so it hides nothing from anyone who looks. For ballots nobody can read,
+[docs/secret-ballots.md](docs/secret-ballots.md) is the separate sealed mode; the two don't
+overlap. A sealed ballot shows no running counts to anyone, so `blind` adds nothing to it.
+
+**A group is rated like anyone** (Jim, 2026-12-25), and **only from outside it**. Its decided
+ratings count in your view the way a person's published ratings do: at most the group's own
+level in your view minus one, so a group you have not rated, directly or through people you
+trust, moves nothing (`groupDecisionsHeard` in `app.ts`, `viewOf` in `trust-view.ts`). A
+member's rating of their own group, yours included, is not counted toward the group's level, and
+a group's decision about itself is ignored. The same rating is what will weigh the group's
+decision wherever it takes part beyond itself (a vote delegated to it, a federation): #484 steps
+9–10.
+
+**Every closed vote records how it was counted**, frozen with its weights
+(`Poll.countedBy`, carried on `poll-close` and `sync-polls`), shown as a
+letter and a plain word: **E — Equal** (one member, one vote, cast directly),
+**T — Trust** (the group counts by trust ratings), or **A — Assigned** (some
+member's vote assigned to another member). **D — Delegated** (a vote
+delegated outside the group, e.g. to a federation) is reserved: today a
+delegate must be a member, so no vote can leave the group. The wire ids are
+`democratic`, `trust`, `assigned` and `delegated`; the wording lives in one table (`COUNTED_BY_LABEL`). The defining rule (per Jim): **you can only confer a
 level strictly below your own.** Admins are the trust root (level `5`); trust
 descends hop-by-hop, strictly decreasing, so two untrusted members cannot bootstrap
 each other — the hierarchy, not just admin gating, is the Sybil boundary. And
@@ -64,9 +145,10 @@ because **vouching is a stake** (a **⅔ quorum** of eligible peers can `/gov
 censure` a member who holds undeserved trust, discrediting them and *slashing
 everyone who vouched for them* — no single member, admin included, acts alone),
 the web self-corrects — there is accountability for conferring trust carelessly.
-With no
-ratings the base is `1` for everyone, reproducing equal-weight liquid democracy
-exactly — so trust weighting is opt-in and backward-compatible. The room-side
+Under the
+default rule, or with no ratings, the base is `1` for everyone, reproducing
+equal-weight liquid democracy exactly — so trust weighting is the group's
+choice, never a side effect of someone rating someone. The room-side
 complement — *who* should be in the room and how it closes well — is
 [`Room_Best_Practices.md`](Room_Best_Practices.md), grounded in the same talk's
 collective-intelligence findings.
@@ -123,8 +205,9 @@ issue. A chain that reaches no direct voter, or loops, **abstains**.
 - Each member's vote walks the delegation chain to the first direct voter reached
   (its weight flows there); cycles / dead-ends with no direct voter abstain.
 - `weight(d) = Σ baseWeight(m)` over members `m` whose chain terminates at `d`,
-  where `baseWeight(m) = 1 + trustLevel(m)` (`gov.ts` `trustWeightsFor`; flat `1`
-  when there are no ratings, so this reduces to `1 + #delegators`).
+  where `baseWeight(m) = 1 + trustLevel(m)` when the group counts by trust
+  (`gov.ts` `trustWeightsFor`, `voteWeightRule`); flat `1` otherwise or when
+  there are no ratings, so this reduces to `1 + #delegators`.
 - The weighted counts feed the existing approval / IRV poll engine (`tally(poll,
   weights)`), so votes are *ranked-choice*, *delegation-weighted*, **and
   trust-weighted**, with the same deterministic tie-breaks.
@@ -172,6 +255,19 @@ Example: members A, B, C; B delegates A; C delegates B. If only **A** votes, A
 carries weight **3** (self + B + C transitively). If **C** then votes directly, C
 reclaims weight 1 and A drops to 2 (self + B). A delegation cycle with no direct
 voter abstains.
+
+### What a level is, and your own view
+
+The levels `/gov trust` works out are **worked out from the admins' ratings,
+not decided by the group** ([#484](https://github.com/rhovision-org/quantum-os/issues/484)
+step 2), and the card and `/gov status` say so. A group's rating is what the
+group decided, and nothing else; deciding one is a later step of #484.
+
+Your own trust is yours: `/rate` (see [commands](docs/commands.md#rate-sub))
+rates a person, file, group or lemma privately, shows your view with the reason
+for each level, and publishes a rating to a room under your name if you choose.
+Ratings you gave with `/gov trust` come with you by identity, and none of it
+changes a vote.
 
 ---
 
@@ -293,6 +389,7 @@ verb is named after the argument of the native it feeds. Full design: [RGov_Core
 | `/gov chain inbox\|group\|issue <uri>` | *(admin)* record one somebody already deployed |
 | `/gov chain push` | write **your own** rows: join, your delegation, ratings, censures, the issues you opened, and your ballots |
 | `/gov chain pull` | report what the contracts hold, including each issue's ballots — a report, never a merge |
+| `/gov chain check [issue]` | **check how a decision was reached** (#484 step 6): one read-only query hands the chain's ballots, ratings, admins, delegations and censures to the node's own natives, which recount the winner, and the report compares it with the opener's claim on chain (`resultsOf`) and with the room's closed poll. It flags a claim that disagrees, a room result that differs (often because not everyone has pushed), and a room tie that the natives break. Anyone can run it, and it writes nothing. The chain doesn't record the group's vote-weight rule (one member, one vote or by trust), so the room's rule is used, and the report says so. `scripts/localnet/recount-check.mjs` runs it against a local node |
 | `/gov chain inbox` | open your locker if needed and **receive** — which *consumes*, because a capability read twice by two holders is the bug an inbox of capabilities must not have |
 | `/gov chain send <peer> <msg>` | put a message in a member's locker. Unlike `/gov say`, this reaches somebody who was not in the room — and a body may be a capability, so it hands over authority rather than text |
 

@@ -4,6 +4,8 @@ on:
     paths:
       - packages/browser/src/rgov-core.js
       - scripts/localnet/rgov-core-check.mjs
+      - scripts/localnet/secret-ballot-check.mjs
+      - packages/browser/src/secret-ballot.js
       - .github/workflows/council-native.yml
 permissions:
   contents: read
@@ -28,3 +30,6 @@ jobs:
           done
           curl -fsS http://127.0.0.1:40403/status
           node scripts/localnet/rgov-core-check.mjs --council --council-only
+          # Opt-in secret round (#504): a 4-voter, 2-of-3 ballot end to end on the
+          # same disposable chain, after the existing Council surface passed above.
+          node scripts/localnet/secret-ballot-check.mjs --node http://127.0.0.1:40403

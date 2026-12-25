@@ -1,11 +1,15 @@
 import { prepareTrial, trialFile, verifyTrial } from "./trial-registration.js";
-import { randomHex, roomSigner, type RoomRecord } from "./room-signatures.js";
-import { ideationScope, ideaCommitment, lockedCommit, roundId, roundPhase, SealedIdeation,
+import { randomHex, roomSigner, roundSigner, verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
+import { ideationScope, ideaCommitment, isAnonymous, lockedCommit, roundId, roundPhase, SealedIdeation,
          validIdea, type IdeationEvent, type Round } from "./sealed-ideation.js";
 
 type Publish = (record: RoomRecord<IdeationEvent>) => void;
 type Poll = (question: string, ideas: string[]) => void;
 type Secret = { text: string; nonce: string };
+type Signer = ReturnType<typeof roomSigner>;
+/** Signed by an anonymous round's opener: "send this round's ideas to `peer`". */
+export type IdeationRoute = { kind: "route"; id: string; peer: string };
+const ROUTE_FIELDS = 3;
 const NONCE = /^[0-9a-f]{32}$/;
 
 export interface IdeationView {
@@ -26,10 +30,19 @@ export interface IdeationView {
   revealed: boolean;
   /** When the current phase ends (commit phase: commitBy, else revealBy). */
   deadline: number;
+  /** The room is not told who wrote which idea; the opener's browser is. */
+  anonymous: boolean;
 }
 
+/** What an anonymous round does and does not hide, in the words the card and
+ * the command both use, so the claim is made once. */
+export const ANONYMOUS_NOTICE =
+  "Anonymous round: ideas appear without names, each is signed with a key made for this round only, "
+  + "and it goes only to the opener's browser. The room cannot tell who wrote which idea. "
+  + "The opener's browser could, though the app does not show it, and in a small group the ideas themselves may give people away.";
+
 export const IDEATION_HELP = [
-  "/ideate open <question> [| seconds per phase] · /ideate status [round]",
+  "/ideate open <question> [| seconds per phase] [| anonymous] · /ideate status [round]",
   "/ideate commit [round] <idea> · reveal [round] · withdraw [round]",
   "/ideate lock [round] · close [round] · poll [round] (opener)",
 ];
@@ -37,6 +50,10 @@ export const IDEATION_HELP = [
 export class IdeationCommand {
   private engine: SealedIdeation;
   private readonly key: string;
+  /** Where each anonymous round's opener can be reached, from its signed route. */
+  private readonly routes = new Map<string, string>();
+  /** Sends one record to one peer; false when that peer cannot be reached. Set by the app. */
+  direct: ((peer: string, record: RoomRecord<IdeationEvent>) => boolean) | null = null;
 
   constructor(roomId: string, private readonly storage: Pick<Storage, "getItem" | "setItem" | "removeItem">) {
     this.engine = new SealedIdeation(ideationScope(roomId));
@@ -68,10 +85,50 @@ export class IdeationCommand {
     return true;
   }
 
-  private emit(signer: ReturnType<typeof roomSigner>, data: IdeationEvent, publish: Publish): void {
+  private emit(signer: Signer, data: IdeationEvent, publish: Publish): void {
     const record = signer.sign(data);
     if (!this.record(record)) throw new Error("This round no longer accepts that action.");
     publish(record);
+  }
+
+  /** The key a participant signs a round's commit, reveal and withdrawal with. */
+  private participant(round: Round, seed: Uint8Array): Signer {
+    return isAnonymous(round) ? roundSigner(seed, this.engine.scope, round.open.data.id) : roomSigner(seed, this.engine.scope);
+  }
+
+  /** A participant's own record. In an anonymous round it goes to the opener
+   * alone (and nowhere, from the opener), and is delivered before it is kept,
+   * so an idea the opener never got is not shown as sealed. */
+  private participate(round: Round, signer: Signer, data: IdeationEvent, seed: Uint8Array, publish: Publish): void {
+    if (!isAnonymous(round)) { this.emit(signer, data, publish); return; }
+    const record = signer.sign(data);
+    if (round.open.author !== roomSigner(seed, this.engine.scope).author) {
+      const peer = this.routes.get(round.open.data.id);
+      if (!peer || !this.direct?.(peer, record)) {
+        throw new Error("The opener's browser can't be reached right now, so nothing was sent. Try again when they are back.");
+      }
+    }
+    if (!this.record(record)) throw new Error("This round no longer accepts that action.");
+  }
+
+  /** Signed routes for the anonymous rounds this identity opened and still runs. */
+  routesFor(seed: Uint8Array, peer: string): RoomRecord<IdeationRoute>[] {
+    const signer = roomSigner(seed, this.engine.scope);
+    return [...this.engine.rounds.values()]
+      .filter(r => isAnonymous(r) && r.open.author === signer.author && !r.close && !r.conflict)
+      .map(r => signer.sign<IdeationRoute>({ kind: "route", id: r.open.data.id, peer }));
+  }
+
+  /** Accept a route only from the peer it names, signed by the round's opener:
+   * a relayed copy cannot point the round's ideas at someone else. */
+  acceptRoute(value: unknown, from: string): boolean {
+    if (!verifyRoomRecord<IdeationRoute>(this.engine.scope, value)) return false;
+    const d = value.data;
+    if (!d || d.kind !== "route" || Object.keys(d).length !== ROUTE_FIELDS || d.peer !== from) return false;
+    const round = this.engine.rounds.get(d.id);
+    if (!round || !isAnonymous(round) || round.open.author !== value.author) return false;
+    this.routes.set(d.id, from);
+    return true;
   }
 
   private find(id?: string): Round | undefined {
@@ -128,7 +185,8 @@ export class IdeationCommand {
   view(id: string, seed: Uint8Array, now = Date.now()): IdeationView | null {
     const round = this.engine.rounds.get(id);
     if (!round) return null;
-    const me = roomSigner(seed, this.engine.scope).author;
+    const opener = round.open.author === roomSigner(seed, this.engine.scope).author;
+    const me = this.participant(round, seed).author;
     const phase = roundPhase(round, now);
     const local = this.secret(this.secretKey(id, me));
     const mine = !!local && !round.withdrawals.has(me);
@@ -139,7 +197,7 @@ export class IdeationCommand {
       id,
       question: round.open.data.question,
       phase,
-      opener: round.open.author === me,
+      opener,
       commits,
       ideas: [...new Set([...round.reveals.values()].map(r => r.data.text))],
       canCommit: phase === "commit" && !round.commits.has(me) && !round.withdrawals.has(me),
@@ -148,6 +206,7 @@ export class IdeationCommand {
       canWithdraw: mine && ["commit", "waiting", "reveal"].includes(phase),
       revealed: round.reveals.has(me),
       deadline: phase === "commit" ? round.open.data.commitBy : round.open.data.revealBy,
+      anonymous: isAnonymous(round),
     };
   }
 
@@ -170,15 +229,18 @@ export class IdeationCommand {
     try {
       this.advance(seed, publish, now);
       if (sub === "open") {
-        const [question = "", rawSeconds] = input.split("|", 2).map(s => s.trim());
-        const seconds = rawSeconds === undefined ? 120 : Number(rawSeconds);
-        if (!validIdea(question) || !Number.isInteger(seconds) || seconds < 10 || seconds > 1800) {
+        const [question = "", ...options] = input.split("|").map(s => s.trim());
+        const anonymous = options.some(o => /^anon(ymous)?$/i.test(o));
+        const timing = options.filter(o => o && !/^anon(ymous)?$/i.test(o));
+        const seconds = timing.length ? Number(timing[0]) : 120;
+        if (!validIdea(question) || timing.length > 1 || !Number.isInteger(seconds) || seconds < 10 || seconds > 1800) {
           throw new Error("Enter a question and 10–1800 seconds per phase.");
         }
         const trial = prediction === undefined ? null : prepareTrial(this.engine.scope, question, prediction.trim(), now);
         const nonce = trial?.nonce ?? randomHex(16);
         const id = roundId(this.engine.scope, signer.author, nonce);
-        const data: IdeationEvent = { kind: "open", id, nonce, question, commitBy: now + seconds * 1000, revealBy: now + seconds * 2000 };
+        const data: IdeationEvent = { kind: "open", id, nonce, question, commitBy: now + seconds * 1000, revealBy: now + seconds * 2000,
+          ...(anonymous ? { anonymous: true as const } : {}) };
         if (trial) {
           const opening = signer.sign(data);
           const key = this.key + "-trial-" + id;
@@ -201,6 +263,7 @@ export class IdeationCommand {
           publish(opening);
         } else this.emit(signer, data, publish);
         say(`Sealed ideation ${id} is open. Use /ideate commit ${id} <idea> to take part.`);
+        if (anonymous) say(ANONYMOUS_NOTICE);
         return;
       }
       if (!sub || sub === "help") { IDEATION_HELP.forEach(say); return; }
@@ -210,33 +273,37 @@ export class IdeationCommand {
       if (!round) throw new Error("No matching sealed round. Use /ideate open <question>.");
       const { id, question } = round.open.data;
       const phase = roundPhase(round, now);
-      const key = this.secretKey(id, signer.author);
+      const who = this.participant(round, seed);
+      const key = this.secretKey(id, who.author);
       switch (sub) {
         case "status":
           say(`${id} · ${phase} · ${question} · ${round.lock?.data.commits.length ?? round.commits.size} commits · ${round.reveals.size} reveals`);
           for (const reveal of round.reveals.values()) say(reveal.data.text);
           return;
         case "commit": {
-          if (phase !== "commit" || round.commits.has(signer.author) || round.withdrawals.has(signer.author)) throw new Error("You cannot commit to this round now.");
+          if (phase !== "commit" || round.commits.has(who.author) || round.withdrawals.has(who.author)) throw new Error("You cannot commit to this round now.");
           const text = (explicit ? rest.slice(1).join(" ") : input).trim();
           if (!validIdea(text)) throw new Error("Enter an idea of 1–512 UTF-8 bytes.");
           const secret = { text, nonce: randomHex(16) };
           this.storage.setItem(key, JSON.stringify(secret));
-          this.emit(signer, { kind: "commit", id, hash: ideaCommitment(this.engine.scope, id, signer.author, secret.nonce, text) }, publish);
-          say(`Idea sealed for ${id}. Keep this browser's storage to reveal it.`);
+          try {
+            this.participate(round, who, { kind: "commit", id, hash: ideaCommitment(this.engine.scope, id, who.author, secret.nonce, text) }, seed, publish);
+          } catch (e) { this.storage.removeItem(key); throw e; }
+          say(`Idea sealed for ${id}. Keep this browser's storage to reveal it.`
+            + (isAnonymous(round) ? " It will appear without your name." : ""));
           return;
         }
         case "reveal": {
           const secret = this.secret(key);
-          if (phase !== "reveal" || !secret || !lockedCommit(round, signer.author)) throw new Error("There is no accepted local idea to reveal in this phase.");
-          this.emit(signer, { kind: "reveal", id, ...secret }, publish);
+          if (phase !== "reveal" || !secret || !lockedCommit(round, who.author)) throw new Error("There is no accepted local idea to reveal in this phase.");
+          this.participate(round, who, { kind: "reveal", id, ...secret }, seed, publish);
           this.storage.removeItem(key);
           say(`Your idea was revealed in ${id}.`);
           return;
         }
         case "withdraw":
           if (!this.secret(key) || !["commit", "waiting", "reveal"].includes(phase)) throw new Error("There is no unpublished local idea to withdraw.");
-          this.emit(signer, { kind: "withdraw", id }, publish);
+          this.participate(round, who, { kind: "withdraw", id }, seed, publish);
           this.storage.removeItem(key);
           say(`Your unpublished idea was withdrawn from ${id}.`);
           return;

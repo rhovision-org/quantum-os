@@ -35,7 +35,7 @@ test('Council installers advertise only the supported version and verbs', () => 
   assert.doesNotMatch(ISSUE_RHO, /sealedSupported|commitmentsSupported/);
   for (const [program, version, probes] of [
     [installCouncilGroupProgram(), 'Group/5', ['exit']],
-    [installCouncilIssueProgram(), 'Issue/5', ['sealed', 'commitments', 'consent', 'consentPolicy', 'consentArgsPolicy', 'consentCombinedPolicy']],
+    [installCouncilIssueProgram(), 'Issue/5', ['sealed', 'secret', 'commitments', 'consent', 'consentPolicy', 'consentArgsPolicy', 'consentCombinedPolicy']],
   ]) {
     assert.ok(program.includes('("version", "' + version + '")'));
     assert.doesNotMatch(program, /HELPERS|VERBS|undefined/);
@@ -59,4 +59,32 @@ test('seal binds the signer and issue and blocks ordinary writes', () => {
 test('only active grants accept withdrawal or execution', () => {
   assert.ok(candidate.includes('["withdraw", "active", true, _]'));
   assert.ok(candidate.includes('["use", "active", _, true]'));
+});
+
+import { secretStartProgram, secretCommitProgram, secretPublishProgram, secretPostOf, splitCommitments } from '../../packages/browser/src/rgov-core.js';
+
+test('secret ballots exist only in Issue/5 and refuse open ballots and new options', () => {
+  assert.doesNotMatch(ISSUE_RHO, /councilSecret|secretSupported|secret ballot: commit instead/);
+  const dispatch = candidate.split('contract doSelf(')[1];
+  for (const verb of ['cast', 'addOption']) {
+    const body = dispatch.split('\n        ["' + verb + '",')[1].split('\n        }')[0];
+    assert.match(body, /\{"secret": _, \.\.\._\} => .*secret ballot: commit instead/);
+  }
+  assert.match(candidate, /i2.getOrElse\("secret", \{\}\) == \{\}/, 'an enrolled guest cannot cast an open ballot either');
+  assert.ok(candidate.includes('["publish", [kind /\\ String, payload /\\ String]]'));
+});
+
+test('secret ballot call sites validate before they reach the chain', () => {
+  const a = '1111' + 'a'.repeat(40), b = '1111' + 'b'.repeat(40);
+  assert.throws(() => secretStartProgram('rho:id:x', 'i', [a, a], 2), /distinct/);
+  assert.throws(() => secretStartProgram('rho:id:x', 'i', [a, b], 1), /t must/);
+  assert.match(secretStartProgram('rho:id:x', 'i', [a, b], 2), /"start", \[\[/);
+  assert.throws(() => secretCommitProgram('rho:id:x', 'i', ['zz']), /64-hex/);
+  const d = ['0'.repeat(64), 'f'.repeat(64)];
+  assert.deepEqual(splitCommitments(secretCommitProgram('rho:id:x', 'i', d).match(/"([0-9a-f]{128})"/)[1]), d);
+  const post = { sums: ['1a', '2b'], note: 'a "quoted" \\ value' };
+  const prog = secretPublishProgram('rho:id:x', 'i', 'sums', post);
+  const b64 = prog.match(/"sums", "([A-Za-z0-9+/=]+)"/)[1];
+  assert.deepEqual(secretPostOf(b64), post, 'a quote or backslash survives the trip');
+  assert.throws(() => secretPublishProgram('rho:id:x', 'i', 'other', 'x'), /kind/);
 });

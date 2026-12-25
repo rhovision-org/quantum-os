@@ -259,6 +259,7 @@ issue, and a design document says so in its first lines:
 | Design | Doc | Issue |
 |---|---|---|
 | Cooperative intelligence — approved direction, priorities and release gates | [docs/cooperative-intelligence.md](docs/cooperative-intelligence.md) | [#388](https://github.com/rhovision-org/quantum-os/issues/388) · [#387](https://github.com/rhovision-org/quantum-os/issues/387) |
+| Secret ballots for groups — secret-shared tally (core and opt-in Issue/5 round built; private delivery and UI to come) | [docs/secret-ballots.md](docs/secret-ballots.md) | [#504](https://github.com/rhovision-org/quantum-os/issues/504) |
 | Factorial experiments for cooperative intelligence | [docs/factorial-experiments.md](docs/factorial-experiments.md) | [#390](https://github.com/rhovision-org/quantum-os/issues/390) · [#322](https://github.com/rhovision-org/quantum-os/pull/322) |
 | QOS/1 — QuantumOS as a full operating system (kernel ABI, scheduler, VFS, shell, devices) | [docs/os-roadmap.md](docs/os-roadmap.md) · [docs/os-abi.md](docs/os-abi.md) | [#276](https://github.com/rhovision-org/quantum-os/issues/276) |
 | Libraries of audio and video built in a room | [Media_Libraries.md](Media_Libraries.md) | [#99](https://github.com/rhovision-org/quantum-os/issues/99) |
@@ -294,7 +295,7 @@ collective is what forms between members who stay themselves. **Trust is built, 
 | [rholo](https://github.com/rhovision-org/rholo) | [rholo.org](https://rholo.org) | **The record**: the chain node that keeps what a group decides when it has to last. Opt-in; rooms work without it |
 | [BYOID](https://github.com/rhovision-org/BYOID) | [rhovision-org.github.io/BYOID](https://rhovision-org.github.io/BYOID/) | **Your identity**, owned by you and carried into every room, group and app |
 | [rhobuilder](https://github.com/rhovision-org/rhobuilder) | [rhovision-org.github.io/rhobuilder](https://rhovision-org.github.io/rhobuilder/) | **Your group's apps**: design the new part of a rholo app and reuse what already exists |
-| [visual-rhobuilder](https://github.com/rhovision-org/visual-rhobuilder) | [rhovision-org.github.io/visual-rhobuilder](https://rhovision-org.github.io/visual-rhobuilder/) | **See an app design** and its races before anything is deployed, with no wallet |
+| [visual-rhobuilder](https://github.com/rhovision-org/visual-rhobuilder) | [visual.rholo.org](https://visual.rholo.org/) | **See an app design** and its races before anything is deployed, with no wallet |
 | [r-gen](https://github.com/rhovision-org/r-gen) | [rhovision-org.github.io/r-gen](https://rhovision-org.github.io/r-gen/) | **Work a community judges together**: claims, validations and provenance (CoEngineers and Ingenesist) |
 | [rhovision-org.github.io](https://github.com/rhovision-org/rhovision-org.github.io) | [rhovision-org.github.io](https://rhovision-org.github.io/) | **Rholang documentation**, the language the collective's contracts are written in |
 | [jimscarver.github.io](https://github.com/jimscarver/jimscarver.github.io) | [jimscarver.com](https://jimscarver.com/) | **Jim's site.** Talk to Jimbot, the first bot, at [jimscarver.com/talk](https://jimscarver.com/talk/) |

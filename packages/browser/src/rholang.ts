@@ -51,14 +51,14 @@ export interface NodeConfig {
 const CONFIG_KEY = "qos-rnode-config";
 
 export const DEFAULT_CONFIG: NodeConfig = {
-  // The **rholang playground** — a public, single-node dev chain that proposes
-  // on every deploy, so /rholang works out of the box from the https
-  // deployment (no mixed-content block, no local rnode to run). Deliberately
-  // NOT `testnet.rhobot.net`: that is a separate, multi-validator chain that
-  // only produces a block when a deploy arrives, and it is not the place to
-  // learn on. `/rholang rnode <url>` points at either, or at your own — e.g.
+  // The **public rholo testnet** — a multi-validator chain, so what a room
+  // records there sits on the same network trial groups use, not on a dev
+  // node. It produces a block when a deploy arrives, and its faucet is the one
+  // r-wallet uses. The rholang playground (https://rnodeapi.rhobot.net, a
+  // single-node dev chain with its own faucet) is still one
+  // `/rholang rnode <url>` away, as is your own, e.g.
   // http://127.0.0.1:40403 for a localnet.
-  url: "https://rnodeapi.rhobot.net",
+  url: "https://testnet.rhobot.net",
   // No default: the shard a deploy must name is whatever `/api/status` reports, because the
   // chain owns that name (`/root`, `/testnet`, `/playground`, …) and a deploy whose `shardId`
   // differs is refused by the node. `shardIdFor` below is the one place that decides.

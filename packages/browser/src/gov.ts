@@ -55,7 +55,201 @@ export interface ChainRefs {
 // only by the same anchor — the lemma squatting rule).
 export interface VaultRecord { handle: string; anchor: string; blob: string; at: number }
 export interface Delegation { delegate: string; at: number; fromAdmission?: string; toAdmission?: string }
-export interface Issue { id: string; title: string; by: string; at: number; status: IssueStatus; pollId?: string }
+export interface Issue {
+  id: string; title: string; by: string; at: number; status: IssueStatus; pollId?: string;
+  /** A vote on one of the group's own rules (#484): its winner, once closed, is the rule. */
+  rule?: RuleIssueKind;
+  /** A question asking the group to rate something (#484 step 5). Once its vote
+   *  closes, the weighted median of the ballots is the group's rating. */
+  subject?: RatedSubject;
+  /** How its rating is worked out; absent = the weighted median (questions from before the choice). */
+  ratingMethod?: RatingMethod;
+}
+
+/** What a group is asked to rate — the same shape as trust-view.ts's Subject. */
+export interface RatedSubject { kind: "person" | "file" | "group" | "claim"; id: string; label: string }
+
+export function isRatedSubject(v: unknown): v is RatedSubject {
+  const o = v as RatedSubject | null;
+  return !!o && typeof o === "object" && ["person", "file", "group", "claim"].includes(o.kind) &&
+    typeof o.id === "string" && o.id.length > 0 && o.id.length <= 200 &&
+    typeof o.label === "string" && o.label.length <= 200;
+}
+
+/** The fixed options of a group rating, so every peer reads a ballot the same way. */
+export const RATING_OPTIONS = ["1 star", "2 stars", "3 stars", "4 stars", "5 stars"] as const;
+
+export function ratingOptionValue(text: string): number | null {
+  const i = RATING_OPTIONS.findIndex((o) => o === text.trim().toLowerCase());
+  return i < 0 ? null : i + 1;
+}
+
+/**
+ * How a group's rating is worked out (#484). Chosen by whoever asks, recorded
+ * on the question, so each closed rating keeps the method it closed with and
+ * trials can compare them.
+ * - `rms` (default, Jim 2026-12-25): the weighted root mean square,
+ *   sqrt(Σ w·r² / Σ w). It leans toward the higher ratings, so a few strong
+ *   ratings are not drowned out by many low ones, without letting one rater
+ *   set the result the way the maximum does. For an rms question the app
+ *   freezes w = Σ (1 + trust)² over the members a voter carries, so the count
+ *   of low-trust raters matters little while a zero-trust rater still counts.
+ * - `median`: the weighted median, robust to extremes (what #505 shipped).
+ * - `max`: the highest rating anyone with weight gave.
+ */
+export type RatingMethod = "rms" | "median" | "max";
+export const RATING_METHODS: readonly RatingMethod[] = ["rms", "median", "max"];
+export function isRatingMethod(v: unknown): v is RatingMethod {
+  return v === "rms" || v === "median" || v === "max";
+}
+
+export interface GroupRating { value: number; voters: number; weight: number; method: RatingMethod; min: number; max: number }
+
+/**
+ * The group's rating from a closed vote. A ballot's value is the median of the
+ * stars it chose; its weight w is the voter's frozen group weight, which already
+ * carries the votes assigned to them and, where the group counts by trust,
+ * 1 + their trust level (so a zero-trust member still counts, as Jim chose).
+ * Rows are summed in voter order and the result rounded to one decimal, so
+ * every browser recounts the same number. Null when nobody with weight voted.
+ */
+export function groupRating(
+  poll: { options: Array<{ id: string; text: string }>; ballots: Record<string, string[]> },
+  weights: Record<string, number>,
+  method: RatingMethod = "rms",
+): GroupRating | null {
+  const byId = new Map(poll.options.map((o) => [o.id, ratingOptionValue(o.text)]));
+  const rows: Array<{ v: number; w: number }> = [];
+  for (const voter of Object.keys(poll.ballots).sort()) {
+    const w = weights[voter] ?? 0;
+    const vals = poll.ballots[voter].map((id) => byId.get(id)).filter((v): v is number => typeof v === "number").sort((a, b) => a - b);
+    if (!(w > 0) || !vals.length) continue;
+    rows.push({ v: vals[Math.floor((vals.length - 1) / 2)], w });
+  }
+  if (!rows.length) return null;
+  const total = rows.reduce((t, r) => t + r.w, 0);
+  const lo = Math.min(...rows.map((r) => r.v)), hi = Math.max(...rows.map((r) => r.v));
+  let value: number;
+  if (method === "max") value = hi;
+  else if (method === "median") {
+    const sorted = [...rows].sort((a, b) => a.v - b.v);
+    let run = 0; value = sorted[sorted.length - 1].v;
+    for (const r of sorted) { run += r.w; if (run * 2 >= total) { value = r.v; break; } }
+  } else value = Math.sqrt(rows.reduce((t, r) => t + r.w * r.v * r.v, 0) / total);
+  return { value: Math.round(value * 10) / 10, voters: rows.length, weight: total, method, min: lo, max: hi };
+}
+
+/**
+ * How a group's votes count. `equal` is one member, one vote; `trust` is
+ * `1 + trust level`. `at` orders changes (latest wins on sync); `at === 0`
+ * marks a default this browser filled in for a group that recorded none —
+ * the group has not decided, and an admin is asked to confirm it.
+ */
+export type VoteWeightRule = "equal" | "trust";
+export interface VoteWeights { rule: VoteWeightRule; at: number; byIssue?: string }
+
+export function isVoteWeights(v: unknown): v is VoteWeights {
+  const o = v as VoteWeights | null;
+  return !!o && typeof o === "object" && (o.rule === "equal" || o.rule === "trust") &&
+    typeof o.at === "number" && Number.isFinite(o.at) && o.at >= 0 &&
+    (o.byIssue === undefined || typeof o.byIssue === "string");
+}
+
+/**
+ * Who may change how a group's votes count (#484, Jim 2026-12-24: "the group
+ * chooses which"). `admin` (the default): an admin records it, or a group vote
+ * does. `vote`: only a closed group vote on the rule changes it — no single
+ * person can. An admin may move a group to `vote`; only a vote moves it back.
+ */
+export type RuleChangeMode = "admin" | "vote";
+export interface RuleChange { mode: RuleChangeMode; at: number; byIssue?: string }
+export type RuleIssueKind = "weights" | "change";
+
+export function isRuleChange(v: unknown): v is RuleChange {
+  const o = v as RuleChange | null;
+  return !!o && typeof o === "object" && (o.mode === "admin" || o.mode === "vote") &&
+    typeof o.at === "number" && Number.isFinite(o.at) && o.at > 0 &&
+    (o.byIssue === undefined || typeof o.byIssue === "string");
+}
+
+export function ruleChangeMode(g: Group): RuleChangeMode {
+  return isRuleChange(g.ruleChange) ? g.ruleChange.mode : "admin";
+}
+
+/** The fixed question and options of a vote on a rule, so every peer reads its winner the same way. */
+export const RULE_ISSUES: Record<RuleIssueKind, { title: string; options: Record<string, string> }> = {
+  weights: { title: "How should this group's votes count?", options: { equal: "One member, one vote", trust: "Weighted by trust" } },
+  change: { title: "Who may change how this group's votes count?", options: { admin: "An admin records it", vote: "Only a group vote changes it" } },
+};
+
+/** The rule value an option's text stands for, or null. */
+export function ruleValueOf(kind: RuleIssueKind, optionText: string): string | null {
+  const t = optionText.trim().toLowerCase();
+  for (const [value, label] of Object.entries(RULE_ISSUES[kind].options)) if (label.toLowerCase() === t) return value;
+  return null;
+}
+
+/**
+ * May a change to one of the group's rules be taken? `decidedBy` is what the
+ * vote named by `byIssue` decided (its single winner's value), or null when
+ * there is no such closed vote of that kind. A vote always counts; an admin's
+ * word counts only while the group lets an admin record the rule, and never
+ * to take the group back from `vote` to `admin`.
+ */
+export function mayChangeRule(
+  g: Group, kind: RuleIssueKind, value: string,
+  by: { admin: boolean; decidedBy: string | null },
+): boolean {
+  if (by.decidedBy !== null) return by.decidedBy === value;
+  if (!by.admin) return false;
+  if (ruleChangeMode(g) === "vote") return false;
+  return kind === "weights" || value === "vote" || value === "admin";
+}
+
+/** Take an incoming change of who may set the rule if it is newer. Returns true if changed. */
+export function mergeRuleChange(g: Group, incoming: unknown): boolean {
+  if (!isRuleChange(incoming)) return false;
+  const cur = g.ruleChange;
+  if (isRuleChange(cur) && incoming.at <= cur.at) return false;
+  g.ruleChange = { mode: incoming.mode, at: incoming.at, ...(incoming.byIssue ? { byIssue: incoming.byIssue } : {}) };
+  return true;
+}
+
+export function groupHasRatings(g: Group): boolean {
+  return !!g.trustRatings &&
+    Object.values(g.trustRatings).some((row) => row && Object.keys(row).length > 0);
+}
+
+/**
+ * The rule in force, and whether the group recorded it. A group with no rule
+ * counts one member, one vote — except a group from before #484 that already
+ * holds ratings, which keeps counting by trust (the rule it had) until an
+ * admin confirms one, so no running group's count changes under it.
+ */
+export function voteWeightRule(g: Group): { rule: VoteWeightRule; decided: boolean } {
+  if (isVoteWeights(g.voteWeights)) return { rule: g.voteWeights.rule, decided: g.voteWeights.at > 0 };
+  return { rule: groupHasRatings(g) ? "trust" : "equal", decided: false };
+}
+
+/**
+ * Pin the rule a group with none is counting by, as an undecided default
+ * (`at: 0`). Run when a group is first seen, so a rating that arrives later
+ * cannot switch it from one vote each to trust-weighted. Returns true if set.
+ */
+export function pinVoteWeights(g: Group): boolean {
+  if (isVoteWeights(g.voteWeights)) return false;
+  g.voteWeights = { rule: voteWeightRule(g).rule, at: 0 };
+  return true;
+}
+
+/** Take an incoming rule if it is newer than the one held. Returns true if changed. */
+export function mergeVoteWeights(g: Group, incoming: unknown): boolean {
+  if (!isVoteWeights(incoming)) return false;
+  const cur = g.voteWeights;
+  if (isVoteWeights(cur) && incoming.at <= cur.at) return false;
+  g.voteWeights = { rule: incoming.rule, at: incoming.at, ...(incoming.byIssue ? { byIssue: incoming.byIssue } : {}) };
+  return true;
+}
 
 export interface Group {
   id: string;
@@ -82,6 +276,12 @@ export interface Group {
   // level they staked. Self-signed. This makes conferring trust a stake, not a
   // free action — accountability for assigning undeserved trust.
   censures?: Record<string, Record<string, number>>;
+  // How the group's votes count (quantum-os#484 step 1). Ratings are opinions
+  // and never change the count by themselves: a vote is weighted by trust only
+  // when the group has recorded the "trust" rule. See VoteWeights.
+  voteWeights?: VoteWeights;
+  /** Who may change `voteWeights`; absent = an admin may. See RuleChange. */
+  ruleChange?: RuleChange;
   // Optional `/note` currencies the group uses: a treasury (group funds) and a
   // kudos (reputation) currency. The admin declares them; balances are bearer
   // notes held privately by each member.
@@ -339,19 +539,30 @@ export function discreditedMembers(g: Group): string[] {
   );
 }
 
-// Per-member base voting weight for resolveWeights: `1 + trustLevel(m)`. With NO
-// ratings anywhere the group is flat (weight 1 each) — trust weighting is opt-in
-// and backward-compatible; once any rating exists the admin-rooted hierarchy
-// (trustLevels) applies and admins carry the root weight `1 + TRUST_MAX`.
+// Per-member base voting weight for resolveWeights. One member, one vote
+// (weight 1 each) unless the group's rule is "trust" (voteWeightRule), and then
+// `1 + trustLevel(m)`: the admin-rooted hierarchy (trustLevels) applies and
+// admins carry the root weight `1 + TRUST_MAX`. A rating alone never changes
+// the count (#484): the group's rule does.
 export function trustWeightsFor(g: Group): Record<string, number> {
   const ids = Object.keys(g.members);
   const out: Record<string, number> = {};
-  const hasRatings = !!g.trustRatings &&
-    Object.values(g.trustRatings).some((row) => row && Object.keys(row).length > 0);
-  if (!hasRatings) { for (const m of ids) out[m] = 1; return out; }
+  if (voteWeightRule(g).rule !== "trust" || !groupHasRatings(g)) { for (const m of ids) out[m] = 1; return out; }
   const level = trustLevels(g);
   for (const m of ids) out[m] = 1 + (level[m] ?? 0);
   return out;
+}
+
+/**
+ * How a closed vote's weights were counted (#484), for its record: "trust" when
+ * the group counts by trust ratings, else "assigned" when any member's vote
+ * flowed to someone else, else "democratic" (one member, one vote, cast
+ * directly). Trust wins the label when both apply: it is the rule.
+ */
+export function countedByFor(g: Group, res: WeightResolution): "democratic" | "trust" | "assigned" {
+  if (Object.values(trustWeightsFor(g)).some((w) => w !== 1)) return "trust";
+  if (Object.entries(res.flow).some(([m, d]) => m !== d)) return "assigned";
+  return "democratic";
 }
 
 /** Members (excluding self) whose vote flowed to `voter`, for a "self + A + B" readout. */

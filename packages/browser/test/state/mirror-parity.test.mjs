@@ -231,6 +231,8 @@ await runner.test("parity: rholang deploy encoding, signing, address derivation,
   };
   assertEqual([...browserRho.encodeDeployData(deploy)], [...nodeRho.encodeDeployData(deploy)]);
   assertEqual(browserRho.signDeployData(deploy, secret), nodeRho.signDeployData(deploy, secret));
+  const genesis = "ab".repeat(32);
+  assertEqual(browserRho.signDeployData(deploy, secret, genesis), nodeRho.signDeployData(deploy, secret, genesis));
   for (const body of [
     "Nil",
     "new x in { x!(1) }",

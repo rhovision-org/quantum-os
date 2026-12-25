@@ -24,7 +24,7 @@ import { executeRhoProcessAsync, countRhoProcessCommands, type RhoFlatProcess } 
 import { formatRhoQuProcess, openRhoQuPackageUI } from "./rhoqu-package-ui.js";
 import { allowsRhoQuCommand, rhoquCommandProducesId } from "./rhoqu-dispatch.js";
 import { tally, liveCounts, summarizeWinners, decisionFor, optionId, sortedOptions,
-         tallyApproval, type Poll, type PollMethod, type PollOption } from "./polls.js";
+         tallyApproval, isCountedBy, resultsHiddenFor, type CountedBy, type Poll, type PollMethod, type PollOption } from "./polls.js";
 import { PollStore } from "./state/owners/poll-store.js";
 import { loadNoteLedger, saveNoteLedger,
          type NoteLedgerState } from "./state/persist/note-ledger.js";
@@ -41,7 +41,9 @@ import { projectPollCard, projectPollListLine, projectPollSidebar } from "./ui/p
 import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from "./lemma-parse.js";
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
-         rekeyMember, memberKeyFor, type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
+         rekeyMember, memberKeyFor, countedByFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
+         ruleChangeMode, mayChangeRule, mergeRuleChange, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
+         type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
          readProgram, grantProgram } from "./locker.js";
@@ -49,6 +51,7 @@ import { installProgram, registerProgram, bindProgram, resolveProgram,
 // the locker's, so rgov-core's call-site builders come in under a namespace.
 import * as rgov from "./rgov-core.js";
 import { firstValue, errorOf, postsOf, infoOf, channelIdFrom, validName, channelLabel, authorLabel, answerError, policyFrom, cursorKey, cursorsIn, type ChannelVerb, type CursorScope } from "./chain-channel.js";
+import { recountProgram, readRecount, compareRecount } from "./chain-recount.js";
 import { parseDefinition, parseInvocation, expandCommand, expandCallSites,
          formatDefinition, findMacros, bodyKind, MacroError,
          MACRO_NAME_RE, MAX_BODY } from "./macro-lang.js";
@@ -61,6 +64,8 @@ import { personalCommitmentControls } from "./issue-commitment.js";
 import { successSnapshot, renderSuccessPanel } from "./success-panel.js";
 import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes, OWNER_TASK_MAX_TEXT, ownerTaskBytes } from "./agent-role-wire.mjs";
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
+import { RatingStore, HeardStore, viewOf, viewLine, heardFrom, subjectFrom, subjectKey, RATING_MAX,
+         type Subject, type HeardRating } from "./trust-view.js";
 import { projectCharterInput, projectLegacySuccessCharterBody, type SuccessCharter } from "./success-charter.js";
 import { buildQosCharterV2, encodeQosCharterReferenceV2 } from "./charter-v2-consumer.js";
 import { parseCharterV2PreviewRule, CHARTER_V2_PREVIEW_USAGE } from "./charter-v2-preview.js";
@@ -80,9 +85,10 @@ import { applyAppearanceToDocument,
          type AppearanceState } from "./appearance.js";
 import { SettingsPreferences, type SettingsCommitResult } from "./state/owners/settings-preferences.js";
 import { mountSettings, type SettingsHandle } from "./settings.js";
-import { IdeationCommand } from "./ideation-command.js";
+import { ANONYMOUS_NOTICE, IdeationCommand } from "./ideation-command.js";
 import { utcDay } from "./decision-review.js";
 import { missingCards, submitDraft } from "./decide-cards.js";
+import { pollSource, proposalOpened, stepLine, type ClosedRound, type DecideStep } from "./decide-path.js";
 import { DeliberationEvidence } from "./deliberation-evidence.js";
 import { RoomConsent, type ConsentEvent } from "./room-consent.js";
 import { ideationScope } from "./sealed-ideation.js";
@@ -125,6 +131,8 @@ import { checkRoomName, slugify, findRoomBySlug, parseRoomHash, buildRoomHash,
          nameFromInvite, tierFromInvite, presetFromInvite, INVITE_PRESET_PARAM, INVITE_FORECAST_PARAM,
          forecastFromInvite, parseForecastMode, readRoomPreset, chooseOpeningForecast,
          type ForecastMode, type RoomPresetChoice, type RoomPreset, ROOM_NAME_MAX } from "./room-names.js";
+import { decodeSetup, describeSetup, looksLikeSetup, setupLink, windowLabel, validWindow,
+         DEFAULT_WINDOW, WINDOW_CHOICES, SETUP_PARAM, type RoomSetup } from "./room-setup.js";
 
 // ---------------------------------------------------------------------------
 // Room ID from URL hash: #/slug?room=cap:..., #room=cap:... (legacy), or a
@@ -256,7 +264,7 @@ function forecastModeFor(roomId: string): ForecastMode {
 
 /** A local opener preference; not a signed rule or a peer admission gate. */
 function setRoomForecast(roomId: string, forecast: ForecastMode): boolean {
-  roomPresets.set(roomId, { preset: "decide", forecast });
+  roomPresets.set(roomId, { ...roomPresets.get(roomId), preset: "decide", forecast });
   return saveRoomPresets();
 }
 
@@ -293,6 +301,298 @@ function adoptInvitePreset(roomId: string, href: string): string | null {
 
 function suggestedTierFor(roomId: string): Tier | null {
   return roomTierSuggestions.get(roomId) ?? null;
+}
+
+/** How long an objection window this browser opens for a proposal in this room. */
+function objectionWindowFor(roomId: string): number {
+  return roomPresets.get(roomId)?.objectionSeconds ?? DEFAULT_WINDOW;
+}
+
+// ---------------------------------------------------------------------------
+// Room setups (room-setup.ts): how a room decides, as a link others can reuse
+// ---------------------------------------------------------------------------
+
+/** This room's setup, read from the preferences it is made of. */
+function setupOf(roomId: string): RoomSetup {
+  const out: RoomSetup = {};
+  const name = roomNames.get(roomId);
+  if (name) out.name = name;
+  const tier = suggestedTierFor(roomId);
+  if (tier) out.tier = tier;
+  const preset = roomPresets.get(roomId);
+  out.decide = !!preset;
+  if (preset?.forecast) out.forecast = preset.forecast;
+  if (preset?.objectionSeconds) out.objectionSeconds = preset.objectionSeconds;
+  return out;
+}
+
+/**
+ * Apply a setup to a room this browser has. Only local preferences change:
+ * the Experience the room suggests, whether it opens on Decide together, and
+ * the defaults for rounds this browser opens. The name is left alone (rename
+ * is its own act). Returns true when the room has just become Decide together.
+ */
+function applySetupTo(roomId: string, setup: RoomSetup): boolean {
+  if (setup.tier) roomTierSuggestions.set(roomId, setup.tier);
+  else roomTierSuggestions.delete(roomId);
+  saveRoomTierSuggestions();
+  const wasDecide = roomPresets.has(roomId);
+  if (setup.decide) {
+    const choice: RoomPresetChoice = { preset: "decide" };
+    if (setup.forecast && setup.forecast !== "off") choice.forecast = setup.forecast;
+    if (setup.objectionSeconds && setup.objectionSeconds !== DEFAULT_WINDOW) choice.objectionSeconds = setup.objectionSeconds;
+    roomPresets.set(roomId, choice);
+  } else {
+    roomPresets.delete(roomId);
+  }
+  saveRoomPresets();
+  if (roomId === activeRoom?.roomId) updateShareLink();
+  return !!setup.decide && !wasDecide;
+}
+
+function roomSetupLink(setup: RoomSetup): string {
+  return setupLink(`${window.location.origin}${window.location.pathname}`, setup);
+}
+
+const SETUP_NOTE = "These are your own preferences for this room. They don't change anyone else's rules: "
+  + "people who join are offered the Experience, and the objection window is written into each round you open, where everyone can see it.";
+
+type SetupDialogMode =
+  | { kind: "edit"; roomId: string }
+  | { kind: "new"; setup: RoomSetup; dropped: string[] };
+
+/**
+ * The Room setup dialog: every choice a decision room has, as controls, so a
+ * setup can be changed without a command. Editing saves to this room; "new"
+ * (a pasted or opened setup link) creates a fresh room with whatever the form
+ * says when Create is pressed. Copy setup link shares the form as it stands.
+ */
+function roomSetupDialog(mode: SetupDialogMode): void {
+  const initial = mode.kind === "edit" ? setupOf(mode.roomId) : mode.setup;
+  const overlay = document.createElement("div");
+  overlay.className = "room-name-overlay";
+  const card = document.createElement("div");
+  card.className = "room-name-card room-setup-card";
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-modal", "true");
+  card.setAttribute("aria-label", "Room setup");
+  const title = document.createElement("div");
+  title.className = "room-name-title";
+  title.textContent = mode.kind === "edit"
+    ? `Room setup — ${roomDisplayName(mode.roomId)}`
+    : "New room from a shared setup";
+  card.appendChild(title);
+
+  const field = (labelText: string, control: HTMLElement, id: string): HTMLElement => {
+    const wrap = document.createElement("div");
+    wrap.className = "room-setup-field";
+    const lab = document.createElement("label");
+    lab.className = "room-name-label";
+    lab.textContent = labelText;
+    lab.htmlFor = control.id = id;
+    wrap.append(lab, control);
+    card.appendChild(wrap);
+    return wrap;
+  };
+  const select = (options: Array<[string, string]>): HTMLSelectElement => {
+    const el = document.createElement("select");
+    el.className = "room-name-input";
+    for (const [value, text] of options) {
+      const o = document.createElement("option");
+      o.value = value; o.textContent = text;
+      el.appendChild(o);
+    }
+    return el;
+  };
+
+  let nameInput: HTMLInputElement | null = null;
+  if (mode.kind === "new") {
+    nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "room-name-input";
+    nameInput.maxLength = ROOM_NAME_MAX + 20;
+    nameInput.autocomplete = "off";
+    nameInput.spellcheck = false;
+    const wanted = initial.name ?? "";
+    const check = wanted ? checkRoomName(wanted, roomNames) : null;
+    nameInput.value = check ? (check.ok ? check.name : (check.suggestion ?? "")) : "";
+    nameInput.placeholder = "e.g. Design review";
+    field("Room name", nameInput, "room-setup-name");
+  }
+  const tierSel = select([["", "Let each person choose"], ["simple", "Simple"], ["advanced", "Advanced"], ["expert", "Expert"]]);
+  tierSel.value = initial.tier ?? "";
+  field("Experience suggested to people who join", tierSel, "room-setup-tier");
+
+  const decideWrap = document.createElement("label");
+  decideWrap.className = "room-setup-check";
+  const decideBox = document.createElement("input");
+  decideBox.type = "checkbox";
+  decideBox.id = "room-setup-decide";
+  decideBox.checked = !!initial.decide;
+  decideWrap.append(decideBox, document.createTextNode(" Open on Decide together (ideas → vote → objections → record)"));
+  card.appendChild(decideWrap);
+
+  const forecastSel = select([["off", "Don't ask for a prediction"], ["ask", "Ask for a private prediction"], ["required", "Require a private prediction"]]);
+  forecastSel.value = initial.forecast ?? "off";
+  field("When you open a round", forecastSel, "room-setup-forecast");
+
+  const windowSel = select(WINDOW_CHOICES.map((c) => [String(c.seconds), c.label]));
+  const startWindow = initial.objectionSeconds ?? DEFAULT_WINDOW;
+  if (!WINDOW_CHOICES.some((c) => c.seconds === startWindow)) {
+    const o = document.createElement("option");
+    o.value = String(startWindow); o.textContent = windowLabel(startWindow);
+    windowSel.appendChild(o);
+  }
+  windowSel.value = String(startWindow);
+  field("Objection window for proposals", windowSel, "room-setup-window");
+
+  const pasteInput = document.createElement("input");
+  pasteInput.type = "text";
+  pasteInput.className = "room-name-input";
+  pasteInput.placeholder = "paste a setup link to fill in the choices above";
+  pasteInput.autocomplete = "off";
+  pasteInput.spellcheck = false;
+  field("Start from someone else's setup (optional)", pasteInput, "room-setup-paste");
+
+  const note = document.createElement("div");
+  note.className = "room-name-preview room-setup-note";
+  note.textContent = SETUP_NOTE;
+  card.appendChild(note);
+  const err = document.createElement("div");
+  err.className = "room-name-error";
+  err.setAttribute("role", "alert");
+  if (mode.kind === "new" && mode.dropped.length) {
+    err.textContent = `Some parts of the setup were not understood and were left out (${mode.dropped.join(", ")}). Reload to get the newest build if that looks wrong.`;
+  }
+  card.appendChild(err);
+
+  const row = document.createElement("div");
+  row.className = "room-name-row";
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "room-name-cancel room-setup-copy";
+  copyBtn.textContent = "🔗 Copy setup link";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "room-name-cancel";
+  cancel.textContent = "Cancel";
+  const ok = document.createElement("button");
+  ok.type = "button";
+  ok.className = "room-name-ok";
+  ok.textContent = mode.kind === "edit" ? "Save" : "Create room";
+  row.append(copyBtn, cancel, ok);
+  card.appendChild(row);
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+
+  const readForm = (): RoomSetup => {
+    const s: RoomSetup = {};
+    const name = mode.kind === "edit" ? roomNames.get(mode.roomId) : nameInput?.value.trim();
+    if (name) s.name = name;
+    if (tierSel.value) s.tier = tierSel.value as RoomSetup["tier"];
+    s.decide = decideBox.checked;
+    if (s.decide) {
+      if (forecastSel.value !== "off") s.forecast = forecastSel.value as RoomSetup["forecast"];
+      const w = Number(windowSel.value);
+      if (validWindow(w) && w !== DEFAULT_WINDOW) s.objectionSeconds = w;
+    }
+    return s;
+  };
+  const fill = (s: RoomSetup): void => {
+    tierSel.value = s.tier ?? "";
+    decideBox.checked = !!s.decide;
+    forecastSel.value = s.forecast ?? "off";
+    const w = String(s.objectionSeconds ?? DEFAULT_WINDOW);
+    if (![...windowSel.options].some((o) => o.value === w)) {
+      const o = document.createElement("option");
+      o.value = w; o.textContent = windowLabel(Number(w));
+      windowSel.appendChild(o);
+    }
+    windowSel.value = w;
+    if (nameInput && !nameInput.value.trim() && s.name) {
+      const c = checkRoomName(s.name, roomNames);
+      nameInput.value = c.ok ? c.name : (c.suggestion ?? "");
+    }
+    sync();
+  };
+  const sync = (): void => {
+    // A prediction and a window only mean something in a Decide-together room.
+    forecastSel.disabled = windowSel.disabled = !decideBox.checked;
+    if (nameInput) {
+      const c = checkRoomName(nameInput.value, roomNames);
+      ok.disabled = !c.ok;
+      if (!c.ok && nameInput.value.trim()) err.textContent = c.error + (c.suggestion ? ` Try “${c.suggestion}”.` : "");
+    }
+  };
+
+  let done = false;
+  const close = (): void => {
+    if (done) return;
+    done = true;
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+  };
+  const submit = (): void => {
+    const setup = readForm();
+    if (mode.kind === "edit") {
+      const became = applySetupTo(mode.roomId, setup);
+      close();
+      addMessage("", "room setup saved: " + describeSetup(setup).filter((l) => !l.startsWith("Name:")).join(" · "), "system");
+      if (became) addMessage("", DECIDE_WELCOME, "system");
+      return;
+    }
+    const check = checkRoomName(nameInput?.value ?? "", roomNames);
+    if (!check.ok) { err.textContent = check.error; nameInput?.focus(); return; }
+    close();
+    const roomId = createNamedRoom(check.name);
+    const became = applySetupTo(roomId, setup);
+    addMessage("", `created room “${check.name}” from a shared setup: `
+      + describeSetup(setup).filter((l) => !l.startsWith("Name:")).join(" · ")
+      + ". Change it any time from + ROOM → Room setup…, and Copy invite link to bring people in.", "system");
+    if (became) addMessage("", DECIDE_WELCOME, "system");
+  };
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key === "Enter" && e.target !== pasteInput) { e.preventDefault(); if (!ok.disabled) submit(); }
+  };
+  document.addEventListener("keydown", onKey, true);
+  decideBox.addEventListener("change", sync);
+  nameInput?.addEventListener("input", () => { err.textContent = ""; sync(); });
+  const loadPasted = (): void => {
+    const text = pasteInput.value.trim();
+    if (!text) return;
+    const d = decodeSetup(text);
+    if (!d.ok) { err.textContent = d.error; return; }
+    err.textContent = d.dropped.length ? `Left out what this build doesn't understand: ${d.dropped.join(", ")}.` : "";
+    fill(d.setup);
+    note.textContent = "Filled in from the pasted setup. Change anything, then " + (mode.kind === "edit" ? "Save." : "Create room.");
+  };
+  pasteInput.addEventListener("input", loadPasted);
+  pasteInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); loadPasted(); } });
+  copyBtn.addEventListener("click", () => {
+    const url = roomSetupLink(readForm());
+    void writeClipboard(url).then((copied) => {
+      if (copied) {
+        copyBtn.textContent = "✓ Copied — it holds no room key";
+        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = "🔗 Copy setup link"; }, 2000);
+      } else {
+        err.textContent = "Copy was refused here. Select and copy this link: " + url;
+      }
+    });
+  });
+  cancel.addEventListener("click", close);
+  ok.addEventListener("click", submit);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  sync();
+  setTimeout(() => { (nameInput ?? tierSel).focus(); }, 0);
+}
+
+/** A setup link or code arrived (pasted, typed or opened): offer a new room with it. */
+function newRoomFromSetup(input: string): boolean {
+  const d = decodeSetup(input);
+  if (!d.ok) { addMessage("", `⚠ ${d.error}`, "system"); return false; }
+  roomSetupDialog({ kind: "new", setup: d.setup, dropped: d.dropped });
+  return true;
 }
 
 /**
@@ -370,8 +670,13 @@ function resolveRoomId(): string {
   return generateCapability("room");
 }
 
+/** A setup link the page was opened with; its dialog opens once the page is up. */
+let pendingSetupHref: string | null = null;
+
 /** Resolve the room, then adopt an invite link's suggested Experience. */
 function getRoomId(): string {
+  const opened = parseRoomHash(window.location.hash).params;
+  if (!opened.get("room") && opened.get(SETUP_PARAM)) pendingSetupHref = window.location.href;
   const id = resolveRoomId();
   const tier = tierFromInvite(window.location.hash);
   if (tier) {
@@ -475,6 +780,7 @@ const tabMenuEl       = document.getElementById("tab-menu") as HTMLDivElement;
 const tabNewBtn       = document.getElementById("tab-new") as HTMLButtonElement;
 const tabJoinBtn      = document.getElementById("tab-join") as HTMLButtonElement;
 const tabEditBtn      = document.getElementById("tab-edit") as HTMLButtonElement;
+const tabSetupBtn     = document.getElementById("tab-setup") as HTMLButtonElement | null;
 
 // ---------------------------------------------------------------------------
 // State
@@ -741,6 +1047,10 @@ function createRoom(roomId: string): RoomContext {
     storage: localStorage,
     onEffects: (effects, commit, event) => applyPollEffects(ctx, effects, commit, event),
   });
+  // An anonymous round's commits and reveals go to its opener alone, never
+  // broadcast: a broadcast would tell every peer whose record it is.
+  ctx.ideation.direct = (peer, record) =>
+    !!ctx.qpeer?.isReachable(peer) && ctx.qpeer.send(peer, { kind: "ideation-record", record });
   return ctx;
 }
 
@@ -793,6 +1103,11 @@ function supportsQosRecovery(peer: QOSPeer, target: string): boolean {
 // /login replaces the identity; never written into room state.
 let goalStore: GoalStore | null = null;
 let goalStoreAnchor = "";
+// Your own ratings (#484): per identity, one list for every room. Published
+// ratings this browser has heard are kept per browser, each with its rater.
+let ratingStore: RatingStore | null = null;
+let ratingStoreAnchor = "";
+let heardRatings: HeardStore | null = null;
 let posixNet: PosixNet | null = null;
 let socketListeners: Map<string, { port: number; type: SocketType; unlisten: () => void }> = new Map();
 let socketConns: Map<string, QosSocket> = new Map();
@@ -1128,7 +1443,9 @@ function loadGroups(): void {
   if (loaded.status !== "ok") { console.warn(`[groups] record not loaded: ${loaded.status} — ${loaded.reason}`); return; }
   try {
     const data = loaded.value as Record<string, Group>;
-    for (const [id, g] of Object.entries(data)) groupStore.set(id, g);
+    let pinned = false;
+    for (const [id, g] of Object.entries(data)) { groupStore.set(id, g); if (pinVoteWeights(g)) pinned = true; }
+    if (pinned) saveGroups();
     // Ensure every group has a transcript card marker so it replays on reload —
     // groups created before card-replay shipped won't have one yet. Appended to
     // chatLog (not rendered here); applyActiveRoomToUI replays them.
@@ -1399,6 +1716,185 @@ function goalsForIdentity(): GoalStore | null {
   }
   return goalStore;
 }
+
+/// Your own ratings, bound to this identity like goals. Ratings you already
+/// gave with /gov trust in this room's groups are brought in by anchor.
+function ratingsForIdentity(): RatingStore | null {
+  if (!dyncapState) return null;
+  if (!ratingStore || ratingStoreAnchor !== dyncapState.anchor) {
+    ratingStore = new RatingStore(localStorage, dyncapState.anchor);
+    ratingStoreAnchor = dyncapState.anchor;
+  }
+  const me = myPeerId();
+  const entries: Array<{ anchor?: string; label: string; value: number; from: string }> = [];
+  for (const g of groupStore.values()) {
+    for (const [pid, value] of Object.entries(g.trustRatings?.[me] ?? {})) {
+      const m = g.members[pid];
+      if (m) entries.push({ anchor: m.anchor, label: m.label, value, from: `/gov trust in ${g.name}` });
+    }
+  }
+  if (entries.length) ratingStore.importExisting(entries);
+  return ratingStore;
+}
+function heardStore(): HeardStore {
+  return heardRatings ??= new HeardStore(localStorage);
+}
+function myView() {
+  const r = ratingsForIdentity();
+  return viewOf(r?.list() ?? [], [...heardStore().list(), ...groupDecisionsHeard()], dyncapState?.anchor ?? "", groupMemberAnchors);
+}
+/** The anchors of a group's members: their ratings of the group don't set its weight (#484). */
+function groupMemberAnchors(groupId: string): ReadonlySet<string> {
+  const g = groupStore.get(groupId);
+  return new Set(g ? Object.values(g.members).map((m) => m.anchor).filter((a): a is string => !!a) : []);
+}
+/**
+ * Every group's decided ratings, as ratings the group gave (#484): a group is
+ * rated like anyone, so what it decides counts in your view as far as your view
+ * of the group earns — at most the group's own level − 1 — never more.
+ */
+function groupDecisionsHeard(): HeardRating[] {
+  const out: HeardRating[] = [];
+  for (const g of groupStore.values()) {
+    const seen = new Set<string>();
+    for (const i of [...g.issues].sort((a, b) => b.at - a.at)) {
+      if (!i.subject) continue;
+      const k = `${i.subject.kind}:${i.subject.id}`;
+      if (seen.has(k)) continue;
+      const d = decidedRating(g, i);
+      if (!d) continue;
+      seen.add(k);
+      out.push({ ...i.subject, rater: g.id, raterKind: "group", raterLabel: g.name, value: d.value, at: i.at, room: activeRoom.roomId });
+    }
+  }
+  return out;
+}
+/** A person to rate, by their identity. A peer whose identity isn't verified yet can't be rated. */
+function personSubject(peerId: string): Subject | null {
+  const anchor = dyncapChains.get(peerId)?.anchor;
+  return anchor ? { kind: "person", id: anchor, label: peerLabel(peerId) } : null;
+}
+/**
+ * What `/rate <target>` names: a person here, a file in the library, a group
+ * or a lemma (`@name`). Null when nothing matches, rather than a guess.
+ */
+function ratingTarget(text: string): Subject | null | "unverified" {
+  const t = text.trim(); if (!t) return null;
+  if (t.startsWith("@")) {
+    const name = t.slice(1); const e = lemmaStore.get(name);
+    return e ? { kind: "claim", id: `lemma:${name}:${e.twists}`.slice(0, 200), label: `@${name}` } : null;
+  }
+  const pid = findPeerByName(t);
+  if (pid && pid !== myPeerId()) return personSubject(pid) ?? "unverified";
+  const g = [...groupStore.values()].find((x) => x.name.toLowerCase() === t.toLowerCase());
+  if (g) return { kind: "group", id: g.id, label: g.name };
+  const f = findEntry(libraryStore.values(), t);
+  if (f) return { kind: "file", id: f.hash, label: f.name };
+  return null;
+}
+function ratingSummary(s: Subject): string[] {
+  const out = [`${s.label}: ${viewLine(myView(), s)}`];
+  const mine = ratingsForIdentity()?.get(s);
+  if (mine?.note) out.push(`  your note: ${mine.note}`);
+  if (mine?.publishedTo?.includes(activeRoom.roomId)) out.push("  published here under your name");
+  for (const h of heardStore().about(s).slice(0, 8)) {
+    out.push(`  ${h.raterLabel}${h.bot ? " (bot)" : ""} published ${h.value}`);
+  }
+  for (const d of groupDecisionsOn(s)) {
+    out.push(`  ${d.g.name} decided ${groupRatingText(d)}`);
+  }
+  return out;
+}
+function publishRating(s: Subject): boolean {
+  const r = ratingsForIdentity()?.get(s); if (!r) return false;
+  signedBroadcast({ kind: "rating-publish", subject: { kind: r.kind, id: r.id, label: r.label }, value: r.value, at: r.at });
+  ratingsForIdentity()?.markPublished(s, activeRoom.roomId, true);
+  return true;
+}
+function withdrawRating(s: Subject): void {
+  signedBroadcast({ kind: "rating-withdraw", subject: { kind: s.kind, id: s.id, label: s.label }, at: Date.now() });
+  ratingsForIdentity()?.markPublished(s, activeRoom.roomId, false);
+}
+/** Set (or clear) your rating; a rating published here is re-published, or withdrawn when cleared. */
+function setMyRating(s: Subject, value: number, note?: string): void {
+  const store = ratingsForIdentity(); if (!store) return;
+  const wasHere = store.get(s)?.publishedTo?.includes(activeRoom.roomId) ?? false;
+  store.set(s, value, note);
+  if (wasHere) { if (value === 0) withdrawRating(s); else publishRating(s); }
+}
+
+/** Rate something from where you see it: six buttons, a private note, and publish. */
+function rateDialog(s: Subject): void {
+  const overlay = document.createElement("div");
+  overlay.className = "qos-dialog-overlay";
+  overlay.dataset.confirmDialog = "true";
+  overlay.dataset.rateDialog = "true";
+  const card = document.createElement("div"); card.className = "qos-dialog";
+  const h = document.createElement("div"); h.className = "qos-dialog-title"; h.textContent = `Rate ${s.label}`;
+  const body = document.createElement("div"); body.className = "qos-dialog-body"; body.style.whiteSpace = "pre-wrap";
+  const note = document.createElement("input"); note.type = "text"; note.placeholder = "private note (only you see it)";
+  note.style.cssText = "width:100%;margin-bottom:10px;padding:6px 8px;box-sizing:border-box;";
+  const pub = document.createElement("label"); pub.style.cssText = "display:block;margin-bottom:10px;";
+  const pubBox = document.createElement("input"); pubBox.type = "checkbox";
+  pub.append(pubBox, document.createTextNode(" Publish to this room under my name"));
+  const stars = document.createElement("div"); stars.className = "qos-dialog-row"; stars.style.flexWrap = "wrap";
+  const close = () => { document.removeEventListener("keydown", onKey, true); overlay.remove(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+  const paint = () => {
+    const mine = ratingsForIdentity()?.get(s);
+    body.textContent = ratingSummary(s).join("\n") +
+      "\nYour rating is private until you publish it. It changes no vote and lets nobody in.";
+    if (document.activeElement !== note) note.value = mine?.note ?? "";
+    pubBox.checked = mine?.publishedTo?.includes(activeRoom.roomId) ?? false;
+    pubBox.disabled = !mine;
+    stars.innerHTML = "";
+    for (let v = 0; v <= RATING_MAX; v++) {
+      const b = document.createElement("button");
+      b.textContent = v === 0 ? "Clear" : "★".repeat(v);
+      b.title = v === 0 ? "clear your rating" : `rate ${v} of ${RATING_MAX}`;
+      b.className = (mine?.value ?? 0) === v ? "qos-dialog-primary" : "qos-dialog-secondary";
+      b.addEventListener("click", () => { setMyRating(s, v, note.value); paint(); refreshRatingMarks(); });
+      stars.appendChild(b);
+    }
+  };
+  note.addEventListener("change", () => { const r = ratingsForIdentity()?.get(s); if (r) setMyRating(s, r.value, note.value); });
+  pubBox.addEventListener("change", () => {
+    if (pubBox.checked) publishRating(s); else withdrawRating(s);
+    paint();
+  });
+  const done = document.createElement("button"); done.textContent = "Done"; done.className = "qos-dialog-secondary";
+  done.addEventListener("click", close);
+  // Ask a group you belong to (#484 step 5): its rating is the group's only once its vote closes.
+  const ask = document.createElement("div"); ask.className = "qos-dialog-row"; ask.style.flexWrap = "wrap";
+  const mine = [...groupStore.values()].filter((g) => isMember(g, myPeerId(), dyncapState?.anchor) && !(s.kind === "group" && s.id === g.id));
+  for (const g of mine.slice(0, 4)) {
+    const b = document.createElement("button"); b.className = "qos-dialog-secondary"; b.dataset.askGroup = g.id;
+    b.textContent = `Ask ${g.name} to rate this`;
+    b.title = "opens a group vote with star options; when it closes, the root mean square of the stars is the group's rating";
+    b.addEventListener("click", () => { govOpenRating(g, s); close(); });
+    ask.appendChild(b);
+  }
+  const row = document.createElement("div"); row.className = "qos-dialog-row"; row.appendChild(done);
+  card.append(h, body, stars, note, pub, ...(mine.length ? [ask] : []), row);
+  overlay.appendChild(card);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  document.body.appendChild(overlay);
+  document.addEventListener("keydown", onKey, true);
+  paint();
+}
+/** A small ★ that opens the rating dialog, showing your view's level when there is one. */
+function rateButton(s: Subject | null, unverifiedTitle = "this person's identity isn't verified yet"): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.className = "row-rate";
+  b.dataset.rate = "true";
+  const level = s ? myView().get(subjectKey(s))?.level ?? 0 : 0;
+  b.textContent = level ? `★${level}` : "☆";
+  b.title = s ? (level ? `your view: ${viewLine(myView(), s)} — click to rate` : `not rated yet — click to rate ${s.label}`) : unverifiedTitle;
+  b.disabled = !s;
+  b.addEventListener("click", (e) => { e.stopPropagation(); if (s) rateDialog(s); });
+  return b;
+}
+function refreshRatingMarks(): void { renderPeers(); renderLibrary(); }
 
 // This panel intentionally reads the existing GoalStore and active-room /gov
 // objects only. It never signs, broadcasts, or persists a second group model.
@@ -2029,7 +2525,7 @@ function renderChatLine(line: ChatLine): void {
 // Private goal output is deliberately ephemeral and plain text. It is never
 // a room ChatLine, and is discarded on room replay or identity restoration.
 function isPrivateGoalCommand(text: string): boolean {
-  return /^\/\s*goal(?:\s|$)/i.test(text.trim());
+  return /^\/\s*(?:goal|rate)(?:\s|$)/i.test(text.trim());
 }
 function clearPrivateGoalOutput(): void {
   messagesEl.querySelectorAll(".private-goal-output").forEach(el => el.remove());
@@ -2361,7 +2857,7 @@ function joinRoomDialog(): Promise<void> {
     input.type = "text";
     input.id = "join-room-input";
     input.className = "room-name-input";
-    input.placeholder = "paste an invite link or a cap:room:… code";
+    input.placeholder = "paste an invite link, a cap:room:… code, or a setup link";
     input.autocomplete = "off";
     input.spellcheck = false;
     const err = document.createElement("div");
@@ -2383,7 +2879,8 @@ function joinRoomDialog(): Promise<void> {
     document.body.appendChild(overlay);
 
     const refresh = (forceError = false): boolean => {
-      const roomId = extractRoomCap(input.value);
+      // A setup link has no room in it: it starts a new room instead (submit).
+      const roomId = extractRoomCap(input.value) || (looksLikeSetup(input.value) ? "setup" : null);
       ok.disabled = !roomId;
       err.textContent = forceError && !roomId
         ? "Paste an invite link that contains room=cap:room:…, or the cap:room:… code itself."
@@ -2403,6 +2900,7 @@ function joinRoomDialog(): Promise<void> {
       const value = input.value;
       if (!refresh(true)) { input.focus(); return; }
       close();
+      if (!extractRoomCap(value) && looksLikeSetup(value)) { newRoomFromSetup(value); return; }
       joinRoomFromInput(value);
     };
     const onKey = (e: KeyboardEvent): void => {
@@ -2636,7 +3134,10 @@ function onRoomHashChange(): void {
   const incomingHref = window.location.href;
   const { slug, params } = parseRoomHash(window.location.hash);
   const cap = params.get("room");
-  if (cap && cap.startsWith("cap:room:")) {
+  if (!cap && params.get(SETUP_PARAM)) {
+    // A setup link opens a NEW room; it carries no capability to join one.
+    newRoomFromSetup(incomingHref);
+  } else if (cap && cap.startsWith("cap:room:")) {
     const note = adoptInviteName(cap, nameFromInvite(incomingHref));
     if (!validateCapability(cap)) addMessage("", `⚠ room cap is not ZFA-closed (a legacy token?) — joining anyway: ${cap}`, "system");
     openRoomTab(cap);
@@ -2761,6 +3262,7 @@ function renderPeers(): void {
     li.title = role ? `${id} — AI agent (${role})` : id;
     li.style.cursor = "pointer";
     li.addEventListener("click", () => insertRef(id));
+    li.appendChild(rateButton(personSubject(id)));
     peerList.appendChild(li);
   }
   // Ask exists at every tier, but only while an agent is actually here. CSS
@@ -2820,7 +3322,7 @@ function renderLibrary(): void {
     if (atRisk(copies)) {
       li.title += "\nOnly one copy exists. Another peer running /file get is what makes it survive.";
     }
-    li.append(mark, name, size);
+    li.append(mark, name, size, rateButton({ kind: "file", id: e.hash, label: e.name }));
     li.addEventListener("click", () => openLibraryEntry(e));
     appendRemoveBtn(li, "remove this entry", () => forgetLibraryEntry(e));
     libraryListEl.appendChild(li);
@@ -3494,7 +3996,7 @@ const RHOLANG_HELP = [
   "",
   "  Configuration:",
   "  /rholang config               — show all of it",
-  "  /rholang rnode <url>          — rnode HTTP API (default: the rholang playground, https://rnodeapi.rhobot.net · the testnet is https://testnet.rhobot.net · a localnet is http://127.0.0.1:40403)",
+  "  /rholang rnode <url>          — rnode HTTP API (default: the testnet, https://testnet.rhobot.net · the rholang playground is https://rnodeapi.rhobot.net · a localnet is http://127.0.0.1:40403)",
   "  /rholang shard <id>           — shard the deploy is valid in (default root)",
   "  /rholang phlo <limit> [price] — what a deploy may spend",
   "  /rholang key generate|<hex>|show|forget — the secp256k1 deploy key (this browser only)",
@@ -4721,6 +5223,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
     : parts.slice(1).join(" ");
   const lines: string[] = [];
   const sys = (text: string) => {
+    if (cmd === "rate") { showPrivateGoalOutput(text); return; }   // your ratings stay private too (#484)
     if (cmd === "goal") {
       showPrivateGoalOutput(text);
       return; // Don't return private results to room automation callers.
@@ -4894,6 +5397,12 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         },
         (question, ideas) => { createPoll(question, ideas, "approval"); }, out.say, Date.now(), prediction);
       out.flush();
+      // An anonymous round's participants need to know where its opener is.
+      if (opening && out.published && ctx.qpeer) {
+        for (const record of ctx.ideation.routesFor(dyncapState.seed, ctx.qpeer.peerId)) {
+          ctx.qpeer.broadcast({ kind: "ideation-route", record });
+        }
+      }
       scheduleIdeation(ctx);
       // Starting a round makes this a Decide-together room: its invite links say so.
       if (out.published && /^open\b/.test(arg.trim()) && setRoomPreset(ctx.roomId, "decide")) updateShareLink();
@@ -4907,7 +5416,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       if (!sub || sub === "list") {
         if (pollStore.size === 0) {
           sys("no polls yet");
-          sys("  /poll new <question> [| seed1, seed2] [ranked]   — then /poll add <option> to collect ideas");
+          sys("  /poll new <question> [| seed1, seed2] [ranked] [blind]   — then /poll add <option> to collect ideas");
         } else {
           sys(`polls (${pollStore.size}):`);
           for (const p of [...pollStore.values()].sort((a, b) => b.createdAt - a.createdAt)) {
@@ -4917,17 +5426,18 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         break;
       }
       if (sub === "new") {
-        let rest = parts.slice(2).join(" ");
+        const bl = takeBlind(parts.slice(2).join(" "));
+        let rest = bl.text;
         let method: PollMethod = "approval";
         if (/\s(ranked|irv)\s*$/i.test(" " + rest)) { method = "ranked"; rest = rest.replace(/\s*(ranked|irv)\s*$/i, "").trim(); }
         else if (/\sapproval\s*$/i.test(" " + rest)) { rest = rest.replace(/\s*approval\s*$/i, "").trim(); }
         const bar = rest.indexOf("|");
         const question = (bar < 0 ? rest : rest.slice(0, bar)).trim();
         const options = bar < 0 ? [] : rest.slice(bar + 1).split(",").map((s) => s.trim()).filter(Boolean);
-        if (!question) { sys("a poll needs a question: /poll new <question> [| seed options] [ranked]"); break; }
-        const poll = createPoll(question, options, method);
+        if (!question) { sys("a poll needs a question: /poll new <question> [| seed options] [ranked] [blind]"); break; }
+        const poll = createPoll(question, options, method, bl.blind);
         commandOptions.recordId?.(poll.id);
-        sys(`poll created: "${question}" [${method}]${options.length ? ` — ${options.length} seed options` : " — open for nominations (use /poll add … or the card's add box)"}`);
+        sys(`poll created: "${question}" [${method}]${bl.blind ? ` (${BLIND_NOTE})` : ""}${options.length ? ` — ${options.length} seed options` : " — open for nominations (use /poll add … or the card's add box)"}`);
         break;
       }
       if (sub === "add") {
@@ -4973,12 +5483,13 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
           break;
         }
         const counts = liveCounts(poll);
-        sys(`"${poll.question}" [${poll.method}] — ${poll.status}${poll.nominationsLocked ? " · locked" : ""} (${poll.options.length} options · ${Object.keys(poll.ballots).length} ballots)`);
-        for (const o of sortedOptions(poll)) sys(`  ${o.text}: ${counts[o.id] ?? 0}`);
+        const hidden = resultsHiddenFor(poll, myPeerId());
+        sys(`"${poll.question}" [${poll.method}] — ${poll.status}${poll.nominationsLocked ? " · locked" : ""} (${poll.options.length} options · ${Object.keys(poll.ballots).length} ballots)${hidden ? ` · ${BLIND_NOTE}` : ""}`);
+        for (const o of sortedOptions(poll)) sys(`  ${o.text}: ${hidden ? "?" : counts[o.id] ?? 0}`);
         if (poll.status === "closed" && poll.result) sys("  " + summarizeWinners(poll, poll.result));
         break;
       }
-      sys("usage: /poll new <q> [| seeds] [ranked] · add <opt> · vote [id] <choices> · status · lock · close · remove · list");
+      sys("usage: /poll new <q> [| seeds] [ranked] [blind] · add <opt> · vote [id] <choices> · status · lock · close · remove · list");
       break;
     }
 
@@ -5026,8 +5537,9 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       if (gsub === "status") {
         sys(`🏛 ${g.name} — ${Object.keys(g.members).length} members, ${g.issues.length} issues`);
         const tw = trustWeightsFor(g);
-        const trusted = Object.values(tw).some((w) => w !== 1);   // any ratings present?
+        const trusted = Object.values(tw).some((w) => w !== 1);   // votes weighted by trust?
         const discredited = new Set(discreditedMembers(g));
+        sys(`  votes: ${voteRuleSummary(g)} · ${ruleChangeText(ruleChangeMode(g))}`);
         for (const m of Object.values(g.members)) {
           const del = g.delegations[m.peerId]?.delegate;
           const wt = trusted ? `  [wt ${tw[m.peerId] ?? 1}]` : "";
@@ -5035,9 +5547,66 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
           sys(`  ${m.role === "admin" ? "★" : "·"} ${m.label}${del ? `  → ${memberLabel(g, del)}` : ""}${wt}${flag}`);
         }
         if (trusted) sys(`  (wt = 1 + trust level; admins are the root at ${TRUST_MAX}, each rating confers a level below the rater's own)`);
+        if (g.trustRatings && Object.keys(g.trustRatings).length) sys(`  trust levels here are ${GOV_LEVELS_ARE}. For your own view, /rate why <member>.`);
+        const vr = voteWeightRule(g);
+        if (!vr.decided && vr.rule === "trust") sys(`  ⚠ this group never recorded how its votes count. It keeps counting by trust until an admin runs /gov weights trust (keep it) or /gov weights equal (one member, one vote)`);
         if (discredited.size) sys("  (⚠ discredited = censured for undeserved trust; their vouchers were slashed)");
         for (const i of g.issues) sys(`  ▸ ${i.title} — ${issueResultText(g, i)}`);
         showGroupCard(g);
+        break;
+      }
+      if (gsub === "weights") {
+        // /gov weights [equal|trust] — how the group's votes count (#484).
+        // A rating never changes the count by itself; this rule does. Who may
+        // change it is the group's own choice: an admin (the default) or only a
+        // group vote — /gov weights by admin|vote.
+        const want = (gParts[1] ?? "").toLowerCase();
+        const mode = ruleChangeMode(g);
+        if (!want) {
+          sys(`🏛 ${g.name} votes: ${voteRuleSummary(g)}`);
+          sys(`  ${ruleChangeText(mode)}`);
+          sys("  /gov weights equal|trust — change it  ·  /gov weights by admin|vote — who may change it");
+          break;
+        }
+        if (want === "by") {
+          const to = (gParts[2] ?? "").toLowerCase();
+          if (!to) { sys(`🏛 ${g.name}: ${ruleChangeText(mode)}`); break; }
+          if (to !== "admin" && to !== "vote") { sys("usage: /gov weights by admin|vote"); break; }
+          if (to === mode) { sys(`🏛 ${g.name}: ${ruleChangeText(mode)} already`); break; }
+          if (mayChangeRule(g, "change", to, { admin: isAdmin(g, meId, meAnchor), decidedBy: null })) {
+            govSetRuleChange(g, to);
+            sys(`🏛 ${g.name}: ${ruleChangeText(to)}`);
+          } else if (isMember(g, meId, meAnchor)) {
+            const issue = govOpenRuleVote(g, "change");
+            sys(`🗳 ${mode === "vote" ? "only a group vote can change this" : "only an admin records it directly"} — opened a vote: “${issue.title}”. When it closes, its winner is the rule.`);
+          } else sys("only members can change the group's rules");
+          break;
+        }
+        if (want !== "equal" && want !== "trust") { sys("usage: /gov weights [equal|trust]  ·  /gov weights by admin|vote"); break; }
+        if (mayChangeRule(g, "weights", want, { admin: isAdmin(g, meId, meAnchor), decidedBy: null })) {
+          govSetVoteWeights(g, want);
+          sys(`🏛 ${g.name} now counts votes: ${voteRuleText(want)}. Votes already closed keep the weights they were counted with.`);
+        } else if (isMember(g, meId, meAnchor)) {
+          const issue = govOpenRuleVote(g, "weights");
+          sys(`🗳 ${mode === "vote" ? "in this group only a vote changes how votes count" : "only an admin records it directly"} — opened a vote: “${issue.title}”. When it closes, its winner is the rule.`);
+        } else sys("only members can change the group's rules");
+        break;
+      }
+      if (gsub === "rate") {
+        // /gov rate <person|file|group|@lemma> — ask the group to rate it (#484
+        // step 5). A vote with fixed star options; once it closes, the weighted
+        // median of the ballots is the group's rating, recounted in every browser.
+        if (!isMember(g, meId, meAnchor)) { sys("only members can ask the group"); break; }
+        const bl = takeBlind(grest);
+        const words = bl.text.split(/\s+/).filter(Boolean);
+        const last = (words[words.length - 1] ?? "").toLowerCase();
+        const method: RatingMethod = isRatingMethod(last) ? last : "rms";
+        const targetText = (isRatingMethod(last) ? words.slice(0, -1) : words).join(" ");
+        const s = ratingTarget(targetText);
+        if (s === "unverified") { sys(`${targetText}'s identity isn't verified yet, so the group's rating can't be tied to them. Try again in a moment.`); break; }
+        if (!s) { sys("usage: /gov rate <person|file|group|@lemma> [rms|median|max] [blind]"); break; }
+        const issue = govOpenRating(g, s, method, bl.blind);
+        sys(`🗳 asked ${g.name} to rate ${s.label}: “${issue.title}”. Members pick stars on the poll card; when it closes, the ${RATING_METHOD_TEXT[issue.ratingMethod ?? "median"]} of the ballots is the group's rating. Until then it is nobody's but the voters'.`);
         break;
       }
       if (gsub === "member") {
@@ -5097,7 +5666,9 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         if (requested > maxAssign) sys(`capped to ${maxAssign}: you can only confer a level below your own (${myLevel})`);
         govSetTrust(g, pid, r);
         sys(r === 0 ? `cleared your trust rating for ${peerLabel(pid)}`
-                    : `you confer trust level ${r} on ${peerLabel(pid)} (below your level ${myLevel}) — their voting weight becomes 1+level`);
+                    : `you confer trust level ${r} on ${peerLabel(pid)} (below your level ${myLevel}; levels are ${GOV_LEVELS_ARE}) — ${voteWeightRule(g).rule === "trust"
+                        ? "this group counts votes by trust, so their voting weight becomes 1+level"
+                        : "your opinion only: this group counts one member, one vote, so no vote changes"}`);
         break;
       }
       if (gsub === "censure" || gsub === "uncensure") {
@@ -5121,15 +5692,16 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       }
       if (gsub === "vote") {
         if (!isMember(g, meId, meAnchor)) { sys("only members can open a vote"); break; }
-        let rest = grest; let method: PollMethod = "approval";
+        const bl = takeBlind(grest);
+        let rest = bl.text; let method: PollMethod = "approval";
         if (/\branked\b/i.test(rest)) { method = "ranked"; rest = rest.replace(/\branked\b/i, "").trim(); }
         const bar = rest.indexOf("|");
         const title = (bar === -1 ? rest : rest.slice(0, bar)).trim();
         const opts = bar === -1 ? [] : rest.slice(bar + 1).split(",").map((s) => s.trim()).filter(Boolean);
-        if (!title) { sys("usage: /gov vote <issue> | option1, option2 [ranked]"); break; }
+        if (!title) { sys("usage: /gov vote <issue> | option1, option2 [ranked] [blind]"); break; }
         if (opts.length < 2) { sys("provide at least two options after |"); break; }
         const issue = govNewIssue(g, title);
-        govOpenVote(g, issue, method, opts);
+        govOpenVote(g, issue, method, opts, bl.blind);
         sys(`🗳 vote opened on “${issue.title}” (${method}). Members vote on the poll card; non-voters' weight flows to their delegate.`);
         showGroupCard(g);
         break;
@@ -5275,7 +5847,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
                      : "  you have no deploy key — /rholang key generate");
           const known = Object.values(g.members).filter((m) => m.revAddr).length;
           sys(`  ${known}/${Object.keys(g.members).length} members have published a chain address`);
-          sys("  /gov chain install · push · pull · <inbox|group|issue> <uri> · charter prepare|handoff-v2|status");
+          sys("  /gov chain install · push · pull · check [issue] · <inbox|group|issue> <uri> · charter prepare|handoff-v2|status");
           break;
         }
 
@@ -5684,6 +6256,49 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
               addMessage("", `  ${what}: ${(answer ?? ["(no answer)"]).join(" ")}`, "system");
             }
             addMessage("", "✓ pushed — /gov chain pull to read it back", "system");
+          })();
+          break;
+        }
+
+        if (verb === "check") {
+          // #484 step 6: check how a decision on chain was reached. One read-only
+          // query has the node's own natives recount the ballots stored on chain;
+          // we compare their winner with the opener's claim there and with the
+          // room's closed poll. Nothing is counted here, and nothing is written.
+          if (!refs.group || !refs.issue) { sys("no group or issue contract recorded — an admin: /gov chain install"); break; }
+          const want = parts.slice(1).join(" ").trim().toLowerCase();
+          const candidates = g.issues.filter((i) => i.pollId).sort((a, b) => b.at - a.at);
+          const iss = want
+            ? candidates.find((i) => i.id.toLowerCase().startsWith(want) || i.title.toLowerCase().includes(want))
+            : candidates.find((i) => pollStore.get(i.pollId!)?.status === "closed") ?? candidates[0];
+          if (!iss) { sys(want ? `no issue matching “${want}” in ${g.name}` : `${g.name} has no voted issues to check`); break; }
+          const poll = pollStore.get(iss.pollId!);
+          const rule = voteWeightRule(g).rule;
+          sys(`checking “${iss.title}” on chain — the node's natives recount its ballots…`);
+          void (async () => {
+            const say = (l: string) => addMessage("", l, "system");
+            const nameOf = new Map<string, string>();
+            for (const m of Object.values(g.members)) if (m.revAddr) nameOf.set(m.revAddr, m.label || m.peerId.slice(0, 8));
+            const who = (a: string) => nameOf.get(a) ?? `${a.slice(0, 8)}…${a.slice(-4)}`;
+            const opt = (id: string | null) => id === null ? "no winner" : `“${poll?.options.find((o) => o.id === id)?.text ?? id}”`;
+            let r;
+            try { r = readRecount(firstValue((await evalTerm(cfg, recountProgram(refs.group!, refs.issue!, g.id, iss.id, rule))).values)); }
+            catch (e) { say(`✗ couldn't read the chain: ${(e as Error).message}`); return; }
+            if (!r) { say("✗ the chain gave no recount — is this issue pushed? (/gov chain push)"); return; }
+            const closed = poll && poll.status === "closed" && poll.result;
+            const v = compareRecount(r, closed ? { winners: poll!.result!.winners, ballots: poll!.result!.totalBallots } : null);
+            say(`  recount on chain: ${opt(r.winner)} · ${v.chainBallots} ballot${v.chainBallots === 1 ? "" : "s"} · ${rule === "trust" ? "weighted by trust" : "one member, one vote"} (that rule is the room's; the chain doesn't record it)`);
+            const ws = Object.entries(r.weights).filter(([, n]) => n > 0).map(([a, n]) => `${who(a)} ${n}`).join(", ");
+            if (ws) say(`  weights: ${ws}`);
+            const claimers = Object.keys(r.claims);
+            say(v.claim === "none" ? "  opener's claim on chain: none recorded"
+              : v.claim === "agrees" ? `  opener's claim on chain: ${opt(r.winner)} — agrees with the recount`
+              : `  ⚠ opener's claim on chain: ${claimers.map((a) => `${who(a)} said ${opt(r.claims[a])}`).join("; ")} — the recount says ${opt(r.winner)}`);
+            say(v.room === "none" ? "  the room's poll isn't closed, so there is no room result to compare"
+              : v.room === "agrees" ? `  the room's result: ${opt(r.winner)} — agrees`
+              : v.room === "tie" ? `  the room's result: a tie; the natives break it as ${opt(r.winner)}`
+              : `  ⚠ the room's result: ${poll!.result!.winners.map((w) => opt(w)).join(", ") || "no winner"} — differs from the recount${v.roomBallots !== null && v.roomBallots !== v.chainBallots ? ` (room ${v.roomBallots} ballots, chain ${v.chainBallots}: not everyone has pushed — /gov chain push)` : ""}`);
+            say("  (anyone can run this; it reads the chain and writes nothing)");
           })();
           break;
         }
@@ -7476,6 +8091,41 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       break;
     }
 
+    case "rate": {
+      // Your own ratings (#484). Private: output is never a room line, and
+      // nothing leaves this browser except what you publish.
+      const store = ratingsForIdentity();
+      if (!store) { sys("identity not ready yet — try again in a moment"); break; }
+      const words = arg.trim().split(/\s+/).filter(Boolean);
+      const sub = (words[0] ?? "list").toLowerCase();
+      if (sub === "list") {
+        const rows = store.list();
+        if (!rows.length) { sys("you have rated nothing yet. /rate <person|file|group|@lemma> <1-5> [note], or the ☆ beside a person or file"); break; }
+        const view = myView();
+        for (const r of rows) sys(`${r.kind} ${r.label}: ${viewLine(view, r)}${r.publishedTo?.includes(activeRoom.roomId) ? " · published here" : ""}`);
+        break;
+      }
+      const verb = ["why", "publish", "withdraw", "clear"].includes(sub) ? sub : "";
+      const rest = verb ? words.slice(1) : words;
+      // The target is everything before the number (names may have spaces).
+      const numAt = verb ? -1 : rest.findIndex((w) => /^[0-5]$/.test(w));
+      const targetText = (numAt >= 0 ? rest.slice(0, numAt) : rest).join(" ");
+      const s = ratingTarget(targetText);
+      if (s === "unverified") { sys(`${targetText}'s identity isn't verified yet, so a rating can't be tied to them. Try again in a moment.`); break; }
+      if (!s) { sys("usage: /rate <person|file|group|@lemma> <0-5> [note] · /rate why|publish|withdraw|clear <target> · /rate list"); break; }
+      if (verb === "why" || (!verb && numAt < 0)) { for (const l of ratingSummary(s)) sys(l); break; }
+      if (verb === "publish") {
+        sys(publishRating(s) ? `published your rating of ${s.label} to this room, under your name. It changes no vote.` : `rate ${s.label} first, then publish it`);
+        break;
+      }
+      if (verb === "withdraw") { withdrawRating(s); sys(`withdrew your published rating of ${s.label} from this room`); break; }
+      const value = verb === "clear" ? 0 : Number(rest[numAt]);
+      const noteText = numAt >= 0 ? rest.slice(numAt + 1).join(" ") : "";
+      setMyRating(s, value, noteText || undefined);
+      refreshRatingMarks();
+      sys(value === 0 ? `cleared your rating of ${s.label}` : `you rated ${s.label} ${value}. Private to you; /rate publish ${targetText} shares it under your name.`);
+      break;
+    }
     case "goal": {
       if (!dyncapState) { sys("identity not ready yet — try again in a moment"); break; }
       const body = arg.trim();
@@ -8301,6 +8951,34 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         } else {
           void roomNameDialog("New room", "Create room").then((name) => { if (name) created(name); });
         }
+      } else if (sub === "setup") {
+        const verb = (rParts[1] || "").toLowerCase();
+        const rest = rParts.slice(2).join(" ").trim();
+        const roomId = activeRoom.roomId;
+        if (!verb || verb === "edit") {
+          roomSetupDialog({ kind: "edit", roomId });
+        } else if (verb === "show") {
+          sys(`room setup for “${roomDisplayName(roomId)}”:`);
+          for (const line of describeSetup(setupOf(roomId))) sys(`  ${line}`);
+          sys(`  setup link (holds no room key): ${roomSetupLink(setupOf(roomId))}`);
+        } else if (verb === "copy") {
+          const url = roomSetupLink(setupOf(roomId));
+          void writeClipboard(url).then((copied) => addMessage("", copied
+            ? "setup link copied. Anyone who opens it gets a NEW room set up like this one; it can't let them into this room."
+            : `copy was refused here; the setup link is ${url}`, "system"));
+        } else if (verb === "new") {
+          if (!rest) sys("usage: /room setup new <setup link> — opens the new-room dialog with that setup filled in");
+          else newRoomFromSetup(rest);
+        } else if (verb === "apply") {
+          const d = decodeSetup(rest);
+          if (!d.ok) { sys(`⚠ ${d.error}`); break; }
+          const became = applySetupTo(roomId, d.setup);
+          sys("room setup applied: " + describeSetup(d.setup).filter((l) => !l.startsWith("Name:")).join(" · "));
+          if (d.dropped.length) sys(`  left out (not understood by this build): ${d.dropped.join(", ")}`);
+          if (became) sys(DECIDE_WELCOME);
+        } else {
+          sys("usage: /room setup [show | copy | new <link> | apply <link>] — no argument opens the setup dialog");
+        }
       } else if (sub === "name" || sub === "rename") {
         const wanted = arg.trim().slice(rParts[0].length).trim();
         const roomId = activeRoom.roomId;
@@ -8332,6 +9010,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         sys(`unknown subcommand: /room ${sub}`);
         sys("  /room new [name]                 — mint a fresh room under a name and open it in a new tab");
         sys("  /room name [name]                — rename the active room (no name opens the dialog)");
+        sys("  /room setup [show|copy|new|apply] — how this room decides; share it as a link for new rooms");
         sys("  /room list                       — list joined rooms");
         sys("  /room join <cap:room:…|url>      — open a new tab for the named room");
         sys("  /room leave                      — close the active tab");
@@ -10288,6 +10967,8 @@ async function connect(): Promise<void> {
         }
         if (d.kind === "consent-record") {
           const accepted = ctx.consent.receive(d.record, d.sync === true);
+          // A poll's "check the winner for objections" turns into "started".
+          if (accepted && isUiActive()) for (const p of pollStore.values()) if (p.status === "closed") refreshPollCard(p);
           if (accepted) renderLemmas();
           if (accepted && !d.sync) {
             const { data } = d.record as RoomRecord<ConsentEvent>;
@@ -10299,6 +10980,11 @@ async function connect(): Promise<void> {
           // must get the same card a peer who was here saw open.
           if (accepted) syncDecideCards();
           refreshDecideCards();
+          return;
+        }
+        if (d.kind === "ideation-route") {
+          // Honored only from the peer it names, signed by the round's opener.
+          ctx.ideation.acceptRoute(d.record, from);
           return;
         }
         if (d.kind === "ideation-record") {
@@ -10345,6 +11031,7 @@ async function connect(): Promise<void> {
             creator: from,
             creatorLabel: String(d.creatorLabel ?? peerLabel(from)),
             createdAt: typeof d.createdAt === "number" ? d.createdAt : Date.now(),
+            ...(d.hideUntilVoted === true ? { hideUntilVoted: true } : {}),
           }, { id: dyncapEventId(d) }, ctx);
           return;
         }
@@ -10398,9 +11085,11 @@ async function connect(): Promise<void> {
           if (!poll || poll.status === "closed") return;               // idempotent
           if (from !== poll.creator) return;                           // only creator closes
           const weights = syncedGroupWeights(d.groupWeights) ?? currentGroupWeights(poll);
+          const countedBy = isCountedBy(d.countedBy) ? d.countedBy : currentCountedBy(poll);
           dispatchPoll({
             type: "close", source: "remote", pollId, actor: from,
             ...(weights !== undefined ? { groupWeights: weights } : {}),
+            ...(weights !== undefined && countedBy ? { countedBy } : {}),
           }, { id: dyncapEventId(d) }, ctx);
           return;
         }
@@ -10663,6 +11352,7 @@ async function connect(): Promise<void> {
             const key = ctx.groupPeerKeys.get(from);
             if (key) bindMembershipPeer(g, from, key);
           }
+          if (!mergeVoteWeights(g, d.voteWeights)) pinVoteWeights(g);
           groupStore.set(id, g);
           saveGroups(); renderGroups();
           addMessage(from, `created group “${g.name}”`, "peer", creatorLabel);
@@ -10684,7 +11374,25 @@ async function connect(): Promise<void> {
           const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
           const g = groupStore.get(String(d.groupId ?? ""));
-          if (!g || !isAdmin(g, from, dyncapChains.get(from)?.anchor)) return;    // only admins set group currencies
+          if (!g) return;
+          const senderAdmin = isAdmin(g, from, dyncapChains.get(from)?.anchor);
+          // The group's own rules (#484): an admin's word or a closed group vote,
+          // whichever the group allows — checked here against what this browser holds.
+          let ruled = false;
+          if (isMember(g, from) && isRuleChange(d.ruleChange) &&
+              mayChangeRule(g, "change", d.ruleChange.mode, { admin: senderAdmin, decidedBy: ruleDecision(g, "change", d.ruleChange.byIssue) }) &&
+              mergeRuleChange(g, d.ruleChange)) {
+            addMessage("", `🏛 ${g.name}: ${ruleChangeText(ruleChangeMode(g))}${d.ruleChange.byIssue ? " (decided by a group vote)" : ` (recorded by ${peerLabel(from)})`}`, "system");
+            ruled = true;
+          }
+          if (isMember(g, from) && isVoteWeights(d.voteWeights) &&
+              mayChangeRule(g, "weights", d.voteWeights.rule, { admin: senderAdmin, decidedBy: ruleDecision(g, "weights", d.voteWeights.byIssue) }) &&
+              mergeVoteWeights(g, d.voteWeights)) {
+            const { rule } = voteWeightRule(g);
+            addMessage("", `🏛 ${g.name}: votes now count ${voteRuleText(rule)}${d.voteWeights.byIssue ? " (decided by a group vote)" : ` (recorded by ${peerLabel(from)})`}`, "system");
+            ruled = true;
+          }
+          if (!senderAdmin) { if (ruled) { saveGroups(); renderGroups(); refreshGroupCard(g); } return; }    // only admins set the rest
           if (typeof d.treasury === "string") g.treasury = d.treasury;
           if (typeof d.kudos === "string") g.kudos = d.kudos;
           if (typeof d.uri === "string" && looksLikeRegistryUri(d.uri)) g.uri = d.uri;
@@ -10729,6 +11437,30 @@ async function connect(): Promise<void> {
           } else if (!entry) delete g.delegations[delegator];
           else g.delegations[delegator] = entry;
           saveGroups(); renderGroups(); refreshGroupCard(g);
+          return;
+        }
+        // Published ratings (#484): always the rater's own, so the rater is
+        // the sender's verified identity, never a field in the body.
+        if (d.kind === "rating-publish" || d.kind === "rating-withdraw" || d.kind === "rating-sync") {
+          if (!d.dyncap) return;
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          const rater = dyncapChains.get(from)?.anchor ?? "";
+          if (!rater || rater === dyncapState?.anchor) return;
+          const label = peerLabel(from); const bot = peerAgents.has(from);
+          const store = heardStore();
+          let changed = false;
+          if (d.kind === "rating-withdraw") {
+            const s = subjectFrom(d.subject);
+            if (s) changed = store.withdraw(rater, s, typeof d.at === "number" ? d.at : Date.now());
+          } else {
+            const list = d.kind === "rating-sync" ? (Array.isArray(d.ratings) ? d.ratings.slice(0, 200) : []) : [d];
+            for (const one of list) {
+              const h: HeardRating | null = heardFrom(one as Record<string, unknown>, rater, label, ctx.roomId, bot);
+              if (h && store.add(h)) changed = true;
+            }
+          }
+          if (changed) refreshRatingMarks();
           return;
         }
         if (d.kind === "gov-trust") {
@@ -10795,7 +11527,10 @@ async function connect(): Promise<void> {
           if (!title) return;
           const iid = String(r!.id ?? issueId(title));
           if (!g.issues.find((i) => i.id === iid)) {
-            const iss: Issue = { id: iid, title, by: String(r!.by ?? peerLabel(from)), at: typeof r!.at === "number" ? r!.at as number : Date.now(), status: "open" };
+            const iss: Issue = { id: iid, title, by: String(r!.by ?? peerLabel(from)), at: typeof r!.at === "number" ? r!.at as number : Date.now(), status: "open",
+              ...(r!.rule === "weights" || r!.rule === "change" ? { rule: r!.rule } : {}),
+              ...(isRatedSubject(r!.subject) ? { subject: { kind: r!.subject.kind, id: r!.subject.id, label: r!.subject.label } } : {}),
+              ...(isRatingMethod(r!.ratingMethod) ? { ratingMethod: r!.ratingMethod } : {}) };
             g.issues.push(iss);
             saveGroups(); renderGroups(); refreshGroupCard(g);
             addIssueCard(g, iss);
@@ -10978,6 +11713,11 @@ async function connect(): Promise<void> {
         renderPeers();
         announceGroupIdentity(ctx, peerId);
         signedSend(peerId, { kind: "name", name: myName, qosRecovery: 1 });
+        // Ratings you published to this room, so a joiner sees them too. Only
+        // your own: nobody relays someone else's.
+        const pubHere = ratingsForIdentity()?.list().filter((r) => r.publishedTo?.includes(ctx.roomId)) ?? [];
+        if (pubHere.length) signedSend(peerId, { kind: "rating-sync", ratings: pubHere.slice(0, 200).map((r) => ({
+          subject: { kind: r.kind, id: r.id, label: r.label }, value: r.value, at: r.at })) });
         // Recovery payloads are sent only after the remote name handshake
         // explicitly advertises support; live events and chat are unchanged.
         // The conversation so far, as this browser saw it, so a joiner reads
@@ -11009,6 +11749,9 @@ async function connect(): Promise<void> {
           ctx.qpeer?.send(peerId, { kind: "decision-review", id, review, sync: true });
         }
         for (const record of ctx.ideation.records()) ctx.qpeer?.send(peerId, { kind: "ideation-record", record, sync: true });
+        if (dyncapState && ctx.qpeer) {
+          for (const record of ctx.ideation.routesFor(dyncapState.seed, ctx.qpeer.peerId)) ctx.qpeer.send(peerId, { kind: "ideation-route", record });
+        }
         // Every voice of every wiki page, in envelopes kept well under the
         // relay's frame cap (a page alone may be up to wiki.MAX_PAGE_BYTES).
         for (const batch of wikiSyncBatches()) signedSend(peerId, { kind: "sync-wiki", entries: batch });
@@ -11283,7 +12026,7 @@ function send(): void {
     if (cmd !== "help" && cmd !== "dump") {
       sessionLog.push({ who: myName || "you", cmd, arg, summary: lines[0] ?? "" });
     }
-    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
+    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "rate" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
       qpeer.broadcast({ kind: "qlf", cmd, arg, lines });
     }
     return;
@@ -12128,9 +12871,24 @@ function mergeGroupFromSync(raw: unknown): boolean {
     const title = String(i.title ?? "");
     if (!title) continue;
     const cur = existing.issues.find((x) => x.id === iid);
-    if (!cur) { existing.issues.push({ id: iid, title, by: String(i.by ?? "?"), at: typeof i.at === "number" ? i.at as number : 0, status: i.status === "closed" ? "closed" : "open", pollId: i.pollId ? String(i.pollId) : undefined }); changed = true; }
+    if (!cur) { existing.issues.push({ id: iid, title, by: String(i.by ?? "?"), at: typeof i.at === "number" ? i.at as number : 0, status: i.status === "closed" ? "closed" : "open", pollId: i.pollId ? String(i.pollId) : undefined,
+      ...(i.rule === "weights" || i.rule === "change" ? { rule: i.rule } : {}),
+      ...(isRatedSubject(i.subject) ? { subject: { kind: i.subject.kind, id: i.subject.id, label: i.subject.label } } : {}),
+      ...(isRatingMethod(i.ratingMethod) ? { ratingMethod: i.ratingMethod } : {}) }); changed = true; }
     else if (i.pollId && !cur.pollId) { cur.pollId = String(i.pollId); changed = true; }
   }
+  // How votes count (#484): a newer recorded rule wins; a group that carries
+  // none is pinned to what it counts by now, so a later rating can't flip it.
+  // Once a group lets only a vote change its rules, a snapshot can change them
+  // only with the closed vote that decided it (held here); a new group's first
+  // snapshot is taken as it comes, like the rest of it.
+  const rc = r.ruleChange;
+  if (isRuleChange(rc) && (isNew || rc.mode === "vote" || ruleChangeMode(existing) === "admin" ||
+      ruleDecision(existing, "change", rc.byIssue) === rc.mode) && mergeRuleChange(existing, rc)) changed = true;
+  const vw = r.voteWeights;
+  if (isVoteWeights(vw) && (isNew || ruleChangeMode(existing) === "admin" ||
+      ruleDecision(existing, "weights", vw.byIssue) === vw.rule) && mergeVoteWeights(existing, vw)) changed = true;
+  if (pinVoteWeights(existing)) changed = true;
   return changed;
 }
 
@@ -12373,6 +13131,26 @@ function decideButton(label: string, onClick: () => void, cls = ""): HTMLButtonE
   return b;
 }
 
+/** The "Step N of 4" line that ties the Decide-together cards into one path. */
+function decideStepEl(step: DecideStep, done = false): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "decide-step";
+  el.textContent = stepLine(step, done);
+  return el;
+}
+
+/** This room's closed ideation rounds, for finding the round a poll came from. */
+function closedIdeationRounds(): ClosedRound[] {
+  if (!dyncapState) return [];
+  const out: ClosedRound[] = [];
+  for (const r of activeRoom.ideation.records()) {
+    if (r.data.kind !== "open") continue;
+    const v = activeRoom.ideation.view(r.data.id, dyncapState.seed);
+    if (v && v.phase === "closed") out.push({ id: v.id, question: v.question, phase: v.phase, ideas: v.ideas });
+  }
+  return out;
+}
+
 /**
  * A text box with one button; Enter submits. Returns the row. Its text survives
  * a rebuild, and a refused submission: `onSubmit` says whether the action was
@@ -12408,7 +13186,7 @@ function proposeIdea(sourceId: string, idea: string): void {
   const ctx = activeRoom;
   try {
     const { id, message } = openLinkedConsent(ctx.consent, ideationScope(ctx.roomId),
-      ctx.ideation.records(), sourceId, idea, 300, dyncapState.seed, localStorage,
+      ctx.ideation.records(), sourceId, idea, objectionWindowFor(ctx.roomId), dyncapState.seed, localStorage,
       record => ctx.qpeer?.broadcast({ kind: "consent-record", record }));
     if (!id || experience.tier === "expert") addMessage("", message, "system");
     syncDecideCards();
@@ -12467,7 +13245,7 @@ const IDEATION_PHASE_TEXT: Record<string, string> = {
   commit: "Everyone writes an idea privately. Nobody sees anyone else's until the reveal.",
   waiting: "Writing time is over. Waiting for the reveal to start.",
   reveal: "Reveal time: share the idea you sealed.",
-  closed: "Ideas are revealed. Discuss, then propose one or vote.",
+  closed: "Ideas are revealed. Discuss, then vote on them, or propose one straight to the objection round.",
   expired: "This round ran out of time before it was closed.",
   contested: "Peers hold conflicting records for this round.",
 };
@@ -12480,6 +13258,7 @@ function buildIdeationCard(id: string): HTMLElement | null {
   const q = document.createElement("div");
   q.className = "estimate-q";
   q.textContent = `🤝 ${v.question}`;
+  card.appendChild(decideStepEl(1, v.phase === "closed"));
   card.appendChild(q);
 
   const rounds = activeRoom.ideation;
@@ -12503,6 +13282,12 @@ function buildIdeationCard(id: string): HTMLElement | null {
     + (v.ideas.length ? ` · ${v.ideas.length} revealed` : "")
     + (live ? ` · ${decideCountdown(v.deadline)} left` : "");
   card.appendChild(stat);
+  if (v.anonymous) {
+    const note = document.createElement("div");
+    note.className = "estimate-stat";
+    note.textContent = "🕶 " + ANONYMOUS_NOTICE;
+    card.appendChild(note);
+  }
 
   if (v.canCommit) {
     card.appendChild(decideInputRow(`ideation:${id}`, "your idea, kept private until the reveal…", "seal",
@@ -12734,6 +13519,8 @@ function buildConsentCard(id: string): HTMLElement | null {
   const q = document.createElement("div");
   q.className = "estimate-q";
   q.textContent = `✋ Proposal: ${v.proposal}`;
+  const recorded = lemmaStore.get(canonLemma(v.proposal))?.decision === true || !!activeRoom.consent.review(id);
+  card.appendChild(v.status === "safe enough to try" ? decideStepEl(4, recorded) : decideStepEl(3));
   card.appendChild(q);
 
   const stat = document.createElement("div");
@@ -12791,8 +13578,15 @@ function buildConsentCard(id: string): HTMLElement | null {
   if (v.status === "safe enough to try") {
     if (activeRoom.consent.review(id)) card.appendChild(reviewSummary(id, false));
     else {
-      if (v.opener) ctrls.appendChild(decideButton("record with prediction", () => void editReview(id, false)));
-      ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+      if (recorded) {
+        const done = document.createElement("span");
+        done.className = "poll-you";
+        done.textContent = "✓ recorded as a decision";
+        ctrls.appendChild(done);
+      } else {
+        if (v.opener) ctrls.appendChild(decideButton("record with prediction", () => void editReview(id, false)));
+        ctrls.appendChild(decideButton("record as decision", () => runDecide(`/decide ${v.proposal}`)));
+      }
     }
     if (experience.tier === "simple") {
       const fund = decideButton("Test REV / funding status", () => { void openTrialFunding(); });
@@ -13022,7 +13816,8 @@ function lockNominations(poll: Poll): void {
 // the 500-line card cap, export). Idempotent callers ensure it logs once.
 function postPollClosedMessage(poll: Poll): void {
   const result = poll.result ?? tally(poll);
-  addMessage("", `🗳 poll closed — “${poll.question}” · ${summarizeWinners(poll, result)} (${result.totalBallots} vote${result.totalBallots === 1 ? "" : "s"})`, "system");
+  const how = poll.countedBy ? ` · ${countedByText(poll.countedBy)}` : "";
+  addMessage("", `🗳 poll closed — “${poll.question}” · ${summarizeWinners(poll, result)} (${result.totalBallots} vote${result.totalBallots === 1 ? "" : "s"})${how}`, "system");
 }
 
 function closePoll(poll: Poll): Poll {
@@ -13030,11 +13825,15 @@ function closePoll(poll: Poll): Poll {
   if (current.status !== "open") return current;
   if (current.creator !== myPeerId()) { addMessage("", "only the poll creator can close it", "system"); return current; }
   const weights = currentGroupWeights(current);
+  const countedBy = currentCountedBy(current);
   dispatchPoll({
     type: "close", source: "local", pollId: current.id, actor: myPeerId(),
     ...(weights !== undefined ? { groupWeights: weights } : {}),
+    ...(weights !== undefined && countedBy ? { countedBy } : {}),
   });
-  return pollStore.get(current.id) ?? current;
+  const closed = pollStore.get(current.id) ?? current;
+  if (closed.status === "closed") applyRuleVote(closed);
+  return closed;
 }
 
 // Drop a poll from local state and replace its live card with a "removed" note.
@@ -13100,7 +13899,13 @@ function forgetNote(token: string): void {
   addMessage("", `· deleted ${n.currency} ${n.denomination} note (value destroyed)`, "system");
 }
 
-function createPoll(question: string, optionTexts: string[], method: PollMethod): Poll {
+/** Strip a trailing `blind` word: the asker wants counts hidden until each person votes. */
+function takeBlind(text: string): { text: string; blind: boolean } {
+  const m = /\s+blind\s*$/i.exec(" " + text);
+  return m ? { text: (" " + text).slice(0, m.index).trim(), blind: true } : { text, blind: false };
+}
+const BLIND_NOTE = "counts hidden until you vote — on screen only; ballots are not secret";
+function createPoll(question: string, optionTexts: string[], method: PollMethod, hideUntilVoted = false): Poll {
   const now = Date.now();
   const id = `poll-${myPeerId().slice(-4)}-${now.toString(36)}`;
   const by = myName || shortId(myPeerId());
@@ -13113,6 +13918,7 @@ function createPoll(question: string, optionTexts: string[], method: PollMethod)
   dispatchPoll({
     type: "open", source: "local", id, question, method, options,
     creator: poll.creator, creatorLabel: poll.creatorLabel, createdAt: poll.createdAt,
+    ...(hideUntilVoted ? { hideUntilVoted: true } : {}),
   });
   return pollStore.get(id) ?? poll;
 }
@@ -13126,6 +13932,9 @@ function buildPollCard(poll: Poll): HTMLElement {
   card.className = "poll-card";
   card.dataset.poll = poll.id;
   if (view.kind !== "card") return card;
+  // A poll made from a sealed-ideas round is step 2 of the Decide-together path.
+  const source = pollSource(poll, closedIdeationRounds());
+  if (source) card.appendChild(decideStepEl(2, poll.status === "closed"));
 
   const q = document.createElement("div");
   q.className = "poll-q";
@@ -13165,7 +13974,7 @@ function buildPollCard(poll: Poll): HTMLElement {
 
     const count = document.createElement("span");
     count.className = "poll-count";
-    count.textContent = String(opt.count);
+    count.textContent = opt.countText;
     row.appendChild(count);
 
     if (opt.voteLabel !== null) {
@@ -13227,7 +14036,31 @@ function buildPollCard(poll: Poll): HTMLElement {
     cl.addEventListener("click", () => closePoll(poll));
     ctrls.appendChild(cl);
   }
-  if (view.decision) {
+  // Once the winner is in an objection round, the record comes from that card.
+  let objectionStarted = false;
+  if (source && poll.status === "closed") {
+    if (source.winner === null) {
+      const why = document.createElement("span");
+      why.className = "poll-you";
+      why.textContent = `No objection round yet: ${source.reason}.`;
+      ctrls.appendChild(why);
+    } else if (proposalOpened(activeRoom.consent.records(), source.winner)) {
+      objectionStarted = true;
+      const started = document.createElement("span");
+      started.className = "poll-you";
+      started.textContent = "✓ objection round started — see the proposal card";
+      ctrls.appendChild(started);
+    } else {
+      const winner = source.winner;
+      const go = document.createElement("button");
+      go.className = "poll-ctlbtn poll-close";
+      go.textContent = "Next: check the winner for objections";
+      go.title = `Anyone may object to “${winner}”, with a reason, before it is recorded`;
+      go.addEventListener("click", () => { proposeIdea(source.roundId, winner); refreshPollCard(poll); });
+      ctrls.appendChild(go);
+    }
+  }
+  if (view.decision && !objectionStarted) {
     const decision = view.decision;
     if (decision.recorded) {
       const done = document.createElement("span");
@@ -14187,6 +15020,34 @@ function syncedGroupWeights(value: unknown): Record<string, number> | undefined 
     typeof weight === "number" && Number.isFinite(weight) && weight >= 0));
 }
 
+function govResolution(g: Group, issue: Issue, poll: Poll) {
+  const members = Object.keys(g.members);
+  const deleg = delegationMapFor(g, issue.id);
+  const direct = new Set(members.filter(p =>
+    (poll.ballots[p]?.length ?? 0) > 0 && g.members[p].admission === poll.ballotAdmissions?.[p]));
+  return resolveWeights(members, deleg, direct, trustWeightsFor(g));
+}
+/** How this group poll's votes are counted right now (frozen into the record on close). */
+function currentCountedBy(poll: Poll): CountedBy | undefined {
+  const linked = groupPoll(poll);
+  return linked ? countedByFor(linked.group, govResolution(linked.group, linked.issue, poll)) : undefined;
+}
+/**
+ * How a record shows the way its votes were counted: a letter, its plain word,
+ * and what it means. One letter each (Jim: plain words, no two sharing a
+ * letter). The wire keeps the stable ids; only this table changes the wording.
+ */
+const COUNTED_BY_LABEL: Record<CountedBy, { letter: string; word: string; means: string }> = {
+  democratic: { letter: "E", word: "Equal", means: "one member, one vote" },
+  trust: { letter: "T", word: "Trust", means: "weighted by trust ratings" },
+  assigned: { letter: "A", word: "Assigned", means: "some votes assigned to another member" },
+  // Reserved: a delegate must be a member today, so no vote can leave the group.
+  delegated: { letter: "D", word: "Delegated", means: "some votes delegated outside the group" },
+};
+function countedByText(c: CountedBy): string {
+  const l = COUNTED_BY_LABEL[c];
+  return `[${l.letter}] ${l.word}: ${l.means}`;
+}
 function govWeights(g: Group, issue: Issue, poll: Poll, acceptedDirect?: Set<string>): Record<string, number> {
   const members = Object.keys(g.members);
   const deleg = delegationMapFor(g, issue.id);
@@ -14194,16 +15055,24 @@ function govWeights(g: Group, issue: Issue, poll: Poll, acceptedDirect?: Set<str
     (poll.ballots[p]?.length ?? 0) > 0 && g.members[p].admission === poll.ballotAdmissions?.[p]));
   // Trust-weighted liquid democracy: a member carries 1 + the affirmative trust
   // others place in them (flat 1 each when no ratings exist → plain one-vote).
-  return resolveWeights(members, deleg, direct, trustWeightsFor(g)).weightByVoter;
+  const trust = trustWeightsFor(g);
+  // A root-mean-square rating squares each member's trust weight (#484, 25 Dec):
+  // a crowd of low-trust raters counts for little, a zero-trust rater still
+  // counts 1, and votes assigned to someone still add one member at a time.
+  // An equal group is unchanged (1² = 1), so it gets the plain RMS.
+  const base = issue.subject && issue.ratingMethod === "rms" && trust
+    ? Object.fromEntries(Object.entries(trust).map(([m, w]) => [m, w * w])) : trust;
+  return resolveWeights(members, deleg, direct, base).weightByVoter;
 }
 
 function createGroup(name: string): Group {
   const me = myPeerId();
   const g = createSignedGroup(activeRoom.roomId, dyncapState!.seed, me, govLabel().slice(0, 128), name);
   g.members[me].anchor = dyncapState!.anchor;
+  g.voteWeights = { rule: "equal", at: 0 };       // one member, one vote until the group decides (#484)
   groupStore.set(g.id, g); saveGroups(); renderGroups();
   signedBroadcast({ kind: "group-open", id: g.id, name: g.name, creatorLabel: g.creatorLabel,
-    createdAt: g.createdAt, root: g.membership!.root });
+    createdAt: g.createdAt, root: g.membership!.root, voteWeights: g.voteWeights });
   return g;
 }
 
@@ -14350,6 +15219,120 @@ function govSetDelegate(g: Group, delegate: string | null, issueId?: string): vo
 }
 // Set/clear your affirmative-trust rating for another member (the RGOV liquid-
 // trust extension). rating 0 clears. Self-signed — you set only your own row.
+/** What a /gov trust level is (#484 step 2): a computation, not the group's view. */
+const GOV_LEVELS_ARE = "worked out from the admins' ratings, not decided by the group";
+function voteRuleText(rule: VoteWeightRule): string {
+  return rule === "trust" ? "by trust (1 + trust level)" : "one member, one vote";
+}
+/** One line for the card and /gov status: the rule, and whether the group chose it. */
+function voteRuleSummary(g: Group): string {
+  const { rule, decided } = voteWeightRule(g);
+  if (decided) return `${voteRuleText(rule)} (the group's rule)`;
+  return rule === "trust"
+    ? `${voteRuleText(rule)} — an older rule this group never confirmed`
+    : `${voteRuleText(rule)} (the default; ratings don't change it)`;
+}
+// Record how the group's votes count. Admin-only, carried on group-meta and
+// sync-gov; latest `at` wins.
+function govSetVoteWeights(g: Group, rule: VoteWeightRule, byIssue?: string): void {
+  g.voteWeights = { rule, at: Date.now(), ...(byIssue ? { byIssue } : {}) };
+  saveGroups(); renderGroups(); refreshGroupCard(g);
+  signedBroadcast({ kind: "group-meta", groupId: g.id, voteWeights: g.voteWeights });
+}
+// Who may change how votes count (#484). An admin may hand it to the group's
+// vote; only a closed group vote hands it back.
+function govSetRuleChange(g: Group, mode: RuleChangeMode, byIssue?: string): void {
+  g.ruleChange = { mode, at: Date.now(), ...(byIssue ? { byIssue } : {}) };
+  saveGroups(); renderGroups(); refreshGroupCard(g);
+  signedBroadcast({ kind: "group-meta", groupId: g.id, ruleChange: g.ruleChange });
+}
+function ruleChangeText(mode: RuleChangeMode): string {
+  return mode === "vote" ? "only a group vote changes how votes count" : "an admin records how votes count, or a group vote decides it";
+}
+/** Open a group vote on one of the group's rules, with the fixed options every peer reads the same way. */
+function govOpenRuleVote(g: Group, kind: RuleIssueKind): Issue {
+  const open = g.issues.find((i) => i.rule === kind && i.pollId && pollStore.get(i.pollId)?.status === "open");
+  if (open) { addIssueCard(g, open); return open; }
+  const when = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const issue = govNewIssue(g, `${RULE_ISSUES[kind].title} (${when})`, kind);
+  govOpenVote(g, issue, "approval", Object.values(RULE_ISSUES[kind].options));
+  showGroupCard(g);
+  return issue;
+}
+/** Ask the group to rate something: one open question per subject at a time. */
+function govOpenRating(g: Group, s: RatedSubject, method: RatingMethod = "rms", hideUntilVoted = false): Issue {
+  const open = g.issues.find((i) => i.subject && i.subject.kind === s.kind && i.subject.id === s.id &&
+    i.pollId && pollStore.get(i.pollId)?.status === "open");
+  if (open) { addIssueCard(g, open); return open; }
+  const when = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const issue = govNewIssue(g, `How would we rate ${s.label}? (${when})`, undefined, { kind: s.kind, id: s.id, label: s.label }, method);
+  govOpenVote(g, issue, "approval", [...RATING_OPTIONS], hideUntilVoted);
+  showGroupCard(g);
+  return issue;
+}
+/** A group's rating from one closed question, or null while it is open or had no votes. */
+function decidedRating(g: Group, issue: Issue): (GroupRating & { countedBy?: CountedBy }) | null {
+  if (!issue.subject || !issue.pollId) return null;
+  const poll = pollStore.get(issue.pollId);
+  if (!poll || poll.status !== "closed" || !poll.groupWeights) return null;
+  const r = groupRating(poll, poll.groupWeights, issueRatingMethod(issue));
+  return r ? { ...r, ...(poll.countedBy ? { countedBy: poll.countedBy } : {}) } : null;
+}
+/** A question's method; one asked before the choice existed closed as a weighted median. */
+function issueRatingMethod(issue: Issue): RatingMethod { return issue.ratingMethod ?? "median"; }
+const RATING_METHOD_TEXT: Record<RatingMethod, string> = {
+  rms: "root mean square", median: "weighted median", max: "highest rating",
+};
+/** "4.2 of 5 (root mean square of 3 votes, ratings 3–5, E Equal)" */
+function groupRatingText(r: GroupRating & { countedBy?: CountedBy }): string {
+  const range = r.min === r.max ? `all ${r.min}` : `ratings ${r.min}–${r.max}`;
+  const how = r.countedBy ? `, ${COUNTED_BY_LABEL[r.countedBy].letter} ${COUNTED_BY_LABEL[r.countedBy].word}` : "";
+  return `${r.value} of ${RATING_MAX} (${RATING_METHOD_TEXT[r.method]} of ${r.voters} vote${r.voters === 1 ? "" : "s"}, ${range}${how})`;
+}
+/** Every group's decided rating of a subject: the latest closed question in each group. */
+function groupDecisionsOn(s: RatedSubject): Array<{ g: Group } & GroupRating & { countedBy?: CountedBy }> {
+  const out: Array<{ g: Group } & GroupRating & { countedBy?: CountedBy }> = [];
+  for (const g of groupStore.values()) {
+    const issues = g.issues.filter((i) => i.subject?.kind === s.kind && i.subject.id === s.id).sort((a, b) => b.at - a.at);
+    for (const i of issues) { const d = decidedRating(g, i); if (d) { out.push({ g, ...d }); break; } }
+  }
+  return out;
+}
+/**
+ * What a closed vote on one of the group's rules decided: the value of its one
+ * winner, counted with the group's weights. Null if there is no such closed
+ * vote here, or it ended in a tie or with no votes.
+ */
+function ruleDecision(g: Group, kind: RuleIssueKind, byIssue: string | undefined): string | null {
+  if (!byIssue) return null;
+  const issue = g.issues.find((i) => i.id === byIssue);
+  if (!issue || issue.rule !== kind || !issue.pollId) return null;
+  const poll = pollStore.get(issue.pollId);
+  if (!poll || poll.status !== "closed" || !poll.groupWeights) return null;
+  const res = poll.result ?? tally(poll, poll.groupWeights);
+  if (res.winners.length !== 1) return null;
+  const opt = poll.options.find((o) => o.id === res.winners[0]);
+  return opt ? ruleValueOf(kind, opt.text) : null;
+}
+// When this browser closes a vote on a group rule, it records the winner as
+// the rule, naming the vote so every peer can check it against its own copy.
+function applyRuleVote(poll: Poll): void {
+  const linked = groupPoll(poll);
+  const kind = linked?.issue.rule;
+  if (!linked || !kind) return;
+  const { group: g, issue } = linked;
+  const value = ruleDecision(g, kind, issue.id);
+  if (value === null) { addMessage("", `🏛 ${g.name}: “${issue.title}” closed with no single winner, so the rule is unchanged`, "system"); return; }
+  if (kind === "weights") {
+    if (voteWeightRule(g).rule === value && voteWeightRule(g).decided) return;
+    govSetVoteWeights(g, value as VoteWeightRule, issue.id);
+    addMessage("", `🏛 ${g.name}: the group voted — votes now count ${voteRuleText(value as VoteWeightRule)}`, "system");
+  } else {
+    if (ruleChangeMode(g) === value) return;
+    govSetRuleChange(g, value as RuleChangeMode, issue.id);
+    addMessage("", `🏛 ${g.name}: the group voted — ${ruleChangeText(value as RuleChangeMode)}`, "system");
+  }
+}
 function govSetTrust(g: Group, ratee: string, rating: number): void {
   const me = myPeerId();
   const r = Math.max(0, Math.min(TRUST_MAX, Math.round(rating)));
@@ -14405,11 +15388,11 @@ function govPublishVault(g: Group, rec: VaultRecord): void {
   signedBroadcast({ kind: "gov-vault", groupId: g.id, handle: rec.handle, anchor: rec.anchor, blob: rec.blob, at: rec.at });
 }
 
-function govNewIssue(g: Group, title: string): Issue {
+function govNewIssue(g: Group, title: string, rule?: RuleIssueKind, subject?: RatedSubject, ratingMethod?: RatingMethod): Issue {
   const iid = issueId(title);
   let iss = g.issues.find((i) => i.id === iid);
   if (!iss) {
-    iss = { id: iid, title, by: govLabel(), at: Date.now(), status: "open" };
+    iss = { id: iid, title, by: govLabel(), at: Date.now(), status: "open", ...(rule ? { rule } : {}), ...(subject ? { subject } : {}), ...(ratingMethod ? { ratingMethod } : {}) };
     g.issues.push(iss); saveGroups(); renderGroups(); refreshGroupCard(g);
     addIssueCard(g, iss);
     signedBroadcast({ kind: "group-issue", groupId: g.id, issue: iss });
@@ -14418,8 +15401,8 @@ function govNewIssue(g: Group, title: string): Issue {
   }
   return iss;
 }
-function govOpenVote(g: Group, issue: Issue, method: PollMethod, optionTexts: string[]): void {
-  const poll = createPoll(`[${g.name}] ${issue.title}`, optionTexts, method);
+function govOpenVote(g: Group, issue: Issue, method: PollMethod, optionTexts: string[], hideUntilVoted = false): void {
+  const poll = createPoll(`[${g.name}] ${issue.title}`, optionTexts, method, hideUntilVoted);
   issue.pollId = poll.id; issue.status = "open";
   saveGroups(); renderGroups(); refreshGroupCard(g); refreshIssueCard(g, issue);
   signedBroadcast({ kind: "group-vote", groupId: g.id, issueId: issue.id, pollId: poll.id });
@@ -14440,10 +15423,24 @@ function issueResultText(g: Group, issue: Issue): string {
   if (!issue.pollId) return "no vote yet";
   const poll = pollStore.get(issue.pollId);
   if (!poll) return "vote pending sync";
+  if (resultsHiddenFor(poll, myPeerId())) {
+    const n = Object.keys(poll.ballots).length;
+    return `${n} vote${n === 1 ? "" : "s"} so far · ${BLIND_NOTE}`;
+  }
   const weights = govWeights(g, issue, poll);
+  if (issue.subject) {
+    // A rating question: worked out by the question's method, the group's only once closed.
+    const closed = poll.status === "closed" && poll.groupWeights;
+    const r = groupRating(poll, closed ? poll.groupWeights! : weights, issueRatingMethod(issue));
+    if (!r) return closed ? "closed with no votes — no group rating" : "no votes yet";
+    const how = closed ? poll.countedBy : countedByFor(g, govResolution(g, issue, poll));
+    return closed ? `the group rated it ${groupRatingText({ ...r, ...(how ? { countedBy: how } : {}) })}`
+      : `${r.value} so far — not the group's until it closes · ${RATING_METHOD_TEXT[r.method]} of ${r.voters} vote${r.voters === 1 ? "" : "s"}`;
+  }
   const res = poll.status === "closed" && poll.groupWeights && poll.result ? poll.result : tally(poll, weights);
   const verb = poll.status === "closed" ? "winner" : "leading";
-  return `${verb}: ${summarizeWinners(poll, res).replace(/^.*?: /, "")} · ${res.totalBallots} weight`;
+  const how = poll.status === "closed" ? poll.countedBy : countedByFor(g, govResolution(g, issue, poll));
+  return `${verb}: ${summarizeWinners(poll, res).replace(/^.*?: /, "")} · ${res.totalBallots} weight${how ? ` · ${countedByText(how)}` : ""}`;
 }
 
 function buildGroupCard(g: Group): HTMLElement {
@@ -14488,7 +15485,7 @@ function buildGroupCard(g: Group): HTMLElement {
     // trust-level selector — confer a level strictly below your own (members with standing)
     if (member && m.peerId !== me && maxAssign >= 0) {
       const sel = document.createElement("select"); sel.className = "poll-ctlbtn";
-      sel.title = `confer a trust level below your own (you are level ${myLevel})`;
+      sel.title = `confer a trust level below your own (you are level ${myLevel}, ${GOV_LEVELS_ARE})`;
       const cur = Math.min(g.trustRatings?.[me]?.[m.peerId] ?? 0, maxAssign);
       for (let lvl = 0; lvl <= maxAssign; lvl++) {
         const opt = document.createElement("option"); opt.value = String(lvl);
@@ -14534,6 +15531,44 @@ function buildGroupCard(g: Group): HTMLElement {
     const tn = document.createElement("div"); tn.className = "poll-you";
     tn.textContent = `liquid trust: vote weight = 1 + level (admins root at ${TRUST_MAX}); ⚠ = discredited by a ⅔ censure quorum`;
     card.appendChild(tn);
+  }
+  if (member && g.trustRatings && Object.keys(g.trustRatings).length) {
+    const ln = document.createElement("div"); ln.className = "poll-you";
+    ln.textContent = `trust levels here are ${GOV_LEVELS_ARE}`;
+    card.appendChild(ln);
+  }
+  // How votes count (#484): shown to everyone; an admin can record the rule.
+  {
+    const vr = voteWeightRule(g);
+    const vn = document.createElement("div"); vn.className = "poll-you";
+    const mode = ruleChangeMode(g);
+    vn.textContent = `votes count ${voteRuleSummary(g)} · ${ruleChangeText(mode)}`;
+    card.appendChild(vn);
+    const direct = admin && mode === "admin";
+    if (!direct && member) {
+      const b = document.createElement("button"); b.className = "poll-ctlbtn";
+      b.textContent = "Vote on how votes count";
+      b.title = "opens a group vote; its winner becomes the rule";
+      b.addEventListener("click", () => { setFocusedGroup(g.id); handleCommand(`/gov weights ${vr.rule === "trust" ? "equal" : "trust"}`); });
+      card.appendChild(b);
+    }
+    if (admin && mode === "admin") {
+      const b = document.createElement("button"); b.className = "poll-ctlbtn";
+      b.textContent = "Let only a group vote change this";
+      b.title = "after this, no admin can change how votes count alone; only a group vote can switch it back";
+      b.addEventListener("click", () => { setFocusedGroup(g.id); handleCommand("/gov weights by vote"); });
+      card.appendChild(b);
+    }
+    if (direct) {
+      const choices: VoteWeightRule[] = !vr.decided && vr.rule === "trust" ? ["trust", "equal"] : [vr.rule === "trust" ? "equal" : "trust"];
+      for (const rule of choices) {
+        const b = document.createElement("button"); b.className = "poll-ctlbtn";
+        b.textContent = rule === vr.rule ? "Keep counting by trust" : rule === "equal" ? "Count one member, one vote" : "Count votes by trust";
+        b.title = "record the rule the group chose — closed votes keep the weights they were counted with";
+        b.addEventListener("click", () => { setFocusedGroup(g.id); handleCommand(`/gov weights ${rule}`); });
+        card.appendChild(b);
+      }
+    }
   }
 
   // Issues
@@ -14970,6 +16005,7 @@ async function init(): Promise<void> {
   if (pendingRoomNotice) { addMessage("", pendingRoomNotice, "system"); pendingRoomNotice = null; }
   tabJoinBtn.addEventListener("click", () => { setTabMenuOpen(false); void joinRoomDialog(); });
   tabEditBtn.addEventListener("click", () => { setTabMenuOpen(false); editRoomNameDialog(uiActiveRoom.roomId); });
+  tabSetupBtn?.addEventListener("click", () => { setTabMenuOpen(false); roomSetupDialog({ kind: "edit", roomId: uiActiveRoom.roomId }); });
   // Double-click a tab to rename it. Listened for on the list, not each tab:
   // the first click of a double-click on another tab switches to it, which
   // repaints the tabs, so the element first clicked is gone by the second.
@@ -15080,6 +16116,8 @@ async function init(): Promise<void> {
   // After the restore, so the line is painted once: a Decide-together invite
   // explains the flow in place of the general welcome.
   if (presetNote) { addMessage("", presetNote, "system"); presetNote = null; }
+  // Opened from a setup link: offer the new room it describes, ready to change.
+  if (pendingSetupHref) { const href = pendingSetupHref; pendingSetupHref = null; newRoomFromSetup(href); }
 }
 
 /**

@@ -646,6 +646,9 @@ the question, the size, the cadence and the window.
 If a group only keeps rule 1 and rule 8, it has run a usable trial. The other six improve the record;
 they are not the price of admission.
 
+For the session itself — what each person clicks at each step, and a stall log for rule 8 — use the
+one-page run sheet, [Running a Decide together session](decide-together-session.md).
+
 ## Data, consent and privacy
 
 Rooms are local-first, and browsers keep their own records:

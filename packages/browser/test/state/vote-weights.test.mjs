@@ -1,0 +1,175 @@
+// vote-weights.test.mjs — quantum-os#484 step 1: a rating never changes how a
+// group's votes count by itself. Only the group's recorded rule does.
+//
+// Covers gov.ts (the browser) and its Node port in scripts/qos-cli/gov.mjs,
+// which the room agents use to weigh a game's votes.
+
+import { join } from "node:path";
+import { createRunner, loadModule, assertEqual, assert, BROWSER_ROOT } from "./helpers/harness.mjs";
+
+const gov = await loadModule("./src/gov.ts");
+const nodeGov = await import(join(BROWSER_ROOT, "..", "..", "scripts", "qos-cli", "gov.mjs"));
+const runner = createRunner("vote-weights.test.mjs");
+
+const member = (peerId, role = "member") => ({ peerId, role, label: peerId, at: 0 });
+function group(extra = {}) {
+  return {
+    id: "g1", name: "G", creator: "admin", creatorLabel: "admin", createdAt: 1,
+    members: { admin: member("admin", "admin"), ana: member("ana"), bo: member("bo") },
+    delegations: {}, issues: [], ...extra,
+  };
+}
+const flat = { admin: 1, ana: 1, bo: 1 };
+
+await runner.test("a new group counts one member, one vote", () => {
+  const g = group({ voteWeights: { rule: "equal", at: 0 } });
+  assertEqual(gov.trustWeightsFor(g), flat);
+  assertEqual(gov.voteWeightRule(g), { rule: "equal", decided: false });
+});
+
+await runner.test("the first rating does not change the count", () => {
+  const g = group({ voteWeights: { rule: "equal", at: 0 } });
+  g.trustRatings = { admin: { ana: 4 } };
+  assertEqual(gov.trustWeightsFor(g), flat, "rating alone leaves every vote at 1");
+  assertEqual(gov.trustLevels(g).ana, 4, "the rating itself is kept");
+});
+
+await runner.test("a group with no rule and no ratings is pinned to equal, so a later rating can't flip it", () => {
+  const g = group();
+  assert(gov.pinVoteWeights(g), "pinned");
+  assertEqual(g.voteWeights, { rule: "equal", at: 0 });
+  g.trustRatings = { admin: { ana: 4 } };
+  assertEqual(gov.trustWeightsFor(g), flat);
+  assert(!gov.pinVoteWeights(g), "pinning again is a no-op");
+});
+
+await runner.test("an older group that already has ratings keeps counting by trust until it confirms", () => {
+  const g = group({ trustRatings: { admin: { ana: 4 } } });
+  assertEqual(gov.voteWeightRule(g), { rule: "trust", decided: false });
+  gov.pinVoteWeights(g);
+  assertEqual(g.voteWeights, { rule: "trust", at: 0 });
+  assertEqual(gov.trustWeightsFor(g), { admin: 6, ana: 5, bo: 1 });
+});
+
+await runner.test("the recorded rule decides, and the latest one wins", () => {
+  const g = group({ trustRatings: { admin: { ana: 4 } }, voteWeights: { rule: "trust", at: 0 } });
+  assert(gov.mergeVoteWeights(g, { rule: "equal", at: 10 }), "a decision replaces the default");
+  assertEqual(gov.voteWeightRule(g), { rule: "equal", decided: true });
+  assertEqual(gov.trustWeightsFor(g), flat);
+  assert(!gov.mergeVoteWeights(g, { rule: "trust", at: 5 }), "an older one is ignored");
+  assert(!gov.mergeVoteWeights(g, { rule: "trust", at: -1 }), "a malformed one is ignored");
+  assert(!gov.mergeVoteWeights(g, { rule: "weighted", at: 20 }), "an unknown rule is ignored");
+  assert(gov.mergeVoteWeights(g, { rule: "trust", at: 20 }), "a newer one applies");
+  assertEqual(gov.trustWeightsFor(g), { admin: 6, ana: 5, bo: 1 });
+});
+
+await runner.test("trust rule with no ratings is still one vote each", () => {
+  const g = group({ voteWeights: { rule: "trust", at: 10 } });
+  assertEqual(gov.trustWeightsFor(g), flat);
+});
+
+await runner.test("resolveWeights with the rule: three ballots count 1, 1, 1 after a rating", () => {
+  const g = group({ voteWeights: { rule: "equal", at: 0 }, trustRatings: { admin: { ana: 1 } } });
+  const r = gov.resolveWeights(Object.keys(g.members), {}, new Set(["admin", "ana", "bo"]), gov.trustWeightsFor(g));
+  assertEqual(r.weightByVoter, flat);
+});
+
+await runner.test("a closed vote's record says how it was counted", () => {
+  const eq = group({ voteWeights: { rule: "equal", at: 0 } });
+  const all = new Set(["admin", "ana", "bo"]);
+  assertEqual(gov.countedByFor(eq, gov.resolveWeights(Object.keys(eq.members), {}, all, gov.trustWeightsFor(eq))), "democratic");
+  const del = gov.resolveWeights(Object.keys(eq.members), { bo: "ana" }, new Set(["admin", "ana"]), gov.trustWeightsFor(eq));
+  assertEqual(gov.countedByFor(eq, del), "assigned");
+  const tr = group({ voteWeights: { rule: "trust", at: 5 }, trustRatings: { admin: { ana: 2 } } });
+  assertEqual(gov.countedByFor(tr, gov.resolveWeights(Object.keys(tr.members), {}, all, gov.trustWeightsFor(tr))), "trust");
+});
+
+await runner.test("parity: the agents' port reads the rule the same way", () => {
+  const cases = [
+    group(), group({ trustRatings: { admin: { ana: 4 } } }),
+    group({ trustRatings: { admin: { ana: 4 } }, voteWeights: { rule: "equal", at: 0 } }),
+    group({ trustRatings: { admin: { ana: 4 } }, voteWeights: { rule: "trust", at: 9 } }),
+    group({ voteWeights: { rule: "trust", at: 9 } }),
+  ];
+  for (const g of cases) {
+    assertEqual(nodeGov.voteWeightRule(g), gov.voteWeightRule(g));
+    const byTrust = Object.values(gov.trustWeightsFor(g)).some((w) => w !== 1);
+    assertEqual(nodeGov.countsByTrust(g), byTrust && gov.groupHasRatings(g));
+  }
+});
+
+await runner.test("who may change the rule: an admin by default, a vote always, only a vote once the group says so", () => {
+  const g = group();
+  assertEqual(gov.ruleChangeMode(g), "admin");
+  // admin mode: an admin records it, a member alone cannot, a vote can
+  assert(gov.mayChangeRule(g, "weights", "trust", { admin: true, decidedBy: null }));
+  assert(!gov.mayChangeRule(g, "weights", "trust", { admin: false, decidedBy: null }));
+  assert(gov.mayChangeRule(g, "weights", "trust", { admin: false, decidedBy: "trust" }));
+  assert(!gov.mayChangeRule(g, "weights", "trust", { admin: false, decidedBy: "equal" }), "a vote decides only what it decided");
+  assert(gov.mayChangeRule(g, "change", "vote", { admin: true, decidedBy: null }), "an admin may hand the rule to the group");
+  // vote mode: no admin alone, in either direction
+  assert(gov.mergeRuleChange(g, { mode: "vote", at: 5 }));
+  assertEqual(gov.ruleChangeMode(g), "vote");
+  assert(!gov.mayChangeRule(g, "weights", "trust", { admin: true, decidedBy: null }));
+  assert(!gov.mayChangeRule(g, "change", "admin", { admin: true, decidedBy: null }), "only a vote hands it back");
+  assert(gov.mayChangeRule(g, "change", "admin", { admin: false, decidedBy: "admin" }));
+  assert(gov.mayChangeRule(g, "weights", "equal", { admin: false, decidedBy: "equal" }));
+  // latest wins, malformed is refused
+  assert(!gov.mergeRuleChange(g, { mode: "admin", at: 5 }));
+  assert(!gov.mergeRuleChange(g, { mode: "nobody", at: 9 }));
+  assert(gov.mergeRuleChange(g, { mode: "admin", at: 9, byIssue: "i1" }));
+  assertEqual(g.ruleChange, { mode: "admin", at: 9, byIssue: "i1" });
+});
+
+await runner.test("a rule vote's options read back as the rule, case and spacing aside", () => {
+  for (const kind of ["weights", "change"]) {
+    for (const [value, label] of Object.entries(gov.RULE_ISSUES[kind].options)) {
+      assertEqual(gov.ruleValueOf(kind, label), value);
+      assertEqual(gov.ruleValueOf(kind, `  ${label.toUpperCase()} `), value);
+    }
+  }
+  assertEqual(gov.ruleValueOf("weights", "Pizza"), null);
+  assertEqual(gov.ruleValueOf("weights", gov.RULE_ISSUES.change.options.vote), null);
+});
+
+await runner.test("a group's rating: root mean square by default, median or max by choice (#484)", () => {
+  const options = gov.RATING_OPTIONS.map((text, i) => ({ id: `o${i + 1}`, text }));
+  const poll = (ballots) => ({ options, ballots });
+  const m = (b, w) => gov.groupRating(poll(b), w, "median");
+  // the median: one vote each 1, 4, 5 → 4
+  assertEqual(m({ a: ["o1"], b: ["o4"], c: ["o5"] }, { a: 1, b: 1, c: 1 }),
+    { value: 4, voters: 3, weight: 3, method: "median", min: 1, max: 5 });
+  // weight moves it: a carries 3 (assigned votes) → 1
+  assertEqual(m({ a: ["o1"], b: ["o4"], c: ["o5"] }, { a: 3, b: 1, c: 1 }).value, 1);
+  // an even split takes the lower median, so every browser agrees
+  assertEqual(m({ a: ["o2"], b: ["o4"] }, { a: 1, b: 1 }).value, 2);
+  // a ballot naming several stars counts as their median; no weight, no vote
+  assertEqual(m({ a: ["o5", "o1", "o3"] }, { a: 1 }).value, 3);
+  // the default: sqrt((1+16+25)/3) = 3.74 → 3.7, leaning above the mean (3.3)
+  assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o4"], c: ["o5"] }), { a: 1, b: 1, c: 1 }).value, 3.7);
+  // many low ratings don't drown a strong one as they do in the mean: 1,1,1,5 → mean 2, rms 2.6
+  assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o1"], c: ["o1"], d: ["o5"] }), { a: 1, b: 1, c: 1, d: 1 }).value, 2.6);
+  // weight counts linearly: d at weight 3 → sqrt((1+1+1+75)/6) = 3.6
+  assertEqual(gov.groupRating(poll({ a: ["o1"], b: ["o1"], c: ["o1"], d: ["o5"] }), { a: 1, b: 1, c: 1, d: 3 }).value, 3.6);
+  // a trust-counted rms question freezes w = (1 + trust)²: two at trust 4 rating 5,
+  // ten at trust 0 rating 1 → sqrt((2·25·25 + 10·1·1)/60) = 4.6; the crowd counts little
+  const crowd = { x: ["o5"], y: ["o5"] }, cw = { x: 25, y: 25 };
+  for (let i = 0; i < 10; i++) { crowd[`z${i}`] = ["o1"]; cw[`z${i}`] = 1; }
+  assertEqual(gov.groupRating(poll(crowd), cw).value, 4.6);
+  // the same in any ballot order
+  assertEqual(gov.groupRating(poll({ d: ["o5"], c: ["o1"], b: ["o1"], a: ["o1"] }), { a: 1, b: 1, c: 1, d: 3 }).value, 3.6);
+  // max: the highest rating with weight; a weightless 5 is not counted
+  assertEqual(gov.groupRating(poll({ a: ["o2"], b: ["o3"], c: ["o5"] }), { a: 1, b: 1 }, "max").value, 3);
+  for (const method of gov.RATING_METHODS) {
+    assertEqual(gov.groupRating(poll({ a: ["o5"] }), {}, method), null);
+    assertEqual(gov.groupRating(poll({}), {}, method), null);
+    assert(gov.isRatingMethod(method));
+  }
+  assert(!gov.isRatingMethod("mean"));
+  assertEqual(gov.ratingOptionValue(" 4 Stars "), 4);
+  assertEqual(gov.ratingOptionValue("Pizza"), null);
+  assert(gov.isRatedSubject({ kind: "claim", id: "lemma:x:1", label: "@x" }));
+  assert(!gov.isRatedSubject({ kind: "planet", id: "x", label: "x" }));
+});
+
+runner.summary();

@@ -461,6 +461,9 @@
       --hover: #303030;
       --accent: #7fdbca;
       --accent-border: #2f6a63;
+      /* The "experimental" badge: amber on the dark bar, the same on every scheme. */
+      --experimental: #ffcf8a;
+      --experimental-border: #8a6a3a;
     }
     html[data-style="consumer"] header { --accent: #a5b4fc; --accent-border: #4a5275; }
     html[data-style="standard"] header { --accent: #7fdbca; --accent-border: #2f6a63; }
@@ -521,6 +524,12 @@
     header h1 { font-size: var(--fs-lg); color: var(--accent); letter-spacing: 0.05em; line-height: 0; }
     header h1 .logo { height: 1.9rem; width: auto; display: block; }
     header .tag { font-size: var(--fs-sm); color: var(--faint); flex: 1; }
+    /* On screen at every tier: the whole app is experimental, not one feature. */
+    header .experimental {
+      font-size: var(--fs-xs); color: var(--experimental); border: 1px solid var(--experimental-border);
+      border-radius: 999px; padding: 0.1rem 0.5rem; text-transform: uppercase; letter-spacing: 0.06em;
+      white-space: nowrap; cursor: help;
+    }
     .header-link { font-size: var(--fs-xs); color: var(--faint); text-decoration: none; white-space: nowrap; }
     .header-link + .header-link { margin-left: 0.6rem; }
     .header-link:hover { color: var(--accent); }
@@ -629,6 +638,12 @@
     .room-name-cancel { background: var(--dialog-secondary-bg); color: var(--text); border: 1px solid var(--dialog-border); border-radius: var(--radius-md); padding: 7px 14px; cursor: pointer; }
     .room-name-ok { background: var(--accent); color: var(--on-accent); border: none; border-radius: var(--radius-md); padding: 7px 14px; cursor: pointer; font-weight: 600; }
     .room-name-ok:disabled { opacity: .45; cursor: not-allowed; }
+    /* The Room setup dialog (roomSetupDialog in app.ts) reuses the room-name card. */
+    .room-setup-field { margin-top: 10px; }
+    .room-setup-field select.room-name-input:disabled { opacity: .5; }
+    .room-setup-check { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 13px; cursor: pointer; }
+    .room-setup-note { font-family: var(--font-ui); font-size: 12px; margin-top: 12px; }
+    .room-setup-copy { margin-right: auto; }
     .tab-add-wrap { position: relative; display: flex; }
     .tab-menu {
       position: absolute;
@@ -1315,6 +1330,9 @@
     .row-remove { opacity:0.55; background:none; border:none; color:var(--danger); cursor:pointer; font-size: var(--fs-base); line-height:1; padding:0 0.3rem; flex:none; }
     .row-item:hover .row-remove { opacity:1; }
     .row-remove:hover { color:var(--danger); opacity:1; }
+    .row-rate { opacity:0.6; background:none; border:none; color:var(--muted); cursor:pointer; font-size: var(--fs-sm); line-height:1; padding:0 0.3rem; flex:none; }
+    .row-rate:hover:not(:disabled) { opacity:1; color:var(--text); }
+    .row-rate:disabled { opacity:0.3; cursor:default; }
     .poll-add { display:flex; gap:0.4rem; margin:0.35rem 0 0.1rem; }
     .poll-add-input { flex:1; background:var(--chrome); border:1px solid var(--border); border-radius: var(--radius-sm); color:var(--text); font-family:inherit; font-size: var(--fs-sm); padding:0.25rem 0.45rem; }
     .poll-add-input:focus { outline:none; border-color:var(--accent-border); }
@@ -1333,6 +1351,7 @@
     .decide-ideas li .poll-ctlbtn { margin-left:0.5rem; }
     .decide-ideas li.decide-withdrawn { color:var(--muted); text-decoration: line-through; }
     .decide-ctrls { margin-top:0.4rem; display:flex; flex-wrap:wrap; gap:0.3rem 0; }
+    .decide-step { font-size: var(--fs-xs); color:var(--muted); margin-bottom:0.2rem; letter-spacing:0.02em; }
 
     /* Onboarding / empty state */
     .welcome { color:var(--muted); font-size: var(--fs-md); line-height: var(--lh-loose); border:1px dashed var(--code-border); border-radius: var(--radius-lg); padding:1rem 1.1rem; margin:0.5rem 0; }
@@ -1406,6 +1425,7 @@
   <header>
     <button id="sidebar-toggle" aria-label="Toggle sidebar">☰</button>
     <h1><img class="logo" src="/qos-logo.svg" alt="QuantumOS" width="2350" height="500"></h1>
+    <span class="experimental" title="QuantumOS is experimental software: features change, and a room's data can be lost. Don't rely on it for anything you can't afford to lose.">experimental</span>
     <span class="tag" data-feature="chrome" data-tier-min="advanced" title="An intelligent gateway to each other and everything — a rho ZFA-inspired p2p layer.">gateway to each other and everything · rho ZFA-inspired p2p</span>
     <a href="https://github.com/rhovision-org/quantum-os#readme" class="header-link" data-feature="chrome" data-tier-min="advanced"
        target="_blank" rel="noopener">readme ↗</a>
@@ -1427,6 +1447,7 @@
         <button id="tab-new" class="tab-menu-item" role="menuitem">New room…<span>name it and open a fresh room tab</span></button>
         <button id="tab-join" class="tab-menu-item" role="menuitem">Join room…<span>paste an invite link or room code</span></button>
         <button id="tab-edit" class="tab-menu-item" role="menuitem">Edit room…<span>change the room name</span></button>
+        <button id="tab-setup" class="tab-menu-item" role="menuitem">Room setup…<span>how this room decides; share it as a link</span></button>
       </div>
     </div>
   </div>

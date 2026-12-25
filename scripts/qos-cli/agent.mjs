@@ -41,7 +41,7 @@ import { ROLES, DEFAULT_ROLE, PERSON_ROLE, resolveRole, personRole, dutiesOf, at
 import { mentionContext } from "./mentions.mjs";
 import { loadPersonaSource, personaWithSource } from "./persona-source.mjs";
 import { VisitorMemory, splitRemember, withApprovedMemories } from "./visitor-memory.mjs";
-import { trustLevels, discreditedMembers, isMember, groupHasRatings, normalizeGroup, TRUST_MAX } from "./gov.mjs";
+import { trustLevels, discreditedMembers, isMember, groupHasRatings, countsByTrust, normalizeGroup, TRUST_MAX } from "./gov.mjs";
 import { MACROS } from "./rholang-macros.mjs";
 import { DEFAULT_CONFIG as REV_DEFAULT_CONFIG, revAddressOf, deployTerm as revDeployTerm } from "./rholang-client.mjs";
 import { createFaucetServer } from "./faucet-http.mjs";
@@ -141,7 +141,7 @@ Options:
                      (X-Forwarded-For is honoured); a wallet calls
                      https://<host>/faucet.
   --rnode <url>      The rnode the faucet deploys to (default: rholang-
-                     client.mjs's — the rhobot.net dev instance). The same
+                     client.mjs's — https://testnet.rhobot.net). The same
                      key holds REV separately on every chain, so a faucet
                      for the playground and one for testnet are two
                      facilitators with two --rnode values. On the node's
@@ -519,7 +519,7 @@ export async function run(args) {
     stateDir, roomHex, observer: { peerId: identity.peerId, name: myName }, nameOf,
     // trust weights from the persisted groups.json if this agent (or a co-located
     // memory carrier under the same state dir) holds one with ratings; else null
-    weightsProvider: () => trustWeightsFromGroups(path.join(args.persist === "" ? stateDir : (args.persist ?? stateDir), "rooms", roomHex, "groups.json"), trustLevels, groupHasRatings),
+    weightsProvider: () => trustWeightsFromGroups(path.join(args.persist === "" ? stateDir : (args.persist ?? stateDir), "rooms", roomHex, "groups.json"), trustLevels, countsByTrust),
     log: (m) => console.log(`${TAG} ${m}`),
   });
 

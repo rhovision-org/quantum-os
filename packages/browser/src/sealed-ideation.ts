@@ -1,6 +1,9 @@
 import { digest, KEY_HEX, verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 
-type Open = { kind: "open"; id: string; nonce: string; question: string; commitBy: number; revealBy: number };
+/** `anonymous` is present only when true. Such a round's ideas are signed with
+ * a key made for that round alone and are sent only to the opener, so the room
+ * cannot tell who wrote which idea. The opener's browser can. */
+type Open = { kind: "open"; id: string; nonce: string; question: string; commitBy: number; revealBy: number; anonymous?: true };
 type Commit = { kind: "commit"; id: string; hash: string };
 type Withdraw = { kind: "withdraw"; id: string };
 type Lock = { kind: "lock"; id: string; commits: RoomRecord<Commit>[] };
@@ -17,6 +20,14 @@ const MAX_ROUND_MS = 60 * 60 * 1000;
 const MAX_TEXT_BYTES = 512;
 const encoder = new TextEncoder();
 const FIELD_COUNT = { open: 6, commit: 3, withdraw: 2, lock: 3, reveal: 4, close: 3 };
+function fieldCountValid(data: IdeationEvent): boolean {
+  const n = Object.keys(data).length;
+  if (n === FIELD_COUNT[data.kind]) return !("anonymous" in data);
+  return data.kind === "open" && n === FIELD_COUNT.open + 1 && data.anonymous === true;
+}
+
+export function isAnonymous(round: Round): boolean { return round.open.data.anonymous === true; }
+
 export function validIdea(text: unknown): text is string {
   return typeof text === "string" && text.trim().length > 0 && encoder.encode(text).length <= MAX_TEXT_BYTES;
 }
@@ -65,7 +76,7 @@ export class SealedIdeation {
     if (!verifyRoomRecord<IdeationEvent>(this.scope, raw)) return false;
     const data = raw.data;
     if (!data || typeof data.id !== "string" || !ROUND_HEX.test(data.id)
-      || !Object.hasOwn(FIELD_COUNT, data.kind) || Object.keys(data).length !== FIELD_COUNT[data.kind]) return false;
+      || !Object.hasOwn(FIELD_COUNT, data.kind) || !fieldCountValid(data)) return false;
     if (data.kind === "open") return this.open(raw as RecordOf<Open>);
     const round = this.rounds.get(data.id);
     if (!round || round.conflict) return false;
@@ -160,10 +171,18 @@ export class SealedIdeation {
     }
   }
 
-  /** Emit public transferable proofs in dependency order for a join. */
+  /** Emit public transferable proofs in dependency order for a join. An
+   * anonymous round forwards only the opener's records: a peer handing over
+   * a single commit or reveal would show the joiner whose it is. */
   *records(): Iterable<RoomRecord<IdeationEvent>> {
     for (const r of this.rounds.values()) {
       yield r.open;
+      if (isAnonymous(r)) {
+        if (r.lock) yield r.lock;
+        if (r.close) yield r.close;
+        if (r.conflict) yield r.conflict;
+        continue;
+      }
       if (r.lock) yield r.lock;
       else yield* r.commits.values();
       if (r.close) yield r.close;

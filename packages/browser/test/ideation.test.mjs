@@ -67,6 +67,78 @@ test("the command seals locally, restores a private entry on reload and seeds a 
   assert.equal(lines.at(-1), "A private draft");
 });
 
+test("an anonymous round keeps who wrote which idea from the room, but not from the opener", () => {
+  const scope = ideationScope(room);
+  const host = new IdeationCommand(room, storage());
+  const guest = new IdeationCommand(room, storage());
+  const watcher = new IdeationCommand(room, storage());
+  const broadcast = [], direct = [], lines = [];
+  // The app's direct send: delivered to the named peer only.
+  const nodes = { HOST: host, GUEST: guest, WATCHER: watcher };
+  for (const n of [guest, watcher]) n.direct = (peer, r) => { direct.push([peer, r]); return nodes[peer].receive(JSON.parse(JSON.stringify(r)), now + 1); };
+  const run = (node, seed, arg, at = now) => node.handle(arg, seed, r => broadcast.push(r), () => {}, l => lines.push(l), at);
+
+  run(host, alice, "open Where to meet? | 10 | anonymous");
+  const open = broadcast[0];
+  assert.equal(open.data.anonymous, true);
+  const id = open.data.id;
+  assert.ok(guest.receive(open, now) && watcher.receive(open, now));
+  assert.equal(guest.view(id, bob).anonymous, true);
+
+  // No route yet: the idea is not sent and not kept as sealed.
+  run(guest, bob, `commit ${id} The library`, now + 1);
+  assert.ok(lines.at(-1).includes("can't be reached"));
+  assert.equal(guest.view(id, bob).sealed, false);
+
+  // A route relayed by somebody else is refused; the opener's own is taken.
+  const [route] = host.routesFor(alice, "HOST");
+  assert.ok(!guest.acceptRoute(route, "WATCHER"));
+  assert.ok(!guest.acceptRoute(roomSigner(eve, scope).sign({ kind: "route", id, peer: "EVE" }), "EVE"));
+  assert.ok(guest.acceptRoute(route, "HOST") && watcher.acceptRoute(route, "HOST"));
+
+  run(guest, bob, `commit ${id} The library`, now + 1);
+  run(watcher, eve, `commit ${id} The park`, now + 1);
+  assert.equal(broadcast.length, 1, "nothing a participant does is broadcast");
+  assert.equal(direct.length, 2);
+  assert.ok(direct.every(([peer]) => peer === "HOST"));
+  const keys = direct.map(([, r]) => r.author);
+  assert.ok(!keys.includes(roomSigner(bob, scope).author) && !keys.includes(roomSigner(eve, scope).author),
+    "an anonymous round's records are not signed with the room key");
+  // A participant's own records are not handed to joiners.
+  assert.deepEqual([...guest.records()].map(r => r.data.kind), ["open"]);
+
+  host.advance(alice, r => broadcast.push(r), now + 10_000);
+  const lock = broadcast.at(-1);
+  assert.equal(lock.data.kind, "lock");
+  assert.equal(lock.data.commits.length, 2);
+  assert.ok(guest.receive(lock, now + 10_000) && watcher.receive(lock, now + 10_000));
+  run(guest, bob, `reveal ${id}`, now + 10_001);
+  run(watcher, eve, `reveal ${id}`, now + 10_001);
+  assert.equal(broadcast.length, 2);
+  host.advance(alice, r => broadcast.push(r), now + 20_000);
+  const close = broadcast.at(-1);
+  assert.equal(close.data.reveals.length, 2);
+  assert.ok(guest.receive(close, now + 20_000));
+  assert.deepEqual(guest.view(id, bob).ideas.sort(), ["The library", "The park"]);
+
+  // A joiner gets the opener's snapshots, which carry only per-round keys.
+  const joiner = new IdeationCommand(room, storage());
+  for (const r of host.records()) assert.ok(joiner.receive(JSON.parse(JSON.stringify(r)), now + 30_000));
+  assert.deepEqual([...host.records()].map(r => r.data.kind), ["open", "lock", "close"]);
+  assert.deepEqual(joiner.view(id, eve).ideas.sort(), ["The library", "The park"]);
+});
+
+test("an open record only carries anonymous when it is true", () => {
+  const scope = ideationScope(room);
+  const a = roomSigner(alice, scope);
+  const n = "cd".repeat(16);
+  const id = roundId(scope, a.author, n);
+  const base = { kind: "open", id, nonce: n, question: "Q", commitBy: now + 100, revealBy: now + 200 };
+  assert.ok(!new SealedIdeation(scope).ingest(a.sign({ ...base, anonymous: false })));
+  assert.ok(!new SealedIdeation(scope).ingest(a.sign({ ...base, extra: true })));
+  assert.ok(new SealedIdeation(scope).ingest(a.sign({ ...base, anonymous: true })));
+});
+
 test("room and phase receipts reject foreign signers, mismatches and late messages", () => {
   const scope = ideationScope(room);
   const a = roomSigner(alice, scope), b = roomSigner(bob, scope), e = roomSigner(eve, scope);

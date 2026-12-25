@@ -103,7 +103,7 @@ QLF slash commands:
   /agent [add|grant|fork|revoke] — who's here, add an AI agent (your own key or plan), or fork yours into another room
   /goal [sub]      — private personal goals: add · list · done · review · share
   /probe [sub]     — joiner-local consensus probe (status|clear)
-  /room [sub]      — multi-room tabs (new [name]|name [name]|list|join <cap>|leave|ref)
+  /room [sub]      — multi-room tabs (new [name]|name [name]|setup|list|join <cap>|leave|ref)
   /share <sel> to <room>  — bridge a lemma/chat/note into another tab
   /channel [sub]   — tagged messages (listen|unlisten|send <name> <text>|list)
   /script <c1>;…   — sequential command chain (// to skip a segment)
@@ -115,7 +115,10 @@ QLF slash commands:
 
 **Group decisions** — `/poll` brings approval and ranked-choice (IRV) voting with open
 nominations to a room: `/poll new What's for lunch?`, then everyone adds options and votes,
-and the creator closes it for a deterministic, joiner-local tally. `/estimate` adds a
+and the creator closes it for a deterministic, joiner-local tally. Ending `/poll new`, `/gov vote`
+or `/gov rate` with `blind` hides the running counts from each person until they have voted, so
+early votes don't steer later ones; it hides them on screen only, and every browser still holds
+the ballots in the clear (for ballots nobody can read, see [secret-ballots.md](secret-ballots.md)). `/estimate` adds a
 whale-resistant **median** group estimate (`new <q>` · `<number>` · `status` · `close`).
 See [Group_Decisions.md](../Group_Decisions.md) for the full family of decision processes the
 interface supports.
@@ -149,10 +152,11 @@ and one identity shouldn't run live in two browsers at once — it forks.)
 capability-scoped groups, issues, and **liquid democracy** (`/gov delegate` — standing,
 transitive, revocable) with a deterministic joiner-local tally. It extends to **liquid
 *trust***: `/gov trust <member> <0–5>` confers a trust level *strictly below your own* in
-an admin-rooted hierarchy (vote weight = `1 + level`), and `/gov censure` makes vouching a
+an admin-rooted hierarchy (vote weight = `1 + level`, only in a group that records
+`/gov weights trust`; a rating alone never changes the count, and `/gov weights by vote` lets only a group vote change that rule; `/gov rate <target> [rms|median|max]` asks the group to rate something, worked out once its vote closes by the root mean square unless the asker picks the median or the highest rating), and `/gov censure` makes vouching a
 **stake** — a ⅔ quorum of eligible peers (even over an admin) discredits a member who holds
-undeserved trust and *slashes everyone who vouched for them*. With no ratings it is exactly
-one-person-one-vote. See [Governance.md](../Governance.md), and [Room_Best_Practices.md](../Room_Best_Practices.md)
+undeserved trust and *slashes everyone who vouched for them*. By default, and with no ratings,
+it is exactly one-person-one-vote. See [Governance.md](../Governance.md), and [Room_Best_Practices.md](../Room_Best_Practices.md)
 for the collective-intelligence practices behind it.
 
 **Notes with terms** — `/note grant USD 5 | redeemable for one coffee` mints a
@@ -721,6 +725,33 @@ A corrupt or unavailable local store starts empty for the session rather than
 breaking the room. See [success-frameworks.md](success-frameworks.md) and
 `test/goal-store.test.mjs`.
 
+### `/rate [sub]`
+
+Your own ratings ([#484](https://github.com/rhovision-org/quantum-os/issues/484)).
+Anyone can rate anything: a person (by their identity, never their name), a file
+in the library, a group or a lemma. Ratings are kept in this browser under your
+dyncap anchor (`qos-ratings:<anchor>`) and serve every room. A rating is your
+opinion: it changes no vote, unlocks nothing and lets nobody in. Nobody starts
+with trust, so something unrated shows as *not rated yet*, not as a low score.
+`/rate` output is private, like `/goal`, and is never a room line.
+
+Your **view** is worked out from your ratings and the published ratings of
+people you trust, with you as the root: someone you trust at level L lends at
+most L − 1 to what they rate, the same rule `/gov trust` uses. Ratings you
+already gave with `/gov trust` come in by identity.
+
+| Subcommand | Effect |
+|---|---|
+| `/rate <target> <1-5> [note]` | Rate it. The note stays private. `0` clears. |
+| `/rate <target>` or `/rate why <target>` | Your view and its reason ("3, because you gave Ana 4 and Ana gave this 5"), and ratings others published about it. |
+| `/rate publish <target>` | Send your rating to this room under your name (a signed `rating-publish`). Joiners get it too (`rating-sync`, your own ratings only). |
+| `/rate withdraw <target>` | Take a published rating back (`rating-withdraw`, honoured only from you). |
+| `/rate clear <target>` | Clear your rating; one you published here is withdrawn too. |
+| `/rate list` | Everything you rated, with your view of each. |
+
+The ☆ beside a person in the roster or a file in the library opens the same
+choices, at every Experience. `src/trust-view.ts`, `test/state/trust-view.test.mjs`.
+
 ### `/qos [sub]`
 
 Named QOS processes over the finite `qos.event/1` contract. A process is a capability-guarded continuation; start, suspend, resume and terminate are dyncap-attributed events, and every peer recomputes the same deterministic `stateDigest` from the same envelopes. No chain RPC is involved.
@@ -793,6 +824,7 @@ Multi-room tabs. A single browser session can be joined to N rooms simultaneousl
 | `/room join <cap:room:…\|url>` | Open a new tab joined to the named room. Accepts a raw cap-token or a share URL. The new tab is created but does not auto-connect — click Connect to bring up signaling. |
 | `/room leave` | Close the active tab. The room's state stays in `localStorage` so re-joining picks up where you left off; the connection is dropped. Can't close the last remaining tab. |
 | `/room ref [cap:room:…]` | Print a shareable URL for the active room (or the given cap). |
+| `/room setup` | Open the **Room setup** dialog (also **+ ROOM → Room setup…**): the Experience the room suggests to joiners, whether it opens on Decide together, whether you are asked for a private prediction when you open a round, and the objection window for proposals (1 minute to 1 day; 5 minutes by default). **Copy setup link** shares those choices as `#setup=qos-setup:…`. The link holds **no room capability** (`room-setup.ts` refuses to encode or read one), so opening it, pasting it into **Join room…**, or `/room setup new <link>` opens a *new*-room dialog with the choices filled in and editable; nothing is created until **Create room**. A pasted link in the dialog's last field fills the form for the current room too. Every value is a local preference of whoever applies it: joiners are *offered* the Experience, and the window is signed into each round you open, where everyone sees it; no one else's rules change. Values a build doesn't understand are left out and named. `show` prints the setup and its link, `copy` copies the link, `apply <link>` applies one to the active room without the dialog. Pure module `room-setup.ts`, `test/room-setup.test.mjs`. |
 
 Joined rooms persist across reloads (`qos-joined-rooms` in `localStorage`); on next launch the same tabs are restored, with the URL-hash room re-activated. The `+` button on the tab bar opens a menu with **New room** (mint a fresh capability) and **Join room…** (paste a cap or URL).
 

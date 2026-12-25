@@ -36,6 +36,23 @@ export function roomSigner(seed: Uint8Array, scope: string) {
   };
 }
 
+/**
+ * A signing key for one round alone, under the same record scope. Nothing
+ * links it to `roomSigner`'s key or to another round's, so an anonymous round
+ * says only "someone in this room wrote this". It is derived, not stored, so a
+ * reload signs with the same key.
+ */
+export function roundSigner(seed: Uint8Array, scope: string, round: string) {
+  const secret = sha256(utf8ToBytes(canonicalJson(["quantum-os/round-signing-key/1", scope, round, bytesToHex(seed)])));
+  const author = bytesToHex(ed25519.getPublicKey(secret));
+  return {
+    author,
+    sign<T>(data: T): RoomRecord<T> {
+      return { author, data, signature: bytesToHex(ed25519.sign(payload(scope, author, data), secret)) };
+    },
+  };
+}
+
 /** An Ed25519 record can be verified after relay or reload without a transport peer ID. */
 export function verifyRoomRecord<T>(scope: string, value: unknown): value is RoomRecord<T> {
   if (!value || typeof value !== "object") return false;
