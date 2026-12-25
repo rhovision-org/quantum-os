@@ -171,7 +171,7 @@ test("a vote delegated to a connected group comes back as one linked ballot", as
     await expect.poll(async () => {
       const p = (await polls()).find((x) => x.id === oak.issues[0].pollId);
       return p && [p.status, p.countedBy, Object.keys(p.ballots), p.groupWeights[`group:${elm.id}`]];
-    }).toEqual(["closed", "delegated", [`group:${elm.id}`], 1]);
+    }).toEqual(["closed", "delegated", [`group:${elm.id}`], 2]);   // Elm's own 1 + Alice's delegated 1
     expect(a.errors).toEqual([]);
   } finally {
     await a.context.close();

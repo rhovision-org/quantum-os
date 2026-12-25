@@ -42,7 +42,7 @@ import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from ".
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
          rekeyMember, memberKeyFor, countedByFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
-         ruleChangeMode, mayChangeRule, mergeRuleChange, opennessOf, mergeOpenness, isGroupOpenness, isGroupLink, mergeLink, connected, isRelease, releasePayload, mergeRelease, type Release, isOutsideDelegation, isAsk, mergeAsk, type Ask, linkedVoter, outsideOn, mergeOutsideDelegation, outsideDelegateFor, delegationMapWithOutside, linkRefusal, linkedBallots, shownTo, chainPublishable, type Openness, type GroupOpenness, type Shown, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
+         ruleChangeMode, mayChangeRule, mergeRuleChange, opennessOf, mergeOpenness, isGroupOpenness, isGroupLink, mergeLink, connected, isRelease, releasePayload, mergeRelease, type Release, isOutsideDelegation, isAsk, mergeAsk, type Ask, linkedVoter, outsideOn, mergeOutsideDelegation, outsideDelegateFor, delegationMapWithOutside, linkRefusal, linkedBallots, mergeGroupRating, groupLevelIn, linkedOwnWeight, resolveWithLinked, shownTo, chainPublishable, type Openness, type GroupOpenness, type Shown, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
          type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
@@ -5787,7 +5787,26 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         // own (0 clears). Admins are the root (level TRUST_MAX); trust descends.
         if (!isMember(g, meId, meAnchor)) { sys("only members can rate trust"); break; }
         const pid = gParts[1] ? findPeerByName(gParts[1]) : null;
-        if (!pid || !isMember(g, pid)) { sys(`usage: /gov trust <member> <0-${TRUST_MAX}>   (0 clears; confers a level below your own)`); break; }
+        const ratedGroup = (!pid || !isMember(g, pid)) && gParts[1] ? findGroup(gParts[1]) : null;
+        if (ratedGroup && ratedGroup.id !== g.id) {
+          // A member's rating of another group (#484 step 10): it sets what that group's
+          // answers weigh here, the way members' ratings set each other's levels.
+          if (isMember(ratedGroup, meId, meAnchor)) { sys(`you are in ${ratedGroup.name}, and a group is rated from outside it`); break; }
+          const requested = Number(gParts[2]);
+          if (gParts[2] === undefined || isNaN(requested)) { sys(`usage: /gov trust <member or group> <0-${TRUST_MAX}>`); break; }
+          const cap = (trustLevels(g)[meId] ?? 0) - 1;
+          if (cap < 0 && requested > 0) { sys("you have no trust to confer yet; only members trusted above level 0 can rate"); break; }
+          const v = Math.max(0, Math.min(cap, Math.round(requested)));
+          const at = Date.now();
+          mergeGroupRating(g, meId, ratedGroup.id, v, at);
+          saveGroups(); renderGroups(); refreshGroupCard(g);
+          signedBroadcast({ kind: "gov-rate-group", groupId: g.id, group: ratedGroup.id, value: v, at });
+          const lv = groupLevelIn(g, ratedGroup);
+          sys(v ? `you rate ${ratedGroup.name} ${v}${requested > v ? " (capped below your level)" : ""}. Its level here is now ${lv}: ${voteWeightRule(g).rule === "trust" ? `an answer from it weighs ${1 + lv} plus the votes delegated to it` : "this group counts equally, so an answer from it weighs 1 plus the votes delegated to it"}`
+                : `cleared your rating of ${ratedGroup.name}`);
+          break;
+        }
+        if (!pid || !isMember(g, pid)) { sys(`usage: /gov trust <member or connected group> <0-${TRUST_MAX}>   (0 clears; confers a level below your own)`); break; }
         if (pid === meId) { sys("can't rate your own trust — trust is given by others"); break; }
         const requested = Number(gParts[2]);
         if (gParts[2] === undefined || isNaN(requested)) { sys(`usage: /gov trust <member> <0-${TRUST_MAX}>`); break; }
@@ -11560,6 +11579,16 @@ async function connect(): Promise<void> {
           }
           return;
         }
+        // A member's rating of another group (#484 step 10). Self-signed only; a member of the rated group is ignored.
+        if (d.kind === "gov-rate-group") {
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          const g = groupStore.get(String(d.groupId ?? ""));
+          const gid = String(d.group ?? "");
+          if (!g || !isMember(g, from) || !gid || gid === g.id || typeof d.value !== "number" || typeof d.at !== "number") return;
+          if (mergeGroupRating(g, from, gid, d.value, d.at)) { saveGroups(); renderGroups(); refreshGroupCard(g); }
+          return;
+        }
         // A member's vote delegated to a connected group, or taken back (#484 step 10). Self-signed only.
         if (d.kind === "gov-delegate-out") {
           const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
@@ -13092,6 +13121,14 @@ function mergeGroupFromSync(raw: unknown): boolean {
     }
   }
   if (Array.isArray(r.asked)) for (const a of r.asked) if (isAsk(a) && a.to === existing.id && mergeAsk(existing, a)) changed = true;
+  if (r.groupRatings && typeof r.groupRatings === "object") {
+    for (const [rater, row] of Object.entries(r.groupRatings as Record<string, unknown>)) {
+      if (!existing.members[rater] || !row || typeof row !== "object") continue;
+      for (const [gid, x] of Object.entries(row as Record<string, { value?: unknown; at?: unknown }>)) {
+        if (gid !== existing.id && x && typeof x.value === "number" && typeof x.at === "number" && mergeGroupRating(existing, rater, gid, x.value, x.at)) changed = true;
+      }
+    }
+  }
   if (pinVoteWeights(existing)) changed = true;
   return changed;
 }
@@ -15232,8 +15269,8 @@ function syncedGroupWeights(value: unknown): Record<string, number> | undefined 
 }
 
 function govResolution(g: Group, issue: Issue, poll: Poll) {
-  const { direct, outside, deleg } = govDirect(g, issue, poll);
-  return resolveWeights(Object.keys(g.members), deleg, direct, trustWeightsFor(g), outside);
+  const { direct, own, deleg } = govDirect(g, issue, poll);
+  return resolveWithLinked(Object.keys(g.members), deleg, direct, trustWeightsFor(g), own);
 }
 /** How this group poll's votes are counted right now (frozen into the record on close). */
 function currentCountedBy(poll: Poll): CountedBy | undefined {
@@ -15269,16 +15306,18 @@ function countedByText(c: CountedBy): string {
 function govLinked(g: Group, issue: Issue, poll: Poll): Record<string, string[]> {
   return linkedBallots(g, issue, poll.options, (id) => groupStore.get(id));
 }
-function govDirect(g: Group, issue: Issue, poll: Poll): { direct: Set<string>; outside: Set<string>; deleg: Record<string, string> } {
+function govDirect(g: Group, issue: Issue, poll: Poll): { direct: Set<string>; own: Record<string, number>; deleg: Record<string, string> } {
   const members = Object.keys(g.members);
   const linked = Object.keys(govLinked(g, issue, poll));
   const direct = new Set([...members.filter(p =>
     (poll.ballots[p]?.length ?? 0) > 0 && g.members[p].admission === poll.ballotAdmissions?.[p]), ...linked]);
-  return { direct, outside: new Set(linked), deleg: delegationMapWithOutside(g, issue.id, Date.now()) };
+  // Each linked ballot's own weight: the answering group counted once, like a member (#484 step 10).
+  const own = Object.fromEntries(linked.map((v) => [v, linkedOwnWeight(g, groupStore.get(v.slice("group:".length)))]));
+  return { direct, own, deleg: delegationMapWithOutside(g, issue.id, Date.now()) };
 }
 function govWeights(g: Group, issue: Issue, poll: Poll): Record<string, number> {
   const members = Object.keys(g.members);
-  const { direct, outside, deleg } = govDirect(g, issue, poll);
+  const { direct, own, deleg } = govDirect(g, issue, poll);
   // Trust-weighted liquid democracy: a member carries 1 + the affirmative trust
   // others place in them (flat 1 each when no ratings exist → plain one-vote).
   const trust = trustWeightsFor(g);
@@ -15288,7 +15327,8 @@ function govWeights(g: Group, issue: Issue, poll: Poll): Record<string, number> 
   // An equal group is unchanged (1² = 1), so it gets the plain RMS.
   const base = issue.subject && issue.ratingMethod === "rms" && trust
     ? Object.fromEntries(Object.entries(trust).map(([m, w]) => [m, w * w])) : trust;
-  return resolveWeights(members, deleg, direct, base, outside).weightByVoter;
+  const sq = base !== trust;
+  return resolveWithLinked(members, deleg, direct, base, sq ? Object.fromEntries(Object.entries(own).map(([v, w]) => [v, w * w])) : own).weightByVoter;
 }
 
 function createGroup(name: string): Group {
@@ -15511,9 +15551,12 @@ function releaseLine(g: Group, r: Release): string {
   if (r.forIssue) {
     const iss = g.issues.find((i) => i.id === r.forIssue);
     const why = linkRefusal(g, iss, r, groupStore.get(r.from));
+    const src = groupStore.get(r.from);
+    const own = linkedOwnWeight(g, src);
+    const lvl = src ? groupLevelIn(g, src) : 0;
     return `${r.fromName} answered “${iss?.title ?? r.title}”: ${r.winners.join(", ") || "no winner"} · ${why
       ? `not counted: ${why}`
-      : "one ballot here, carrying the votes members delegated to them"}`;
+      : `one ballot here, weighing ${voteWeightRule(g).rule === "trust" ? `1 + ${lvl} = ${own} (its level here, from members outside it)` : "1 (this group counts equally)"} plus the votes members delegated to it`}`;
   }
   const level = myView().get(subjectKey({ kind: "group", id: r.from }))?.level ?? 0;
   const weigh = voteWeightRule(g).rule === "trust" ? `would weigh 1 + ${level} = ${1 + level} here (by trust; your view of ${r.fromName})` : "would weigh 1 here (one member, one vote)";

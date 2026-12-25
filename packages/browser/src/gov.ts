@@ -199,9 +199,13 @@ export function mergeRelease(g: Group, r: Release): boolean {
 //   1. a member who votes in A directly is counted by that ballot, never also
 //      through B (the override every delegation already has);
 //   2. one linked ballot per sending group per question, its latest release;
-//   3. the linked ballot carries only the delegators' own weights; the group is
-//      not a member, so it adds none of its own (a viewer's rating of B differs
-//      from browser to browser, and a count must not);
+//   3. the group counts once in its own right, like a member holding
+//      delegations: its own weight (1 + its level here when the group counts by
+//      trust, 1 when equal) plus the delegators' weights. Its level is worked out
+//      the way a member's is, from this group's members' ratings of it, leaving
+//      out anyone who belongs to it (a group is rated from outside, Jim
+//      2026-12-25), and frozen with the weights at closure — never a viewer's
+//      own rating, which would differ from browser to browser;
 //   4. a question asked by another group can't be asked onward, so no answer
 //      returns through a chain or a cycle.
 // ---------------------------------------------------------------------------
@@ -272,6 +276,38 @@ export function delegationMapWithOutside(g: Group, issueIdStr: string, now: numb
     if (!inside || scopeOut > scopeIn || (scopeOut === scopeIn && d.at >= inside.at)) out[m] = linkedVoter(d.group);
   }
   return out;
+}
+/** Set or clear (0) a member's rating of another group; latest `at` wins. */
+export function mergeGroupRating(g: Group, rater: string, groupId: string, value: number, at: number): boolean {
+  const cur = g.groupRatings?.[rater]?.[groupId];
+  if (cur && cur.at >= at) return false;
+  const v = Math.max(0, Math.min(TRUST_MAX, Math.round(value)));
+  if (!v && !cur) return false;
+  g.groupRatings ??= {};
+  const row = { ...(g.groupRatings[rater] ?? {}) };
+  if (v) row[groupId] = { value: v, at }; else delete row[groupId];
+  if (Object.keys(row).length) g.groupRatings[rater] = row; else delete g.groupRatings[rater];
+  return true;
+}
+/**
+ * Another group's level in this one, the way a member's level is worked out:
+ * a rating v from member r confers min(v, level(r) − 1), and the highest counts.
+ * Members of the rated group are left out — a group is rated from outside it.
+ */
+export function groupLevelIn(g: Group, other: Group): number {
+  const level = trustLevels(g);
+  let best = 0;
+  for (const [rater, row] of Object.entries(g.groupRatings ?? {})) {
+    if (!g.members[rater] || isMember(other, rater, g.members[rater].anchor)) continue;
+    const v = row[other.id]?.value;
+    if (typeof v !== "number" || !(v > 0)) continue;
+    best = Math.max(best, Math.min(v, (level[rater] ?? 0) - 1));
+  }
+  return Math.max(0, best);
+}
+/** A linked ballot's own weight here: 1 + the group's level when this group counts by trust, else 1. */
+export function linkedOwnWeight(g: Group, other: Group | undefined): number {
+  return voteWeightRule(g).rule === "trust" && other ? 1 + groupLevelIn(g, other) : 1;
 }
 /** Why a release would not count as a linked ballot here, or null if it would. */
 export function linkRefusal(g: Group, issue: Issue | undefined, r: Release, src: Group | undefined): string | null {
@@ -534,6 +570,8 @@ export interface Group {
   outsideDelegations?: Record<string, Record<string, OutsideDelegation>>;
   /** Questions connected groups asked this one to decide (#484 step 10), newest last. */
   asked?: Ask[];
+  /** Members' ratings of other groups, 1..TRUST_MAX: rater -> group id -> rating (#484 step 10). */
+  groupRatings?: Record<string, Record<string, { value: number; at: number }>>;
   // Optional `/note` currencies the group uses: a treasury (group funds) and a
   // kudos (reputation) currency. The admin declares them; balances are bearer
   // notes held privately by each member.
@@ -657,6 +695,19 @@ export interface WeightResolution {
 // Each member's vote flows along delegation edges to the first direct voter
 // reached; weight(d) = Σ baseWeight(m) over members m flowing to d. Cycles /
 // dead-ends with no direct voter abstain.
+/**
+ * resolveWeights with linked ballots (#484 step 10): each cast linked ballot is
+ * counted once in its own right (`own`) plus whatever members' votes land on it.
+ */
+export function resolveWithLinked(
+  members: string[], delegations: Record<string, string>, directVoters: Set<string>,
+  trustWeights: Record<string, number>, own: Record<string, number>,
+): WeightResolution {
+  const outside = new Set(Object.keys(own));
+  const res = resolveWeights(members, delegations, directVoters, trustWeights, outside);
+  for (const [v, w] of Object.entries(own)) if (directVoters.has(v)) res.weightByVoter[v] = (res.weightByVoter[v] ?? 0) + w;
+  return res;
+}
 export function resolveWeights(
   members: string[],
   delegations: Record<string, string>,

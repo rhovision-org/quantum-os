@@ -67,7 +67,7 @@ original signer's anchor.`;
 // Signed governance / group state mutations (relayed verbatim under --gov).
 const GOV_KINDS = new Set([
   "group-open", "group-member", "group-meta", "group-msg",
-  "group-issue", "group-vote", "group-release", "group-ask", "gov-delegate-out",
+  "group-issue", "group-vote", "group-release", "group-ask", "gov-delegate-out", "gov-rate-group",
   "gov-delegate", "gov-trust", "gov-censure", "gov-vault",
 ]);
 

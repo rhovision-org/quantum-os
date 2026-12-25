@@ -262,6 +262,18 @@ await runner.test("a vote delegated outside counts once, as one linked ballot (#
   const closed = { winners: ["Yes"], count: 2, ballots: {}, weights: {} };
   assertEqual(gov.releasePayload(b, bq, closed, a, "q", 6).forIssue, "i1");
   assertEqual("forIssue" in gov.releasePayload(b, bq, closed, mk("c", "C", []), "q", 6), false);
+  // The answering group counts once in its own right (coordinator, per Jim 2026-12-25): its own weight,
+  // 1 + its level from members outside it where A counts by trust, plus what lands on it.
+  const own = gov.resolveWithLinked(["x", "y", "z"], { z: "group:b" }, new Set(["y", "group:b"]), {}, { "group:b": 3 });
+  assertEqual(own.weightByVoter, { y: 1, "group:b": 4 });
+  a.members.x.role = "admin";                          // x is level 5, y level 0
+  gov.mergeGroupRating(a, "x", "b", 3, 1);
+  gov.mergeGroupRating(a, "y", "b", 5, 1);              // y is in B: left out
+  assertEqual(gov.groupLevelIn(a, b), 3);
+  assertEqual(gov.linkedOwnWeight(a, b), 1);            // A counts equally
+  a.voteWeights = { rule: "trust", at: 1 };
+  assertEqual(gov.linkedOwnWeight(a, b), 4);
+  assert(!gov.mergeGroupRating(a, "x", "b", 4, 0));     // older word loses
   const ask = { from: "a", fromName: "A", to: "b", issueId: "i1", title: "Q?", options: ["Yes", "No"], method: "approval", by: "x", at: 4 };
   assert(gov.isAsk(ask) && gov.mergeAsk(b, ask) && !gov.mergeAsk(b, { ...ask, at: 3 }));
 });

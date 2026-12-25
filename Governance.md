@@ -156,9 +156,13 @@ with **`/gov answer <question>`**, it decides its own way, and an admin releases
 
 It is counted once, by construction: a member who votes directly is counted by that ballot, never also
 through the other group; there is one linked ballot per answering group per question, its latest
-release; the linked ballot carries only the weight of the members whose votes landed on it, and the
-group adds none of its own, because it isn't a member and a viewer's rating of it differs between
-browsers, which a count must not; and a question one group asked can't be asked onward, so no answer
+release; the answering group counts once in its own right, like a member holding delegations: its own
+weight (1 + its level here where the group counts by trust, 1 where it counts equally) plus the
+weight of the members whose votes landed on it. A group is rated like anyone, by people outside it
+(Jim): its level is worked out the way a member's is, from this group's members' ratings of it
+(`/gov trust <group> <0–5>`, capped below the rater's own level), leaving out anyone who belongs to
+it, and frozen with the weights when the question closes, never a viewer's own rating, which differs
+between browsers; and a question one group asked can't be asked onward, so no answer
 returns through a chain or a cycle. Where a member has both, the more specific delegation wins (one
 question over standing), and at the same scope the later one.
 

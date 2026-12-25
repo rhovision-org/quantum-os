@@ -285,6 +285,18 @@ function takeAsk(g, a) {
   g.asked = next.sort((x, y) => x.at - y.at).slice(-50);
   return true;
 }
+function takeGroupRating(g, rater, gid, value, at) {
+  if (!g.members?.[rater] || typeof gid !== "string" || !gid || gid === g.id || typeof value !== "number" || typeof at !== "number") return false;
+  const cur = g.groupRatings?.[rater]?.[gid];
+  if (cur && cur.at >= at) return false;
+  const v = Math.max(0, Math.min(5, Math.round(value)));
+  if (!v && !cur) return false;
+  g.groupRatings ??= {};
+  const row = { ...(g.groupRatings[rater] ?? {}) };
+  if (v) row[gid] = { value: v, at }; else delete row[gid];
+  if (Object.keys(row).length) g.groupRatings[rater] = row; else delete g.groupRatings[rater];
+  return true;
+}
 function takeOutside(g, o) {
   if (!o || typeof o.on !== "boolean" || typeof o.at !== "number" || (g.outside && g.outside.at >= o.at)) return false;
   g.outside = { on: o.on, at: o.at };
@@ -343,6 +355,9 @@ function mergeGroup(raw) {
     for (const [scope, row] of Object.entries(rows && typeof rows === "object" ? rows : {})) if (takeOutsideDelegation(ex, m, scope, row, row?.at)) changed = true;
   }
   for (const a of Array.isArray(raw.asked) ? raw.asked : []) if (takeAsk(ex, a)) changed = true;
+  for (const [rater, row] of Object.entries(raw.groupRatings && typeof raw.groupRatings === "object" ? raw.groupRatings : {})) {
+    for (const [gid, x] of Object.entries(row && typeof row === "object" ? row : {})) if (takeGroupRating(ex, rater, gid, x?.value, x?.at)) changed = true;
+  }
   // Members' encrypted identity vaults (handle -> record). LWW by `at`, same-anchor
   // overwrite only (squat-proof). Ciphertext only — the daemon can't decrypt it.
   for (const [h, v] of Object.entries((raw.vaults && typeof raw.vaults === "object") ? raw.vaults : {})) {
@@ -474,6 +489,11 @@ function applyEnvelope(from, d, silent = false) {
     case "group-ask": {
       const a = d.ask; const src = groups.get(String(a?.from ?? "")), dst = groups.get(String(a?.to ?? ""));
       if (src && dst && linked(src, dst) && src.outside?.on && src.members?.[from] && takeAsk(dst, a)) persistGroups();
+      break;
+    }
+    case "gov-rate-group": {
+      const g = groups.get(String(d.groupId ?? ""));
+      if (g && takeGroupRating(g, from, String(d.group ?? ""), d.value, d.at)) persistGroups();
       break;
     }
     case "gov-delegate-out": {

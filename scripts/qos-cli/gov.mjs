@@ -126,6 +126,7 @@ export function normalizeGroup(g) {
     ...(g.outside ? { outside: g.outside } : {}),
     ...(g.outsideDelegations ? { outsideDelegations: g.outsideDelegations } : {}),
     ...(g.asked ? { asked: g.asked } : {}),
+    ...(g.groupRatings ? { groupRatings: g.groupRatings } : {}),
     ...(g.received ? { received: g.received } : {}),
   };
 }
