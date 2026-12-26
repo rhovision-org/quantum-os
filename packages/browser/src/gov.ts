@@ -23,6 +23,7 @@ export type IssueStatus = "open" | "closed";
 // delegations and ratings mirrored on chain publishes theirs here — self-signed
 // and self-asserted, like `anchor`. Without it a delegation cannot be pushed,
 // because the delegate would have no on-chain name to point at.
+import type { DelegationMode } from "./delegation.js";
 import type { MembershipLog } from "./group-membership.js";
 
 export interface Member {
@@ -66,6 +67,8 @@ export interface Issue {
   ratingMethod?: RatingMethod;
   /** How open the group was when this was asked, fixed at open (#484 step 8). Absent = open. */
   openness?: GroupOpenness;
+  /** The vote is on whether this delegated task or decision goes ahead (delegation.ts id). */
+  delegation?: string;
   /** Kept for the group's members (#484 step 10): no vote delegated outside counts on it. */
   membersOnly?: true;
   /** Another group asked this one to decide it, and its answer goes back there (#484 step 10). */
@@ -439,7 +442,26 @@ export function isVoteWeights(v: unknown): v is VoteWeights {
  */
 export type RuleChangeMode = "admin" | "vote";
 export interface RuleChange { mode: RuleChangeMode; at: number; byIssue?: string }
-export type RuleIssueKind = "weights" | "change";
+export type RuleIssueKind = "weights" | "change" | "delegating";
+
+/** How tasks and decisions handed to someone start in this group (#484, docs/delegation.md). */
+export interface Delegating { mode: DelegationMode; at: number; byIssue?: string }
+export function isDelegating(v: unknown): v is Delegating {
+  const o = v as Delegating | null;
+  return !!o && typeof o === "object" && Object.hasOwn(RULE_ISSUES.delegating.options, String(o.mode)) &&
+    typeof o.at === "number" && Number.isFinite(o.at) && o.at > 0 &&
+    (o.byIssue === undefined || typeof o.byIssue === "string");
+}
+export function delegatingMode(g: Group): DelegationMode {
+  return isDelegating(g.delegating) ? g.delegating.mode : "second";
+}
+/** Take an incoming setting if it is newer. Returns true if changed. */
+export function mergeDelegating(g: Group, incoming: unknown): boolean {
+  if (!isDelegating(incoming) || (isDelegating(g.delegating) && incoming.at <= g.delegating.at)) return false;
+  g.delegating = { mode: incoming.mode, at: incoming.at, ...(incoming.byIssue ? { byIssue: incoming.byIssue } : {}) };
+  return true;
+}
+export const isRuleIssueKind = (v: unknown): v is RuleIssueKind => typeof v === "string" && Object.hasOwn(RULE_ISSUES, v);
 
 export function isRuleChange(v: unknown): v is RuleChange {
   const o = v as RuleChange | null;
@@ -456,6 +478,8 @@ export function ruleChangeMode(g: Group): RuleChangeMode {
 export const RULE_ISSUES: Record<RuleIssueKind, { title: string; options: Record<string, string> }> = {
   weights: { title: "How should this group's votes count?", options: { equal: "One member, one vote", trust: "Weighted by trust" } },
   change: { title: "Who may change how this group's votes count?", options: { admin: "An admin records it", vote: "Only a group vote changes it" } },
+  delegating: { title: "How should this group hand over tasks and decisions?",
+    options: { go: "They start at once", second: "One other member agrees", vote: "The group votes for each one" } },
 };
 
 /** The rule value an option's text stands for, or null. */
@@ -479,7 +503,7 @@ export function mayChangeRule(
   if (by.decidedBy !== null) return by.decidedBy === value;
   if (!by.admin) return false;
   if (ruleChangeMode(g) === "vote") return false;
-  return kind === "weights" || value === "vote" || value === "admin";
+  return Object.hasOwn(RULE_ISSUES[kind].options, value);
 }
 
 /** Take an incoming change of who may set the rule if it is newer. Returns true if changed. */
@@ -558,6 +582,8 @@ export interface Group {
   voteWeights?: VoteWeights;
   /** Who may change `voteWeights`; absent = an admin may. See RuleChange. */
   ruleChange?: RuleChange;
+  /** How handing over a task or decision starts here; absent = one other member agrees. */
+  delegating?: Delegating;
   /** How open the group is to non-members; absent = open. See GroupOpenness. */
   openness?: GroupOpenness;
   /** What this group says about connecting to other groups (#484 step 9), by their id. */

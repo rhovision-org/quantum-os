@@ -85,10 +85,35 @@ await runner.test("a stranger's change doesn't take over an item", () => {
   assertEqual(b.view(t.id).status, "assigned");
 });
 
-await runner.test("go starts at once, but one person can't choose it for a group", () => {
+await runner.test("go starts at once; a vote needs a group", () => {
   const t = make({ mode: "go" });
   assertEqual(bookOf([t]).view(t.id).status, "assigned");
-  assertEqual(make({ mode: "go", group: "g1" }), null);
+  assertEqual(make({ mode: "vote" }), null);
+  assert(D.looser("go", "second") && D.looser("second", "vote") && !D.looser("vote", "vote"));
+});
+
+await runner.test("where the group votes, only its yes assigns, and its no refuses", () => {
+  const t = make({ mode: "vote", group: "g1" }), b = bookOf([t], [say(t, "second", bo, 110)]);
+  assertEqual(b.view(t.id).status, "proposed", "a second is not enough");
+  assert(!D.actionsFor(b.view(t.id), bo.anchor).includes("second"));
+  b.votes = () => ({ open: false, decided: { yes: true, at: 120 } });
+  assertEqual(b.view(t.id).status, "assigned");
+  b.votes = () => ({ open: false, decided: { yes: false, at: 120 } });
+  assertEqual(b.view(t.id).status, "refused");
+});
+
+await runner.test("a group vote settles an objection, either way", () => {
+  const t = make({ group: "g1" }), b = bookOf([t], [say(t, "second", ana, 110), say(t, "objection", bo, 115)]);
+  assert(D.actionsFor(b.view(t.id), bo.anchor).includes("vote"));
+  b.votes = () => ({ open: true });
+  assertEqual(b.view(t.id).status, "stopped", "an open vote changes nothing yet");
+  b.votes = () => ({ open: false, decided: { yes: true, at: 120 } });
+  assertEqual(b.view(t.id).status, "assigned");
+  b.votes = () => ({ open: false, decided: { yes: false, at: 120 } });
+  assertEqual(b.view(t.id).status, "refused");
+  const d = bookOf([t], [say(t, "second", ana, 110), say(t, "done", ana, 112)]);
+  d.votes = b.votes;
+  assertEqual(d.view(t.id).status, "done", "a later no doesn't undo finished work");
 });
 
 await runner.test("an item can't be altered on the way", () => {

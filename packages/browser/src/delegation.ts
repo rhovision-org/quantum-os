@@ -10,8 +10,14 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 
 export type DelegationKind = "task" | "decision";
-/** go: assigned at once. second: assigned when another person agrees. */
-export type DelegationMode = "go" | "second";
+/** go: assigned at once. second: when another person agrees. vote: when the group votes for it. */
+export type DelegationMode = "go" | "second" | "vote";
+const STRICT: Record<DelegationMode, number> = { go: 0, second: 1, vote: 2 };
+/** Is `mode` easier to start than `than`? A group's setting is the loosest its items may be. */
+export const looser = (mode: DelegationMode, than: DelegationMode): boolean => STRICT[mode] < STRICT[than];
+
+/** What the group's votes on an item have said: whether one is running, and the latest answer. */
+export interface GroupVote { open: boolean; decided?: { yes: boolean; at: number } }
 
 /** A person: the dyncap anchor is who they are; the label is what they were called. */
 export interface Person { anchor: string; label: string }
@@ -51,7 +57,7 @@ export interface Statement {
   relayed?: boolean;
 }
 
-export type Status = "proposed" | "assigned" | "stopped" | "open" | "done" | "replaced";
+export type Status = "proposed" | "assigned" | "stopped" | "open" | "refused" | "done" | "replaced";
 
 export interface View {
   item: Delegation;
@@ -64,6 +70,8 @@ export interface View {
   decline?: Statement;
   /** Present only when status is done. */
   done?: Statement;
+  /** The group's votes on it, if there were any. */
+  vote?: GroupVote;
   /** Items that change or take over this one, oldest first. */
   next: Delegation[];
 }
@@ -96,9 +104,9 @@ export function makeDelegation(d: Omit<Delegation, "id">): Delegation | null {
   const what = clean(d.what), at = time(d.at);
   if (!who || !by || !what || !at) return null;
   if (d.kind !== "task" && d.kind !== "decision") return null;
-  if (d.mode !== "go" && d.mode !== "second") return null;
-  // How a group's items start is the group's to loosen, never one person's.
-  if (d.group !== undefined && (typeof d.group !== "string" || !d.group || d.mode === "go")) return null;
+  if (!Object.hasOwn(STRICT, d.mode)) return null;
+  if (d.group !== undefined && (typeof d.group !== "string" || !d.group)) return null;
+  if (d.mode === "vote" && !d.group) return null;   // only a group can vote for it
   if (d.from !== undefined && !(typeof d.from === "string" && ID.test(d.from))) return null;
   const options = d.kind === "decision" && Array.isArray(d.options)
     ? [...new Set(d.options.map((o) => clean(o, 120)).filter(Boolean))].slice(0, MAX_OPTIONS) : [];
@@ -160,6 +168,8 @@ function supersedes(s: Statement, held: Statement): boolean {
 
 export class DelegationBook {
   readonly items = new Map<string, Delegation>();
+  /** Where the group's votes on an item are looked up; the room sets it. */
+  votes: (item: Delegation) => GroupVote | undefined = () => undefined;
   private readonly said = new Map<string, Map<string, Statement>>();
 
   /** True when it was new. */
@@ -202,9 +212,12 @@ export class DelegationBook {
     const objections = all.filter((s) => s.verb === "objection" && s.on);
     const mine = all.find((s) => RANK[s.verb]);
     const decline = mine?.verb === "decline" ? mine : undefined;
-    const agreed = item.mode === "go" || seconds.length > 0;
-    // Finished work stands; an objection counts against it only if made first.
-    const done = mine?.verb === "done" && agreed && !objections.some((o) => o.at <= mine.at) ? mine : undefined;
+    const vote = this.votes(item), decided = vote?.decided;
+    const agreed = decided?.yes || item.mode === "go" || (item.mode === "second" && seconds.length > 0);
+    // Finished work stands; an objection or a "no" counts against it only if it came first.
+    // A "yes" from the group settles any objection.
+    const done = mine?.verb === "done" && agreed
+      && (decided ? decided.yes || mine.at < decided.at : !objections.some((o) => o.at <= mine.at)) ? mine : undefined;
     const next = [...this.items.values()]
       .filter((n) => n.from === id && n.group === item.group
         && (decline || n.by.anchor === item.by.anchor || n.by.anchor === item.who.anchor))
@@ -212,20 +225,20 @@ export class DelegationBook {
     // A change takes over only once it is itself agreed.
     const taken = next.some((n) => { const s = this.view(n.id)?.status; return s === "assigned" || s === "done" || s === "replaced"; });
     const status: Status = done ? "done" : taken ? "replaced" : decline ? "open"
-      : objections.length ? "stopped" : agreed ? "assigned" : "proposed";
+      : decided && !decided.yes ? "refused" : objections.length && !decided ? "stopped" : agreed ? "assigned" : "proposed";
     const accepted = !decline && (item.by.anchor === item.who.anchor || !!mine
       || seconds.some((s) => s.by.anchor === item.who.anchor));
-    return { item, status, accepted, seconds, objections, ...(decline ? { decline } : {}), ...(done ? { done } : {}), next };
+    return { item, status, accepted, seconds, objections, ...(decline ? { decline } : {}), ...(done ? { done } : {}), ...(vote ? { vote } : {}), next };
   }
 
   /** Unfinished items: yours, then waiting for a second, then stopped, then the rest. */
   openList(me: string): View[] {
     const rank = (v: View): number => {
       if (v.item.who.anchor === me && (v.status === "assigned" || v.status === "proposed")) return 0;
-      return { proposed: 1, open: 1, stopped: 2, assigned: 3, done: 4, replaced: 4 }[v.status];
+      return { proposed: 1, open: 1, stopped: 2, assigned: 3, refused: 4, done: 4, replaced: 4 }[v.status];
     };
     return [...this.items.keys()].map((id) => this.view(id)!)
-      .filter((v) => v.status !== "done" && v.status !== "replaced")
+      .filter((v) => v.status !== "done" && v.status !== "replaced" && v.status !== "refused")
       .sort((a, b) => rank(a) - rank(b) || b.item.at - a.item.at || (a.item.id < b.item.id ? -1 : 1));
   }
 
@@ -242,33 +255,41 @@ export class DelegationBook {
   }
 }
 
+export type Action = Verb | "withdraw" | "take" | "change" | "vote";
+
 /** What `me` can do now. The buttons and the commands both ask here. */
-export function actionsFor(v: View, me: string): Array<Verb | "withdraw" | "take" | "change"> {
-  const out: Array<Verb | "withdraw" | "take" | "change"> = [];
+export function actionsFor(v: View, me: string): Action[] {
+  const out: Action[] = [];
   const mine = v.item.who.anchor === me, objected = v.objections.some((o) => o.by.anchor === me);
   if (v.status === "done" || v.status === "replaced") return out;
   if (v.status === "open") return mine ? out : ["take"];
-  if (v.status === "proposed" && v.item.by.anchor !== me) out.push("second");
+  const settled = !!v.vote?.decided;
+  const byVote = v.item.mode === "vote" || settled;
+  if (v.status === "refused") return v.vote?.open ? out : ["vote"];
+  if (v.status === "proposed" && !byVote && v.item.by.anchor !== me) out.push("second");
   if (mine && v.status === "assigned") out.push("done");
   if (mine && !v.accepted && v.status === "assigned") out.push("accept");
   if (mine) out.push("decline");
-  out.push(objected ? "withdraw" : "objection");
+  // Where the group votes, a "no" is a vote rather than an objection.
+  if (objected && !settled) out.push("withdraw");
+  else if (!byVote) out.push("objection");
+  if (v.item.group && !v.vote?.open) out.push("vote");
   if (mine || v.item.by.anchor === me) out.push("change");
   return out;
 }
 
 export interface Request {
   who: string; kind: DelegationKind; what: string; options?: string[];
-  group?: string; go?: boolean;
+  group?: string; go?: boolean; vote?: boolean;
 }
 
 /**
  * "Ana to book the hall" · "Ana decides the hall | Oak Room, Library" ·
- * "in Garden: me to bring chairs" · a trailing --go starts it at once.
+ * "in Garden: me to bring chairs" · --go starts it at once, --vote asks the group.
  */
 export function parseRequest(text: string): Request | null {
-  let rest = text.trim(), go = false, group: string | undefined;
-  rest = rest.replace(/(^|\s)--go(?=\s|$)/, () => { go = true; return ""; }).trim();
+  let rest = text.trim(), go = false, vote = false, group: string | undefined;
+  rest = rest.replace(/(^|\s)--(go|vote)(?=\s|$)/g, (_m, _s, f) => { if (f === "go") go = true; else vote = true; return ""; }).trim();
   const g = /^in\s+([^:]+):\s*(.+)$/is.exec(rest);
   if (g) { group = g[1].trim(); rest = g[2]; }
   const m = /^@?(.+?)\s+(to\s+decide|decides?|to)\s+(.+)$/is.exec(rest);
@@ -281,7 +302,7 @@ export function parseRequest(text: string): Request | null {
     what = what.slice(0, bar).trim();
   }
   if (!what) return null;
-  return { who: m[1].trim(), kind, what, ...(options?.length ? { options } : {}), ...(group ? { group } : {}), ...(go ? { go } : {}) };
+  return { who: m[1].trim(), kind, what, ...(options?.length ? { options } : {}), ...(group ? { group } : {}), ...(go ? { go } : {}), ...(vote ? { vote } : {}) };
 }
 
 export const headline = (d: Delegation): string =>

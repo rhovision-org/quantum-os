@@ -98,3 +98,52 @@ test("in a group, only members take part, and no one starts it alone", async ({ 
     expect([...a.errors, ...b.errors]).toEqual([]);
   } finally { for (const u of [a, b]) await u?.context.close(); }
 });
+
+test("a group that votes on each one: its yes assigns, and a vote settles an objection", async ({ browser }) => {
+  const a = await openUser(browser);
+  let b, c;
+  const poll = (page, text) => page.locator(".poll-card", { hasText: `Go ahead: ${text}` }).last();
+  const vote = async (page, text, answer) => poll(page, text).locator(".poll-opt", { hasText: answer }).getByRole("button").first().click();
+  try {
+    b = await openPeerInRoom(browser, a.page);
+    await connectPair(a.page, b.page);
+    await run(a.page, "/gov new Garden");
+    await run(a.page, "/gov member invite Bob");
+    await expect(b.page.locator("#messages")).toContainText("Garden");
+    await run(b.page, "/gov show Garden");
+    await run(b.page, "/gov member accept");
+    await expect(a.page.locator(".gov-card").last()).toContainText("Bob");
+
+    // An objection in a group that only needs a second, settled by a vote.
+    await run(a.page, "/delegate in Garden: Bob to dig the pond");
+    await press(card(b.page, "dig the pond"), "I'll do it");
+    await press(card(a.page, "dig the pond"), "Object");
+    await press(card(b.page, "dig the pond"), "Put it to a vote");
+    await expect(card(a.page, "dig the pond")).toContainText("stopped by an objection; the group is voting on it");
+    await vote(a.page, "Bob to dig the pond", "No");
+    await expect(poll(b.page, "Bob to dig the pond").locator(".poll-opt", { hasText: "No" }).locator(".poll-count")).toHaveText("1");
+    await poll(b.page, "Bob to dig the pond").getByRole("button", { name: /^close/ }).click();
+    await expect(card(a.page, "dig the pond")).toContainText("the group voted no");
+
+    await run(a.page, "/gov delegating vote");
+    await expect(b.page.locator("#messages")).toContainText("the group votes before a task or decision is handed over");
+    await run(a.page, "/delegate in Garden: Bob to plant beans --go");
+    await expect(a.page.locator("#messages")).toContainText("this group votes on each one");
+    await run(a.page, "/delegate in Garden: Bob to plant beans");
+    const theirs = card(b.page, "plant beans");
+    await expect(theirs).toContainText("waiting for the group's vote");
+    await expect(theirs.getByRole("button", { name: "I'll do it" })).toHaveCount(0);
+    await vote(b.page, "Bob to plant beans", "Yes");
+    await expect(poll(a.page, "Bob to plant beans").locator(".poll-opt", { hasText: "Yes" }).locator(".poll-count")).toHaveText("1");
+    await poll(a.page, "Bob to plant beans").getByRole("button", { name: /^close/ }).click();
+    await expect(theirs).toContainText("under way");
+    await expect(theirs).toContainText("the group voted yes");
+
+    c = await openPeerInRoom(browser, a.page);
+    await connectSolo(c.page, "Cy");
+    await expect(c.page.locator("#handoff-list")).toContainText("● Bob to plant beans");
+    await press(theirs, "Done");
+    await expect(card(a.page, "plant beans")).toContainText("✓ done");
+    expect([...a.errors, ...b.errors, ...c.errors]).toEqual([]);
+  } finally { for (const u of [a, b, c]) await u?.context.close(); }
+});
