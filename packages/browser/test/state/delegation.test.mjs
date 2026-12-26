@@ -82,7 +82,70 @@ await runner.test("a stranger's change doesn't take over an item", () => {
   const t = make(), b = bookOf([t], [say(t, "second", ana, 110)]);
   const n = make({ who: bo, by: bo, at: 130, from: t.id, mode: "go" });
   b.add(n);
-  assertEqual(b.view(t.id).status, "assigned");
+  assertEqual([b.view(t.id).status, b.view(n.id).status], ["assigned", "lapsed"]);
+});
+
+// Below: at most one version of an item ever stands.
+await runner.test("two versions agreed at once: the first agreed stands, in every arrival order", () => {
+  const t = make({ kind: "decision", what: "the hall" });
+  const x = make({ kind: "decision", what: "the hall", who: bo, by: ana, at: 120, from: t.id });
+  const y = make({ kind: "decision", what: "the hall under $300", by: jim, at: 121, from: t.id });
+  const said = [say(t, "second", bo, 110), say(x, "second", jim, 131), say(y, "second", bo, 130),
+    say(x, "done", bo, 140, { text: "Barn" }), say(y, "done", ana, 150, { text: "Library" })];
+  for (const items of permutations([t, x, y])) for (const p of permutations(said)) {
+    const b = bookOf(items, p);
+    assertEqual([t, x, y].map((i) => b.view(i.id).status), ["replaced", "lapsed", "done"]);
+    assertEqual([t, x, y].map((i) => D.decisionText(b.view(i.id))).filter(Boolean), ["the hall under $300: Library, decided by Ana for the room"]);
+  }
+});
+
+await runner.test("agreed at the same moment, the lower id stands", () => {
+  const t = make(), x = make({ who: bo, by: ana, at: 120, from: t.id }), y = make({ who: jim, by: ana, at: 120, from: t.id });
+  const b = bookOf([t, x, y], [say(x, "second", bo, 130), say(y, "second", jim, 130)]);
+  const [low, high] = [x, y].sort((p, q) => (p.id < q.id ? -1 : 1));
+  assertEqual([b.view(low.id).status, b.view(high.id).status], ["assigned", "lapsed"]);
+});
+
+await runner.test("finished before a change was agreed stands; finished after doesn't", () => {
+  const t = make(), n = make({ who: bo, by: ana, at: 120, from: t.id });
+  const at = (done) => { const b = bookOf([t, n], [say(t, "second", bo, 110), say(t, "done", ana, done), say(n, "second", bo, 130)]);
+    return [b.view(t.id).status, b.view(n.id).status]; };
+  assertEqual(at(125), ["done", "lapsed"]);
+  assertEqual(at(130), ["done", "lapsed"]);
+  assertEqual(at(135), ["replaced", "assigned"]);
+});
+
+await runner.test("an objection to the version that stands doesn't bring another one back", () => {
+  const t = make(), x = make({ who: bo, by: ana, at: 120, from: t.id }), y = make({ who: jim, by: ana, at: 121, from: t.id });
+  const b = bookOf([t, x, y], [say(t, "second", bo, 110), say(x, "second", bo, 130), say(y, "second", jim, 131), say(x, "objection", jim, 140)]);
+  assertEqual([t, x, y].map((i) => b.view(i.id).status), ["replaced", "stopped", "lapsed"]);
+});
+
+await runner.test("passed on down a line: one person has it, and side branches lapse", () => {
+  const t = make(), x = make({ who: bo, by: ana, at: 120, from: t.id }), y = make({ who: jim, by: bo, at: 125, from: x.id });
+  const z = make({ who: jim, by: ana, at: 126, from: t.id });
+  const b = bookOf([t, x, y, z], [say(t, "second", bo, 110)]);
+  assertEqual(b.view(t.id).status, "assigned", "it stays Ana's while no one has agreed");
+  b.state(say(y, "second", jim, 130));   // passed back to Jim, who asked; Bo never said yes
+  b.state(say(z, "second", bo, 140));
+  assertEqual([t, x, y, z].map((i) => b.view(i.id).status), ["replaced", "replaced", "assigned", "lapsed"]);
+});
+
+await runner.test("whoever was asked can pass it on, before or after saying no", () => {
+  const t = make(), b = bookOf([t]);
+  assert(D.actionsFor(b.view(t.id), ana.anchor).includes("pass"));
+  assert(!D.actionsFor(b.view(t.id), bo.anchor).includes("pass"));
+  b.state(say(t, "decline", ana, 120));
+  assertEqual(D.actionsFor(b.view(t.id), ana.anchor), ["pass"]);
+  assertEqual(D.actionsFor(b.view(t.id), bo.anchor), ["take"]);
+});
+
+await runner.test("an item other versions depend on isn't dropped", () => {
+  const t = make(), n = make({ who: bo, by: ana, at: 120, from: t.id }), b = bookOf([t, n]);
+  assertEqual([b.remove(t.id), b.remove(n.id), b.items.size], [false, false, 2]);
+  const lone = make({ what: "x" });
+  b.add(lone);
+  assertEqual(b.remove(lone.id), true);
 });
 
 await runner.test("go starts at once, but one person can't choose it for a group", () => {

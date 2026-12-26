@@ -13493,8 +13493,15 @@ function findPerson(name: string, group?: string): Person | string {
 function delegationsChanged(id: string): void {
   saveDelegations();
   renderDelegations();
-  // A change to one item can also settle the one it came from.
-  for (let next: string | undefined = id; next; next = activeRoom.delegations.items.get(next)?.from) refreshDelegationCard(next);
+  refreshDelegationFamily(id);
+}
+
+/** A change to one version can settle every other version of the same item. */
+function refreshDelegationFamily(id: string): void {
+  const { items } = activeRoom.delegations;
+  const root = (at: string): string => { for (let up = items.get(at)?.from; up && items.has(up); up = items.get(at)?.from) at = up; return at; };
+  const mine = root(id);
+  for (const other of [...activeRoom.delegationCards.keys()]) if (root(other) === mine) refreshDelegationCard(other);
 }
 
 function proposeDelegation(text: string, sys: (t: string) => void, from?: Handoff): void {
@@ -13576,7 +13583,7 @@ function receiveDelegations(from: string, d: Record<string, unknown>): void {
 
   for (const raw of items) {
     const item = delegationFrom(raw);
-    if (!item || isRetracted("delegation", item.id) || !speaksFor(item.by.anchor)) continue;
+    if (!item || (isRetracted("delegation", item.id) && !item.from) || !speaksFor(item.by.anchor)) continue;
     if (!inDelegation(item.group, item.by.anchor) || !inDelegation(item.group, item.who.anchor)) continue;
     if (!book.add(item)) continue;
     touched.add(item.id);
@@ -13586,7 +13593,7 @@ function receiveDelegations(from: string, d: Record<string, unknown>): void {
   }
   for (const raw of said) {
     const s = statementFrom(raw);
-    if (!s || isRetracted("delegation", s.item) || !speaksFor(s.by.anchor)) continue;
+    if (!s || !speaksFor(s.by.anchor)) continue;
     if (s.by.anchor === sender) delete s.relayed; else s.relayed = true;
     const item = book.items.get(s.item);
     if (!item) {
@@ -13618,8 +13625,11 @@ function delegationBatches(book: DelegationBook): Array<{ items: Handoff[]; stat
 
 const DELEGATION_STATUS: Record<DelegationView["status"], string> = {
   proposed: "waiting for someone to agree", assigned: "under way", stopped: "stopped by an objection",
-  open: "handed back — open for someone else", done: "done", replaced: "replaced by a newer one",
+  open: "handed back — open for someone else", done: "done", replaced: "replaced by a newer one", lapsed: "another version of this stands",
 };
+
+/** Cards showing who an item can be passed to. */
+const passingOn = new Set<string>();
 
 function buildDelegationCard(v: DelegationView): HTMLElement {
   const { item } = v;
@@ -13641,6 +13651,8 @@ function buildDelegationCard(v: DelegationView): HTMLElement {
   if (item.options) line(`choices: ${item.options.join(" · ")}`);
   if (v.status === "assigned" && !v.accepted) line(`${personName(item.who)} ${item.who.anchor === dyncapState?.anchor ? "haven't" : "hasn't"} said yes yet`);
   for (const o of v.objections) line(`${names([o])} objected${o.text ? `: ${o.text}` : ""}`);
+  for (const n of v.status === "replaced" ? [] : v.next) if (n.by.anchor === item.who.anchor && n.who.anchor !== item.who.anchor
+    && activeRoom.delegations.view(n.id)?.status === "proposed") line(`${personName(item.who)} asked ${personName(n.who)} to take it on, and it isn't agreed yet`);
   if (v.decline?.text) line(`${names([v.decline])}: ${v.decline.text}`);
   if (v.done) line(item.kind === "decision" ? `✓ ${decisionText(v)}` : `✓ ${v.done.text ?? "done"}`);
 
@@ -13675,6 +13687,10 @@ function buildDelegationCard(v: DelegationView): HTMLElement {
     if (a === "objection") button("Object", "Stops it until you withdraw the objection or someone changes the proposal", () => sayDelegation(item, "objection", typed(), say));
     if (a === "withdraw") button("Withdraw my objection", "It goes back to where it was", () => sayDelegation(item, "objection", "", say, false));
     if (a === "decline") button(v.accepted ? "Hand it back" : "No thanks", "Leaves it open for someone else", () => sayDelegation(item, "decline", typed(), say));
+    if (a === "pass") button("Pass it on", "Ask someone else to do it. It stays yours until they, or another person, agree", () => {
+      if (!passingOn.delete(item.id)) passingOn.add(item.id);
+      refreshDelegationCard(item.id);
+    });
     if (a === "take") button("I'll do it", "Offer to take it on; someone else then agrees", () => takeDelegation(item, say));
     if (a === "change") button("Change", "Propose a changed version, or someone else to do it", () => {
       msgInput.value = `/delegate change ${item.id.slice(0, 6)} ${item.who.label} ${item.kind === "decision" ? "decides" : "to"} ${item.what}${item.options ? ` | ${item.options.join(", ")}` : ""}`;
@@ -13687,11 +13703,44 @@ function buildDelegationCard(v: DelegationView): HTMLElement {
     else button("✓ Record this decision", "Everyone sees it in Decisions", () => { recordDecision(text); refreshDelegationCard(item.id); });
   }
   if (ctrls.childElementCount) card.appendChild(ctrls);
+  if (actions.includes("pass") && passingOn.has(item.id)) {
+    const to = document.createElement("div");
+    to.className = "delegation-actions";
+    to.setAttribute("role", "group");
+    to.setAttribute("aria-label", "Pass it on to");
+    const choices = passChoices(item);
+    for (const c of choices) {
+      const b = document.createElement("button");
+      b.className = "poll-ctlbtn";
+      b.textContent = c.label;
+      b.addEventListener("click", () => { passingOn.delete(item.id); passDelegation(item, c.name, say); refreshDelegationCard(item.id); });
+      to.appendChild(b);
+    }
+    if (!choices.length) to.textContent = "There is no one else here to pass it to.";
+    card.appendChild(to);
+  }
   return card;
 }
 
-function takeDelegation(item: Handoff, sys: (t: string) => void): void {
-  proposeDelegation(`me ${item.kind === "decision" ? "decides" : "to"} ${item.what}${item.options ? ` | ${item.options.join(", ")}` : ""}`, sys, item);
+/** Who it can be passed to: whoever asked, then the person who votes for them, then everyone else. */
+function passChoices(item: Handoff): Array<{ name: string; label: string }> {
+  const g = item.group ? groupStore.get(item.group) : undefined;
+  const people = new Map<string, string>();
+  for (const id of peers) { const a = dyncapChains.get(id)?.anchor; if (a && inDelegation(item.group, a)) people.set(a, peerLabel(id)); }
+  for (const m of Object.values(g?.members ?? {})) if (m.anchor && !people.has(m.anchor)) people.set(m.anchor, m.label);
+  for (const a of [dyncapState?.anchor ?? "", item.who.anchor]) people.delete(a);
+  const asker = g ? memberKeyFor(g, peerOfAnchor(item.by.anchor) ?? "", item.by.anchor) : undefined;
+  const votesFor = asker ? g!.members[g!.delegations[asker]?.delegate ?? ""]?.anchor : undefined;
+  const order = [item.by.anchor, votesFor, ...people.keys()].filter((a): a is string => !!a && people.has(a));
+  return [...new Set(order)].map((a) => ({ name: people.get(a)!,
+    label: a === item.by.anchor ? `${people.get(a)} (asked you)` : a === votesFor ? `${people.get(a)} (votes for ${personName(item.by)})` : people.get(a)! }));
+}
+
+function takeDelegation(item: Handoff, sys: (t: string) => void): void { passDelegation(item, "me", sys); }
+
+/** The same item for someone else. It is theirs once they, or another person, agree. */
+function passDelegation(item: Handoff, name: string, sys: (t: string) => void): void {
+  proposeDelegation(`${name} ${item.kind === "decision" ? "decides" : "to"} ${item.what}${item.options ? ` | ${item.options.join(", ")}` : ""}`, sys, item);
 }
 
 function renderDelegationCardInto(container: HTMLElement, id: string): void {
@@ -13734,13 +13783,13 @@ function renderDelegations(): void {
   if (!isUiActive()) return;
   const list = document.getElementById("handoff-list"), count = document.getElementById("handoff-count");
   if (!list || !count) return;
-  const open = activeRoom.delegations.openList(dyncapState?.anchor ?? "");
+  const open = activeRoom.delegations.openList(dyncapState?.anchor ?? "").filter((v) => !isRetracted("delegation", v.item.id));
   count.textContent = String(open.length);
   list.replaceChildren(...open.map((v) => {
     const li = document.createElement("li");
     li.className = "row-item list-row";
     const label = document.createElement("span");
-    const mark = { proposed: "○", assigned: "●", stopped: "⏸", open: "↩", done: "✓", replaced: "→" }[v.status];
+    const mark = { proposed: "○", assigned: "●", stopped: "⏸", open: "↩", done: "✓", replaced: "→", lapsed: "→" }[v.status];
     label.textContent = `${mark} ${headline(v.item)}`;
     label.style.cursor = "pointer";
     label.style.flex = "1";
@@ -13749,7 +13798,7 @@ function renderDelegations(): void {
     li.appendChild(label);
     appendRemoveBtn(li, "Hide from your list — others still have it", () => {
       markRetracted("delegation", v.item.id);
-      activeRoom.delegations.remove(v.item.id);
+      activeRoom.delegations.remove(v.item.id);   // or it stays, unseen, to tell which version stands
       saveDelegations();
       renderDelegations();
     });
@@ -13764,9 +13813,9 @@ function showDelegation(item: Handoff): void {
   addDelegationCard(item);
 }
 
-const DELEGATE_VERBS: Record<string, Verb | "withdraw" | "take"> = {
+const DELEGATE_VERBS: Record<string, Verb | "withdraw" | "take" | "pass"> = {
   second: "second", agree: "second", object: "objection", withdraw: "withdraw",
-  accept: "accept", decline: "decline", done: "done", take: "take",
+  accept: "accept", decline: "decline", done: "done", take: "take", pass: "pass",
 };
 
 function handleDelegate(arg: string, sys: (t: string) => void): void {
@@ -13787,6 +13836,10 @@ function handleDelegate(arg: string, sys: (t: string) => void): void {
   if (word === "change") {
     const item = byId(restWords[0]);
     if (!item) { sys("usage: /delegate change <id> <name> to <task> — /delegate list shows the ids"); return; }
+    if (!actionsFor(book.view(item.id)!, me).some((a) => a === "change" || a === "take")) {
+      sys("only whoever proposed it, or the person it is for, can change it now — you can object to it, or propose your own");
+      return;
+    }
     proposeDelegation(restWords.slice(1).join(" "), sys, item);
     return;
   }
@@ -13803,6 +13856,7 @@ function handleDelegate(arg: string, sys: (t: string) => void): void {
   }
   const item = hits[0].item;
   if (verb === "take") takeDelegation(item, sys);
+  else if (verb === "pass") { if (text) passDelegation(item, text, sys); else sys("to whom? /delegate pass [id] <name>"); }
   else if (verb === "withdraw") sayDelegation(item, "objection", "", sys, false);
   else sayDelegation(item, verb, text, sys);
 }

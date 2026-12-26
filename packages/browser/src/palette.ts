@@ -82,7 +82,7 @@ export const CMD_HELP: Record<string, string[]> = {
   delegate: ["/delegate <name> to <task> — ask someone to do something. One other person agrees and it is theirs; an objection stops it.",
              "/delegate <name> decides <question> [| choice, choice] — let someone decide for the group. Use “me” for yourself.",
              "/delegate in <group>: <name> to <task> — for a group: only its members take part. Add --go in a room without a group to start at once.",
-             "/delegate second|object|withdraw|accept|decline|done|take [id] [reason, note or answer] · change <id> <name> to <task> · list.",
+             "/delegate second|object|withdraw|accept|decline|done|take [id] [reason, note or answer] · pass [id] <name> · change <id> <name> to <task> · list.",
              "This is not /gov delegate, which hands over your own vote."],
   estimate: ["/estimate new <question> — open a robust group numeric estimate (median by default).",
              "/estimate <number> — submit your estimate · /estimate status — median + IQR · /estimate close.",
