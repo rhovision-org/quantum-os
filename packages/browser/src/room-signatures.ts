@@ -24,9 +24,11 @@ function payload(scope: string, author: string, data: unknown): Uint8Array {
   return utf8ToBytes(canonicalJson(["quantum-os/signed-room-record/1", scope, author, data]));
 }
 
-/** Use a different signing key in every room, derived from the local identity seed. */
-export function roomSigner(seed: Uint8Array, scope: string) {
-  const secret = sha256(utf8ToBytes(canonicalJson(["quantum-os/room-signing-key/1", scope, bytesToHex(seed)])));
+/** Use a different signing key in every room, derived from the local identity seed.
+ *  `keyScope` signs a second kind of record with the key made for another scope
+ *  (a group seat's key); the record itself stays bound to `scope`. */
+export function roomSigner(seed: Uint8Array, scope: string, keyScope = scope) {
+  const secret = sha256(utf8ToBytes(canonicalJson(["quantum-os/room-signing-key/1", keyScope, bytesToHex(seed)])));
   const author = bytesToHex(ed25519.getPublicKey(secret));
   return {
     author,
