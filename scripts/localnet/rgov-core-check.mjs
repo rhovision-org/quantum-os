@@ -13,6 +13,9 @@
 // rgov-core.js.
 //
 //   node scripts/localnet/rgov-core-check.mjs [--node <url>] [--key-name alice]
+//   … --council [--council-only]   the Council contracts, Group/5 and Issue/5
+//   … --group6 [--council-only]    the same walk on Group/6, with its own rule
+//   … --group6-only                just Group/6: leaving a group, and its own rule
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as C from "../../packages/browser/src/rgov-core.js";
@@ -22,7 +25,8 @@ const arg = (flag, dflt) => {
   const i = process.argv.indexOf(flag);
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
 };
-const council = process.argv.includes("--council") || process.argv.includes("--council-only");
+const group6 = process.argv.includes("--group6") || process.argv.includes("--group6-only");
+const council = group6 || process.argv.includes("--council") || process.argv.includes("--council-only");
 const NODE = arg("--node", council ? "http://127.0.0.1:40403" : "https://rnodeapi.rhobot.net");
 if (council && !["127.0.0.1", "localhost", "[::1]"].includes(new URL(NODE).hostname)) {
   throw new Error("Council checks require a disposable loopback node");
@@ -127,7 +131,7 @@ console.log(`rgov-core check — ${NODE}\nalice ${A}\nbob   ${B}\n`);
 
 // ── install ──────────────────────────────────────────────────────────────────
 const iv = await write("install Inbox", alice, C.installInboxProgram());
-const gv = await write("install Group", alice, council ? C.installCouncilGroupProgram() : C.installGroupProgram());
+const gv = await write("install Group", alice, group6 ? C.installParentGroupProgram() : council ? C.installCouncilGroupProgram() : C.installGroupProgram());
 const sv = await write("install Issue", alice, council ? C.installCouncilIssueProgram() : C.installIssueProgram());
 const INBOX = uriOf(iv), GROUP = uriOf(gv), ISSUE = uriOf(sv);
 console.log(`  Inbox ${INBOX}\n  Group ${GROUP}\n  Issue ${ISSUE}\n`);
@@ -149,6 +153,42 @@ if (council) {
   await write("handoff", alice, self(GROUP, "leave", [gid, B]), has("left"));
   await read("clean exit", C.readProgram(GROUP, "groupOf", [q(gid)]),
     ([g]) => g?.admins?.[B] === true && !g.members[A] && !g.deleg[A]);
+  // ── Group/6: who may add a group inside another ───────────────────────
+  // Every refusal is paired with a read showing state did not move, and the
+  // rule with the ordinary case it must still allow.
+  if (group6) {
+    const refused = why => vs => vs.some(v => Array.isArray(v) && v[0] === "gov-error" && String(v[1]).includes(why));
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const groupRead = (label, id, check) => read(label, C.readProgram(GROUP, "groupOf", [q(id)]), ([g]) => check(g));
+    await read("parentAdminSupported", C.readProgram(GROUP, "parentAdminSupported", []), v => v[0] === true);
+    const c = "council-rules";
+    const make = (label, key, id, check) => write(label, key, C.createGroupProgram(GROUP, id, id, "open"), check);
+    await make("a missing parent is refused", alice, c + ".users", refused("no such parent group"));
+    await make("create the parent", alice, c, has("created"));
+    await make("a stranger cannot add a group", bob, c + ".fake", refused("not an admin of the parent"));
+    await write("bob joins the parent", bob, C.joinGroupProgram(GROUP, c, "Bob"), has("joined"));
+    await make("nor can a plain member", bob, c + ".fake", refused("not an admin of the parent"));
+    await groupRead("refused creation wrote nothing", c + ".fake", g => g === null || g === undefined);
+    await make("an admin adds a group", alice, c + ".users", has("created"));
+    await make("the nearest parent decides", bob, c + ".users.sub", refused("not an admin of the parent"));
+    await make("a deeper group under one you run", alice, c + ".users.sub", has("created"));
+    await write("promote bob in the parent", alice, self(GROUP, "setRole", [c, B, "admin"]), has("role"));
+    await make("a second admin can add one too", bob, c + ".holders", has("created"));
+    await groupRead("whose admin is its creator", c + ".holders", g => same(g?.admins, { [B]: true }));
+    await write("alice hands the parent over", alice, self(GROUP, "leave", [c]), has("left"));
+    await groupRead("groups she added keep their admin", c + ".users", g => g?.admins?.[A] === true);
+    await make("but she can add no more", alice, c + ".late", refused("not an admin of the parent"));
+    await make("anyone may still ask to join one", bob, "~asks:" + c + ".users", has("created"));
+    await make("an ordinary group needs no parent", bob, "plain-group", has("created"));
+    await make("a leading dot names an empty parent", bob, ".x", refused("no such parent group"));
+    // Anyone can rate anything (#484): this version must not start refusing it.
+    await write("a rating from outside is still accepted", bob, C.rateProgram(GROUP, c + ".users", A, 4), has("rated"));
+    await make("an id already taken stays as it is", bob, c + ".users", has("already"));
+  }
+  if (process.argv.includes("--group6-only")) {
+    console.log(`Group/6 checks: ${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+  }
   const board = "consent.args";
   await write("open arguments", alice, C.openIssueProgram(ISSUE, board, gid, "Arguments", "args", [], [A, B]), has("opened"));
   await write("early argument", bob, self(ISSUE, "addOption", [board, "early"]), has("option"));

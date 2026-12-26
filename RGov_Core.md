@@ -270,6 +270,15 @@ groups: { <groupId>: {
 | `read` | `membersOf(groupId, ret)` · `roll(groupId, ret)` | |
 | `admin` | `dump` / `load` / `version` | migration; `load` refuses a non-empty cell |
 
+**A group inside another (Group/6, for review).** `<parent>.<slug>` is how a council names its
+stakeholder groups. Group/4 and Group/5 let any key create one, so a stranger could add a group to a
+council ([rhogov#166](https://github.com/rhovision-org/rhogov/issues/166)). Group/6
+(`installParentGroupProgram`) creates it only for an admin of the parent, which is everything before
+the last dot. The check and the write are one state update. Afterwards the new group keeps its own
+admins. Ids that start with `~` are the client's helper lists and have no parent. Clients probe
+`parentAdminSupported`. Nothing installs Group/6 yet, and contracts already installed keep the gap
+until their community moves to a new one.
+
 **Ratings are stored raw and capped by the node.** `gov.ts` caps a rating at the rater's own level
 minus one, and `trustLevels` re-caps during aggregation — so a forged high rating is already
 neutralised where the policy lives. Re-implementing the cap in the contract would put the same rule
