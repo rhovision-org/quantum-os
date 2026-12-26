@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MrE Profile A calculator (local demo)</title>
+<style>body{font:1rem system-ui;max-width:46rem;margin:2rem auto;padding:0 1rem}label{display:block;margin:1rem 0}input{font:inherit;width:8rem}button{margin:.5rem .5rem .5rem 0;padding:.5rem}pre{white-space:pre-wrap;background:#f4f4f4;padding:1rem}</style>
+<h1>MrE Profile A — exact-rational demo</h1>
+<p>Explicit binary synthetic probabilities only. This is a read-only calculator, not an aggregation of room estimates. It neither changes nor stores anything.</p>
+<label>Prior P(H) <input id="p" value="1/2"></label>
+<label>Likelihood P(E | H) <input id="a" value="3/4"></label>
+<label>Likelihood P(E | not H) <input id="b" value="1/4"></label>
+<button id="calculate">Calculate with generated WebAssembly</button>
+<button id="vectors">Check 12 bundled QLF vectors</button>
+<p id="status" role="status">Not run. Generated WebAssembly required.</p>
+<pre id="output"></pre>
+<script type="module" src="./demo.mjs"></script>
+</html>

@@ -1,0 +1,61 @@
+name: Isolated Profile A web WASM qualification
+on:
+  push:
+    branches:
+      - aria/mre-profile-a-web-20261226
+permissions:
+  contents: read
+jobs:
+  web-profile-a:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source parent and add-only demo
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD^)" = "7dc78f0d569fd67fa92785871f2d44285080f043"
+          git diff --name-status HEAD^ HEAD | sort > "$RUNNER_TEMP/mre-actual-diff"
+          printf '%s\n' \
+            'A	.github/workflows/mre-profile-a-web-qualification.yml' \
+            'A	tools/mre-profile-a-demo/README.md' \
+            'A	tools/mre-profile-a-demo/browser-ci.mjs' \
+            'A	tools/mre-profile-a-demo/conformance.mjs' \
+            'A	tools/mre-profile-a-demo/conformance.test.mjs' \
+            'A	tools/mre-profile-a-demo/demo.mjs' \
+            'A	tools/mre-profile-a-demo/index.html' | sort > "$RUNNER_TEMP/mre-expected-diff"
+          cmp "$RUNNER_TEMP/mre-actual-diff" "$RUNNER_TEMP/mre-expected-diff"
+          echo "99b85c395e792eed8b30708d493c03f87d778965634b6db449a04d77759d832f  crates/mre-core/tests/qlf_vectors.json" | sha256sum -c -
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned wasm-pack
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      - name: Build actual generated web WASM (locked)
+        run: |
+          cargo test --locked -p mre-core
+          wasm-pack build crates/mre-core --target web --out-dir ../../tools/mre-profile-a-demo/generated -- --features wasm --locked
+          git diff --exit-code
+      - name: Install pinned Chromium test tool
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mre-playwright" --no-save --no-package-lock playwright@1.66.0
+          "$RUNNER_TEMP/mre-playwright/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Verify fixture comparison harness
+        run: |
+          node tools/mre-profile-a-demo/conformance.test.mjs
+      - name: Exercise actual generated WebAssembly in Chromium on loopback
+        env:
+          MRE_PLAYWRIGHT_MODULE: ${{ runner.temp }}/mre-playwright/node_modules/playwright/index.mjs
+        run: |
+          node tools/mre-profile-a-demo/browser-ci.mjs . "$RUNNER_TEMP/mre-browser-receipt.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mre-browser-receipt
+          path: ${{ runner.temp }}/mre-browser-receipt.json
+          if-no-files-found: error
