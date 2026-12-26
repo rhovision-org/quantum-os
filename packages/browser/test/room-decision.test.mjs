@@ -7,7 +7,7 @@ import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 
 const bundled = await build({
-  stdin: { contents: `export * from './src/room-decision.ts'; export * from './src/group-membership.ts';
+  stdin: { contents: `export * from './src/room-decision.ts'; export * from './src/room-decision-store.ts'; export { tally } from './src/polls.ts'; export * from './src/group-membership.ts';
     export { optionId } from './src/polls.ts'; export { roomSigner } from './src/room-signatures.ts';
     export { verifyRoomRecord as verifyNodeRecord } from '../../scripts/qos-cli/room-records.mjs';`,
     resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts" },
@@ -16,7 +16,7 @@ const bundled = await build({
 });
 const m = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
 const { createSignedGroup, decisionScope, decisionSigner, membershipSigner, mergeMembership, nextMembershipAction,
-  optionId, rosterDigest, verifyDecision, verifyNodeRecord } = m;
+  optionId, RoomDecisions, rosterOf, tally, verifyDecision, verifyNodeRecord } = m;
 
 const ROOM = "cap:room:not-a-real-token";
 const seed = (n) => { const s = new Uint8Array(32); s[0] = n & 255; s[1] = n >> 8; return s; };
@@ -41,7 +41,7 @@ function decide(size, votes, change = {}) {
     signer(n).sign({ ...head, kind: "ballot", question: question.signature, admission: seat(n).admission, choices, seq, ...over });
   const ballots = Object.entries(votes).map(([n, c]) => ballot(Number(n), c));
   const closing = (over = {}, list = ballots) => signer(1).sign({ ...head, kind: "close", question: question.signature,
-    roster: rosterDigest(g.id, g.members), options: [{ id: YES, text: "Yes" }, { id: NO, text: "No" }],
+    roster: rosterOf(g), options: [{ id: YES, text: "Yes" }, { id: NO, text: "No" }],
     ballots: list.map((b) => b.signature).sort(), stated: {}, weights: Object.fromEntries(list.map((b) => [b.author, 1])),
     countedBy: "democratic", winners: [YES], at: 2, ...over });
   const bundle = { root: g.membership.root, membership: g.membership.records, question, ballots, close: closing(change) };
@@ -139,6 +139,64 @@ test("members who leave afterwards don't change the decision; a key removed befo
   assert.equal(status(before), "proved");
   const list = [...bundle.ballots, stale];
   assert.equal(status({ ...bundle, membership: g.membership.records, ballots: list, close: closing({}, list) }), "invalid");
+});
+
+// The store, as the app uses it: Alice asks, Bob and Alice sign, Carol's vote is unsigned.
+function storeCase() {
+  const g = createSignedGroup(ROOM, seed(1), "p1", "P1", "Group");
+  join(g, 2); join(g, 3);
+  const mem = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v) }; };
+  const poll = { id: "poll-9", question: "Go?", method: "approval", creator: "p1", creatorLabel: "P1", createdAt: 1, status: "open",
+    options: [{ id: YES, text: "Yes", by: "", at: 0 }, { id: NO, text: "No", by: "", at: 1 }], ballots: {} };
+  const disk = mem(), store = new RoomDecisions(ROOM, disk);
+  const cast = (n, choices) => { poll.ballots["p" + n] = choices; };
+  const finish = () => { poll.status = "closed"; poll.groupWeights = Object.fromEntries(Object.keys(poll.ballots).map((k) => [k, 1]));
+    poll.countedBy = "democratic"; poll.result = tally(poll, poll.groupWeights); };
+  return { g, poll, disk, mem, store, cast, finish };
+}
+
+test("store: signs only on a signed question, and a joiner given the batches reports the same", () => {
+  const { g, poll, disk, mem, store, cast, finish } = storeCase();
+  assert.equal(store.vote(seed(2), g, poll, [YES]), null, "no signed question, no signed vote");
+  assert(store.ask(seed(1), g, poll));
+  store.vote(seed(1), g, poll, [YES]); cast(1, [YES]);
+  store.vote(seed(2), g, poll, [NO], 10); store.vote(seed(2), g, poll, [YES], 5); cast(2, [YES]);   // changed, with the clock set back
+  cast(3, [NO]);
+  finish();
+  const { record } = store.close(seed(1), g, poll);
+  assert.deepEqual([record.data.ballots.length, Object.keys(record.data.stated)], [2, ["unsigned-1"]]);
+  assert(!JSON.stringify(record.data.weights).includes(g.members.p3.roomKey), "an unsigned voter isn't named");
+  const joiner = new RoomDecisions(ROOM, mem());
+  for (const batch of store.batches()) joiner.receive(JSON.parse(JSON.stringify(batch)));
+  for (const s of [joiner, new RoomDecisions(ROOM, disk)]) {
+    const { report } = s.check(poll, g);
+    assert.deepEqual([report.status, report.signed, report.stated, report.uncounted], ["partly", 2, ["1 vote not signed by the voter"], []]);
+  }
+});
+
+test("store: someone else's signed question for the same poll is never used while the asker is known", () => {
+  const { g, poll, store, cast, finish } = storeCase();
+  store.receive([m.signQuestion(ROOM, seed(2), g, poll)]);
+  assert.equal(store.entryFor(poll, g), undefined);
+  assert(store.ask(seed(1), g, poll));
+  assert.equal(store.entryFor(poll, g).question.author, g.members.p1.roomKey);
+  store.vote(seed(1), g, poll, [YES]); cast(1, [YES]); finish();
+  assert(store.close(seed(1), g, poll).record);
+  assert.equal(store.check(poll, g).report.status, "proved");
+  const p2 = g.members.p2; join(g, 4);
+  assert.equal(store.check(poll, g).report.status, "proved", "a later member doesn't disturb it"); assert(p2);
+  store.forget(poll.id);
+  assert.deepEqual([store.check(poll, g), store.batches()], [null, []]);
+});
+
+test("store: garbage, another room's records and a refused disk don't break it", () => {
+  const { g, poll, store } = storeCase();
+  const other = m.signQuestion("cap:room:another", seed(1), g, poll);
+  assert.equal(store.receive([null, 3, {}, { data: null }, { data: { kind: "close" } }, other]).size, 0);
+  const refusing = new RoomDecisions(ROOM, { getItem: () => "not json", setItem: () => { throw new Error("full"); } });
+  assert(refusing.ask(seed(1), g, poll));
+  assert.equal(refusing.saved, false);
+  assert.equal(refusing.batches().length, 1);
 });
 
 test("size and time, for the design's table", () => {
