@@ -118,19 +118,43 @@ const server=createServer((req,res)=>{
   }
 });
 await new Promise((ok,bad)=>{server.once("error",bad);server.listen(0,"127.0.0.1",ok);});
-const profile=await mkdtemp(join(tmpdir(),"mre-profile-preview-test-"));
+const origin="http://127.0.0.1:"+server.address().port;
+let profile, browser;
 try {
-  const binary=process.env.MRE_CHROMIUM_BIN ?? "chromium-browser";
-  const child=spawn(binary,["--headless","--disable-background-networking","--user-data-dir="+profile,
-    "--virtual-time-budget=16000","--dump-dom","http://127.0.0.1:"+server.address().port+"/"],{stdio:["ignore","pipe","pipe"]});
-  let dom="",err="";
-  child.stdout.on("data",data=>{dom+=String(data);});
-  child.stderr.on("data",data=>{err+=String(data);});
-  const timer=setTimeout(()=>child.kill(),40000);
-  let code;
-  try { code=await new Promise((ok,bad)=>{child.once("error",bad);child.once("close",ok);}); }
-  finally {clearTimeout(timer);}
-  assert.equal(code,0,err.slice(-2000));
+  let dom;
+  if (process.env.MRE_CHROMIUM_DRIVER === "playwright") {
+    // Use the supported headless browser launcher instead of manually invoking
+    // Playwright's headed browser binary. Keep the Chromium sandbox enabled.
+    const { chromium }=await import("@playwright/test");
+    browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--disable-background-networking"]});
+    const context=await browser.newContext({serviceWorkers:"block"});
+    let externalRequests=0;
+    await context.route("**/*",route=>{
+      if(new URL(route.request().url()).origin===origin) return route.continue();
+      externalRequests++;
+      return route.abort();
+    });
+    const page=await context.newPage();
+    await page.goto(origin+"/");
+    await page.waitForFunction(()=>["PASS","FAIL"].includes(document.body.dataset.result),undefined,{timeout:40000});
+    dom=await page.content();
+    assert.equal(externalRequests,0,"No non-loopback browser requests");
+    await context.close();
+  } else {
+    profile=await mkdtemp(join(tmpdir(),"mre-profile-preview-test-"));
+    const binary=process.env.MRE_CHROMIUM_BIN ?? "chromium-browser";
+    const child=spawn(binary,["--headless","--disable-background-networking","--user-data-dir="+profile,
+      "--virtual-time-budget=16000","--dump-dom",origin+"/"],{stdio:["ignore","pipe","pipe"]});
+    let stdout="",err="";
+    child.stdout.on("data",data=>{stdout+=String(data);});
+    child.stderr.on("data",data=>{err+=String(data);});
+    const timer=setTimeout(()=>child.kill(),40000);
+    let outcome;
+    try { outcome=await new Promise((ok,bad)=>{child.once("error",bad);child.once("close",(code,signal)=>ok({code,signal}));}); }
+    finally {clearTimeout(timer);}
+    assert.equal(outcome.code,0,"Browser exit "+JSON.stringify(outcome)+"\n"+err.slice(0,2500)+"\n...\n"+err.slice(-2500));
+    dom=stdout;
+  }
   assert.match(dom,/data-result="PASS"/,dom.slice(0,1800));
   if(real) {
     assert.match(dom,/PASS: actual component web WASM 12\/12 vectors/);
@@ -143,6 +167,9 @@ try {
     console.log("PASS Chromium: fixture UI, explicit input, reject malformed input, remove on close, no localStorage changes, actual missing-WASM visible failure. Not a WASM calculation test.");
   }
 } finally {
-  await new Promise(ok=>server.close(ok));
-  await rm(profile,{recursive:true,force:true});
+  try {if(browser)await browser.close();}
+  finally {
+    await new Promise(ok=>server.close(ok));
+    if(profile)await rm(profile,{recursive:true,force:true});
+  }
 }
