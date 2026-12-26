@@ -87,6 +87,6 @@ Membership records are signed under a scope that contains the room's capability.
 
 ## Choices
 
-1. **The issue is signed or not, and by default it is not** (Jim, 26 December: "signing should be opt in for formal issues"). A signed ballot is lasting proof of how someone voted, so the card says that before anyone votes.
+1. **The issue is signed or not, and by default it is not** (Jim, 26 December: "signing should be opt in for formal issues"). A signed ballot is lasting proof of how someone voted, so the card says that before anyone votes. On a signed issue every vote is signed: Jim was asked whether a voter should also be able to vote unsigned there, as Aria's review proposed, and chose not. Someone who won't sign can leave the issue unanswered, and a vote they have assigned to another member still counts through that member.
 2. **Openness is a screen setting.** On an issue that isn't open to non-members, the card's check button is hidden from them. The records still reach every browser in the room, as the votes already do.
 3. **What comes next.** Signed ratings and delegations, so weights are proved too; then checking from another room. Room memory (`qos-daemon`, `--persist`) doesn't keep these records yet, so at least one browser that has them must be in the room when someone joins.
