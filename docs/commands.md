@@ -749,8 +749,9 @@ already gave with `/gov trust` come in by identity.
 | `/rate clear <target>` | Clear your rating; one you published here is withdrawn too. |
 | `/rate list` | Everything you rated, with your view of each. |
 
-**Bots that rate** (#484 step 11). A room agent rates as freely as a person:
-what a bot may do is up to its owner (`/agent rate off [agent]` from the owner's
+**Bots that rate** (#484 step 11). A room agent rates as freely as a person,
+and **ratings are on by default**, including for an agent that was already
+running before this change and never set them: what a bot may do is up to its owner (`/agent rate off [agent]` from the owner's
 browser or the agent's `--no-rate` flag stops it; `/agent rate on` resumes).
 Today an agent rates each lemma against QLF's closure: 5 if it closes pairwise,
 2 if it passes only the room's aggregate check, 1 if it doesn't close, and says

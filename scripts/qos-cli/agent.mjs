@@ -80,8 +80,9 @@ Options:
   --cmd <c>          With --role person: the command it answers to.
   --signal <url>     Signaling server (default: ${DEFAULT_SIGNAL}).
   --state <dir>      State directory (default: ./.qos-agent).
-  --no-rate          Don't publish ratings (#484 step 11). A bot rates as freely as
-                     a person unless its owner says otherwise, here or with
+  --no-rate          Don't publish ratings (#484 step 11). Ratings are on by
+                     default: a bot rates as freely as a person unless its owner
+                     says otherwise, here or with
                      /agent rate off (--rate turns it back on). Today it rates
                      each lemma against QLF's closure, saying why.
   --persist [dir]    Carry the room's memory: persist lemmas/currencies/series/
