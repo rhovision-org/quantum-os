@@ -201,11 +201,22 @@ The [Lean model](https://github.com/rhovision-org/quantum-logical-framework/blob
 
 Rust source: [`crates/zfa-core/src/capability.rs`](crates/zfa-core/src/capability.rs)
 
-### Pending architecture decision: transferable room records (#375 / #381)
+### Architecture decision: transferable room records (#375 / #381)
 
-**Proposed, not approved for merge.** The sealed-ideation branch uses room-specific Ed25519 records; membership and downstream governance PRs build on them. This is an exception to the existing hash-only core, not a quantum-security upgrade. The existing dyncap verifier preserves a receiver's observed anchor and detects conflicting witnesses when both are seen. Without the seed, it cannot recompute the witness over a payload. A hash commitment proves consistency with a known digest, not who authorized that digest. Replaying a journal establishes deterministic state only conditional on valid admission; it cannot supply missing authorship evidence. The synthetic comparison in `packages/browser/test/ideation.test.mjs` demonstrates this distinction against the actual verifiers.
+**Recorded 2026-12-26: option 2, a scoped classical exception.** Jim chose "classic signatures, for now". Aria (aixaria0) concurred on [#388](https://github.com/rhovision-org/quantum-os/issues/388#issuecomment-8053304974) on 2026-12-25, on condition that Jim also concurred. This records the architecture direction only. Every implementation, merge and production rollout still needs its own review.
 
-A room record's current Ed25519 signature allows independent verification after relay/reload and rejects altered data or a different room scope. It does not by itself establish a person's identity, global ordering, completeness, finality, or revocation; those remain reducer, policy and availability obligations. Under a cryptographically relevant quantum computer, Shor's algorithm could recover a signing secret from its public key and permit forged commitments, locks, reveals, closures and membership/authority records attributed to that key. Archived signatures are not a post-quantum proof of authorship. Room encryption and SHA-256 commitments do not repair that failure.
+Room decision and membership records may carry a room-specific **Ed25519** signature so that a peer who was not present can verify the author after relay or reload. This is an exception to the hash-only core, **not a quantum-security upgrade**. Its scope:
+
+- **Which records:** only the enumerated transferable room records, meaning decision records (ballots, closures) and membership records. Capability tokens, dyncap, the identity vault and every other authority path stay as they are.
+- **What a signed record binds:** its canonical bytes bind the record type, the room and decision context, the author's key, and a scheme and schema version. Admission still checks the authorization and membership policy that applies, independently of the signature.
+- **What a signature proves:** control of a key over those bytes, nothing more. It does not prove a person's identity, authorized consent, completeness, ordering, finality or revocation. Those remain reducer, policy and availability obligations.
+- **What versioning does:** historical bytes keep the meaning they had under their original assumptions. Versioning does not turn an old classical signature into post-quantum evidence, and it grants no lasting authority. Existing direct-observation and trusted-checkpoint evidence is kept as it is, never silently upgraded or re-signed.
+- **Lifecycle:** a record design must document key rotation, revocation, what happens to records under a compromised key, and independently trusted checkpoints. Authority that is ambiguous or unverified stays non-authoritative.
+- **Post-quantum path:** a hash-based post-quantum scheme is evaluated separately, measuring the real record and frame cost and interoperability before any choice is made. Direct observation remains a scoped fallback.
+
+**Quantum exposure.** A cryptographically relevant quantum computer could use Shor's algorithm to recover a signing secret from its public key. That would allow forged commitments, locks, reveals, closures and membership or authority records attributed to that key. Archived signatures are not a post-quantum proof of authorship, and neither room encryption nor SHA-256 commitments repair that failure.
+
+**Next:** a versioned record and admission design for #484 step 7, with evidence on replay, migration and compromise handling, comes to review before any code depends on it.
 
 #### Existing-primitives composition witness
 
@@ -218,13 +229,7 @@ The `scoped capability and canonical journal replay` case in the existing ideati
 
 Consequently direct observation under the existing continuity model, or recovery against an independently trusted checkpoint, remains usable within its stated trust boundary. A cold peer receiving only transferable history does not obtain equivalent authorship, completeness, or revocation guarantees. This is a counterexample to sufficiency of the current composition, not a proof against all SHA-256-based authentication schemes. The fixture is offline and introduces no runtime primitive or change to wire admission.
 
-Options for maintainer decision:
-
-- Retain the hash-only transport and explicitly restrict authoritative admission to directly observed, pinned sessions; relayed records without independently established provenance remain unverified. This changes offline replay and voluntary exit availability guarantees and requires a new admission design, not just replacing a signature field.
-- Accept transferable Ed25519 verification as an explicit classical exception with documented trust boundaries, migration and compromise handling. This is not approved by the strategic direction in #388.
-- Evaluate a hash-based post-quantum transferable authentication design separately, including key lifecycle, signature size, relay limits, browser/Node conformance and revocation. No new primitive is introduced by this evidence change.
-
-Until the architecture decision is recorded, do not treat #375/#381 or their dependent governance records as release-ready. The test establishes the limits of the **current** verifier; it does not rule out all hash-based authentication constructions.
+The other two options were (1) keeping the hash-only transport and restricting authoritative admission to directly observed, pinned sessions, and (3) a hash-based post-quantum transferable scheme. Option 3 stays open as the separate evaluation described above.
 
 ### Quantum security
 
