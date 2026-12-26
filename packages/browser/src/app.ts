@@ -11431,6 +11431,7 @@ async function connect(): Promise<void> {
             else if (commit.changed && outcome?.status === "updated") updated++;
           }
           if (added > 0 || updated > 0) {
+            renderDelegations();   // an item may be waiting on one of these votes
             if (added > 0) addMessage("", `  · synced ${added} poll${added === 1 ? "" : "s"} from ${peerLabel(from)}`, "system");
           }
           return;
@@ -11894,7 +11895,7 @@ async function connect(): Promise<void> {
               if (g) { if (!had) addGroupCard(g); else refreshGroupCard(g); }
             }
           }
-          if (changed) { saveGroups(); renderGroups(); }
+          if (changed) { saveGroups(); renderGroups(); retryHeldDelegations(); }
           return;
         }
         if (d.kind === "qos-recovery-ready") {
@@ -13625,6 +13626,15 @@ function delegationNews(s: Statement, item: Handoff): string {
 /** Statements that arrived before the item they are about: [sender's anchor, statement]. */
 const earlyDelegations = new Map<string, Statement[]>();
 
+/** Synced items whose group, or whose people in it, this browser hasn't heard of yet, by room and item. */
+const heldDelegations = new Map<string, { room: string; sender: string; d: Record<string, unknown> }>();
+function retryHeldDelegations(): void {
+  for (const [key, held] of [...heldDelegations]) if (held.room === activeRoom.roomId) {
+    heldDelegations.delete(key);
+    receiveDelegationsFrom(held.sender, held.d);   // holds it again if it still can't be placed
+  }
+}
+
 /**
  * Live, a person proposes and speaks only as themselves. On joining, a browser
  * passes on what it holds; that counts only for people who aren't here to say
@@ -13632,7 +13642,10 @@ const earlyDelegations = new Map<string, Statement[]>();
  */
 function receiveDelegations(from: string, d: Record<string, unknown>): void {
   const sender = dyncapChains.get(from)?.anchor;
-  if (!sender) return;
+  if (sender) receiveDelegationsFrom(sender, d);
+}
+
+function receiveDelegationsFrom(sender: string, d: Record<string, unknown>): void {
   const book = activeRoom.delegations, live = d.kind === "delegation";
   const items = live ? [d.item] : Array.isArray(d.items) ? d.items.slice(0, MAX_DELEGATIONS) : [];
   const said = live ? [d.statement] : Array.isArray(d.statements) ? d.statements.slice(0, 5000) : [];
@@ -13643,7 +13656,14 @@ function receiveDelegations(from: string, d: Record<string, unknown>): void {
   for (const raw of items) {
     const item = delegationFrom(raw);
     if (!item || isRetracted("delegation", item.id) || !speaksFor(item.by.anchor)) continue;
-    if (!inDelegation(item.group, item.by.anchor) || !inDelegation(item.group, item.who.anchor)) continue;
+    if (!inDelegation(item.group, item.by.anchor) || !inDelegation(item.group, item.who.anchor)) {
+      // Envelopes are checked side by side, so a joiner can get here before the group does.
+      const key = `${activeRoom.roomId}|${sender}|${item.id}`;
+      if (!live && (heldDelegations.size < 500 || heldDelegations.has(key))) heldDelegations.set(key, {
+        room: activeRoom.roomId, sender, d: { kind: d.kind, items: [raw],
+          statements: said.filter((s) => (s as { item?: unknown } | null)?.item === item.id) } });
+      continue;
+    }
     // The group's setting is the loosest an item may be. One proposed before the
     // setting changed keeps what it had, so a relayed older item still counts.
     const g = item.group ? groupStore.get(item.group) : undefined;
@@ -16392,7 +16412,7 @@ function reconcileGroups(peerId: string, anchor?: string): boolean {
     const oldKey = Object.keys(g.members).find((k) => g.members[k].anchor === anchor);
     if (oldKey && (!g.members[oldKey].roomKey || activeRoom.groupPeerKeys.get(peerId) === g.members[oldKey].roomKey)) { rekeyMember(g, oldKey, peerId); g.members[peerId].anchor = anchor; changed = true; }
   }
-  if (changed) { saveGroups(); renderGroups(); }
+  if (changed) { saveGroups(); renderGroups(); retryHeldDelegations(); }
   return changed;
 }
 

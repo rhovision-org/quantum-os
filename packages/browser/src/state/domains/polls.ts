@@ -610,9 +610,9 @@ function syncEvent(state: PollDomainState, event: PollSyncEvent): PollDecision {
       status: "open",
       nominationsLocked: raw.nominationsLocked === true,
       ...(raw.hideUntilVoted === true ? { hideUntilVoted: true as const } : {}),
+      // Each ballot brings its own admission and sequence below. Filling them in
+      // here made every sequenced ballot look like a conflict, and dropped it.
       ballots: {},
-      ...(Object.keys(admissions).length > 0 ? { ballotAdmissions: sortedRecord(admissions) } : {}),
-      ...(Object.keys(seqs).length > 0 ? { ballotSeqs: sortedRecord(seqs) } : {}),
       ...(inClosed && weights !== undefined ? { groupWeights: weights } : {}),
       ...(countedBy ? { countedBy } : {}),
     };

@@ -227,6 +227,16 @@ await runner.test("sync merge adds, updates, closes, and preserves the declared 
   assertEqual(none.outcome.status, "none");
 });
 
+await runner.test("a poll first heard of by sync keeps ballots that carry a sequence number", async () => {
+  const { state } = decidePoll(emptyPollState(), { type: "sync", source: "sync", raw: {
+    id: "s2", question: "Seq?", method: "approval", creator: "alice", creatorLabel: "Alice", createdAt: 5, status: "closed",
+    options: [opt("o1")], ballots: { bob: ["o1"] }, ballotSeqs: { bob: 6 }, groupWeights: { bob: 1 },
+  } });
+  assertEqual(state.polls.s2.ballots.bob, ["o1"]);
+  assertEqual(state.polls.s2.ballotSeqs.bob, 6);
+  assertEqual(state.polls.s2.result.winners, ["o1"]);
+});
+
 await runner.test("sync closure uses supplied fallback weights when the sender sent none", async () => {
   const initial = decidePoll(emptyPollState(), open({ id: "g1" })).state;
   const closed = decidePoll(initial, {
