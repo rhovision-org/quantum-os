@@ -22,6 +22,7 @@ import { findDiscrepancies, losingPeersIn, normalizeValue,
 import { transpileProcess as rhoquTranspileProcess, evaluateRhoQuRuntimeCondition, RhoQuError, type RhoQuContext, type RhoQuRuntimeSnapshot, type OnHandler as RhoQuOnHandler } from "./rhoqu.js";
 import { executeRhoProcessAsync, countRhoProcessCommands, type RhoFlatProcess } from "./rhoqu-process.js";
 import { formatRhoQuProcess, openRhoQuPackageUI } from "./rhoqu-package-ui.js";
+import { openMreProfileAPreview } from "./mre-profile-a-preview.js";
 import { allowsRhoQuCommand, rhoquCommandProducesId } from "./rhoqu-dispatch.js";
 import { tally, liveCounts, summarizeWinners, decisionFor, optionId, sortedOptions,
          tallyApproval, isCountedBy, resultsHiddenFor, type CountedBy, type Poll, type PollMethod, type PollOption } from "./polls.js";
@@ -13266,6 +13267,15 @@ function buildEstimateCard(round: EstimateRound): HTMLElement {
   }
   card.appendChild(stat);
 
+  if (__MRE_PROFILE_A_AVAILABLE__) {
+    const profilePreview = document.createElement("button");
+    profilePreview.type = "button";
+    profilePreview.className = "poll-ctlbtn";
+    profilePreview.textContent = "Profile A preview (local)";
+    profilePreview.addEventListener("click", () => openMreProfileAPreview());
+    card.appendChild(profilePreview);
+  }
+
   if (round.open) {
     const row = document.createElement("div");
     row.className = "estimate-row";
@@ -16283,6 +16293,7 @@ let attachments: Attachments;
 let palette: Palette;
 
 /** Injected by vite from package.json — see vite.config.ts. */
+declare const __MRE_PROFILE_A_AVAILABLE__: boolean;
 declare const __APP_VERSION__: string;
 /** The commit this bundle was built from, so "are you on the new build?" has an answer. */
 declare const __APP_BUILD__: string;
