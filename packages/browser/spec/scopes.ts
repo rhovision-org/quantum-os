@@ -89,6 +89,7 @@ export const SCOPE: SpecScopeConfig = {
     { pattern: "qos-wiki-ledger-*", scope: "per-room", role: "wiki pages + proposals bundle", owners: ["packages/browser/src/state/persist/room-collections.ts"],
       atomicUnit: "one versioned record per room for wiki pages and proposals" },
     { pattern: "qos-estimate-*", scope: "per-room", role: "estimate round record", owners: ["packages/browser/src/state/persist/room-collections.ts"] },
+    { pattern: "qos-delegations-*", scope: "per-room", role: "delegated tasks and decisions record", owners: ["packages/browser/src/state/persist/room-collections.ts"] },
     { pattern: "qos-ideation-*", scope: "per-room", role: "sealed ideation", owners: [APP] },
     { pattern: "qos-consent-*", scope: "per-room", role: "room consent", owners: [APP] },
     { pattern: "qos-evidence-*", scope: "per-room", role: "deliberation evidence", owners: [APP] },

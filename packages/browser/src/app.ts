@@ -30,7 +30,7 @@ import { loadNoteLedger, saveNoteLedger,
          type NoteLedgerState } from "./state/persist/note-ledger.js";
 import { loadCollection, saveCollection, removeCollection,
          lemmasRecordSpec, groupsRecordSpec, retractedRecordSpec, chatRecordSpec,
-         estimateRecordSpec, ignoredSyncRecordSpec, channelSubsRecordSpec, dyncapChainsRecordSpec,
+         estimateRecordSpec, delegationsRecordSpec, ignoredSyncRecordSpec, channelSubsRecordSpec, dyncapChainsRecordSpec,
          loadLibraryBundle, saveLibraryBundle, loadWikiBundle, saveWikiBundle,
          type LibraryBundle, type WikiBundle } from "./state/persist/room-collections.js";
 import { coercePollOption, normalizeChoices,
@@ -66,6 +66,9 @@ import { MAX_ROLE_GRANT_MINUTES, ROLE_ACTIONS, roleControlBytes, OWNER_TASK_MAX_
 import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { RatingStore, HeardStore, viewOf, viewLine, heardFrom, subjectFrom, subjectKey, RATING_MAX,
          type Subject, type HeardRating } from "./trust-view.js";
+import { DelegationBook, MAX_ITEMS as MAX_DELEGATIONS, actionsFor, decisionText, delegationFrom, headline,
+         makeDelegation, parseRequest, statementFrom, type Delegation as Handoff, type Person, type Statement, type Verb,
+         type View as DelegationView } from "./delegation.js";
 import { projectCharterInput, projectLegacySuccessCharterBody, type SuccessCharter } from "./success-charter.js";
 import { buildQosCharterV2, encodeQosCharterReferenceV2 } from "./charter-v2-consumer.js";
 import { parseCharterV2PreviewRule, CHARTER_V2_PREVIEW_USAGE } from "./charter-v2-preview.js";
@@ -842,7 +845,7 @@ interface ProbeWindow {
 // Per-room chat history so tab switching can replay the messages area.
 type ChatKind = "peer" | "self" | "system";
 interface ChatLine {
-  from: string; text: string; kind: ChatKind; label?: string; media?: MediaAttachment; pollId?: string; groupId?: string; issueId?: string; estimateId?: string;
+  from: string; text: string; kind: ChatKind; label?: string; media?: MediaAttachment; pollId?: string; groupId?: string; issueId?: string; estimateId?: string; delegationId?: string;
   /** A Federated Wiki page card: the key of the voice it opened on (wiki.ts). */
   wikiKey?: string;
   /** A decide-together card: `ideation:<round>` or `consent:<round>`. */
@@ -968,6 +971,8 @@ interface RoomContext {
   // and its live card DOM node. One round at a time, like the probe window.
   estimateRound: EstimateRound | null;
   estimateCards: Map<string, HTMLElement>;
+  delegations: DelegationBook;   // tasks and decisions handed to someone (#484)
+  delegationCards: Map<string, HTMLElement>;
   ideation: IdeationCommand;
   consent: RoomConsent;
   evidence: DeliberationEvidence;
@@ -1035,6 +1040,8 @@ function createRoom(roomId: string): RoomContext {
     pollCards: new Map(),
     estimateRound: loadEstimateRound(roomId),
     estimateCards: new Map(),
+    delegations: loadDelegations(roomId),
+    delegationCards: new Map(),
     ideation: new IdeationCommand(roomId, localStorage),
     consent: new RoomConsent(roomId, localStorage),
     evidence: new DeliberationEvidence(roomId, localStorage),
@@ -2468,6 +2475,12 @@ function renderChatLine(line: ChatLine): void {
     messagesEl.appendChild(div);
     return;
   }
+  if (line.delegationId) {
+    div.className = "msg estimate-msg";
+    renderDelegationCardInto(div, line.delegationId);
+    messagesEl.appendChild(div);
+    return;
+  }
   if (line.estimateId) {
     div.className = "msg estimate-msg";
     renderEstimateCardInto(div, line.estimateId);
@@ -2712,6 +2725,7 @@ function applyActiveRoomToUI(): void {
   renderLibrary();
   renderNotes();
   renderPolls();
+  renderDelegations();
   renderMacros();
   // Share link + tab highlight
   updateShareLink();
@@ -7445,6 +7459,11 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       break;
     }
 
+    case "delegate": {
+      handleDelegate(arg, sys);
+      break;
+    }
+
     case "estimate": {
       handleEstimate(arg, sys);
       break;
@@ -11303,6 +11322,12 @@ async function connect(): Promise<void> {
           }, { id: dyncapEventId(d) }, ctx);
           return;
         }
+        if (d.kind === "delegation" || d.kind === "sync-delegations") {
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
+          if (!d.dyncap || status.startsWith("  · refused")) return;
+          receiveDelegations(from, d);
+          return;
+        }
         if (d.kind === "estimate-open") {
           const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
@@ -12041,6 +12066,7 @@ async function connect(): Promise<void> {
         // than only what once existed.
         announceHeld(peerId);
         for (const group of groupStore.values()) signedSend(peerId, { kind: "sync-gov", groups: [group] });
+        for (const batch of delegationBatches(ctx.delegations)) signedSend(peerId, { kind: "sync-delegations", ...batch });
         for (const records of ctx.decisions.batches()) ctx.qpeer?.send(peerId, { kind: "decision-records", records });
         if (macroStore.size > 0) {
           const macros = Array.from(macroStore.values());
@@ -12303,7 +12329,7 @@ function send(): void {
     if (cmd !== "help" && cmd !== "dump") {
       sessionLog.push({ who: myName || "you", cmd, arg, summary: lines[0] ?? "" });
     }
-    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "rate" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
+    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "rate" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "delegate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
       qpeer.broadcast({ kind: "qlf", cmd, arg, lines });
     }
     return;
@@ -13400,6 +13426,385 @@ function addEstimateCard(round: EstimateRound): void {
   } else {
     markUnread(activeRoom);
   }
+}
+
+// ---------------------------------------------------------------------------
+// /delegate — hand a task or a decision to someone (#484, docs/delegation.md)
+// ---------------------------------------------------------------------------
+//
+// delegation.ts holds the rules. This is the room's half: who somebody is, who
+// may speak in a group's item, the card, the sidebar list and the envelopes.
+
+function loadDelegations(roomId: string): DelegationBook {
+  try {
+    const loaded = loadCollection(localStorage, delegationsRecordSpec(roomId), () => ({} as Record<string, unknown>));
+    return DelegationBook.from(loaded.status === "ok" ? loaded.value : null);
+  } catch { return new DelegationBook(); }
+}
+
+function saveDelegations(): void {
+  try {
+    saveCollection(localStorage, delegationsRecordSpec(activeRoom.roomId), activeRoom.delegations.toJSON() as unknown as Record<string, unknown>);
+  } catch { /* storage refused: the items last for this session */ }
+}
+
+const myPerson = (): Person | null =>
+  dyncapState ? { anchor: dyncapState.anchor, label: myName || shortId(myPeerId()) } : null;
+
+/** The peer here with this identity, ourselves included. */
+function peerOfAnchor(anchor: string): string | undefined {
+  if (anchor === dyncapState?.anchor) return myPeerId();
+  for (const id of peers) if (dyncapChains.get(id)?.anchor === anchor) return id;
+  return undefined;
+}
+
+/** What to call someone now: their current name if they are here, else the recorded one. */
+function personName(p: Person): string {
+  if (p.anchor === dyncapState?.anchor) return "you";
+  const peer = peerOfAnchor(p.anchor);
+  return peer ? peerLabel(peer) : p.label;
+}
+
+/** Whether this person takes part in the item: anyone in a room's, members in a group's. */
+function inDelegation(group: string | undefined, anchor: string): boolean {
+  if (!group) return true;
+  const g = groupStore.get(group);
+  return !!g && isMember(g, peerOfAnchor(anchor) ?? "", anchor);
+}
+
+/** A name to a person whose identity we know, or the reason there isn't one. */
+function findPerson(name: string, group?: string): Person | string {
+  const wanted = name.replace(/^@/, "").trim().toLowerCase();
+  const me = myPerson();
+  const known = new Map<string, string>();
+  for (const id of peers) { const a = dyncapChains.get(id)?.anchor; if (a) known.set(a, peerLabel(id)); }
+  const g = group ? groupStore.get(group) : undefined;
+  for (const m of Object.values(g?.members ?? {})) if (m.anchor && !known.has(m.anchor)) known.set(m.anchor, m.label);
+  if (me) known.set(me.anchor, me.label);
+  if (me && (wanted === "me" || wanted === "myself")) return me;
+  const all = [...known].map(([anchor, label]) => ({ anchor, label })).filter((p) => !group || inDelegation(group, p.anchor));
+  const exact = all.filter((p) => p.label.toLowerCase() === wanted);
+  const hits = exact.length ? exact : all.filter((p) => p.label.toLowerCase().startsWith(wanted));
+  if (hits.length === 1) return hits[0];
+  if (hits.length > 1) return `more than one person is called “${name}” — ask one of them to change their name, then try again`;
+  return `no one called “${name}” is ${g ? `in ${g.name}` : "here"}${all.length ? ` — there is ${all.map((p) => p.label).join(", ")}` : ""}`;
+}
+
+function delegationsChanged(id: string): void {
+  saveDelegations();
+  renderDelegations();
+  // A change to one item can also settle the one it came from.
+  for (let next: string | undefined = id; next; next = activeRoom.delegations.items.get(next)?.from) refreshDelegationCard(next);
+}
+
+function proposeDelegation(text: string, sys: (t: string) => void, from?: Handoff): void {
+  const me = myPerson();
+  if (!me) { sys("your identity is not ready yet — try again in a moment"); return; }
+  const req = parseRequest(text);
+  if (!req) { sys("say who and what: /delegate Ana to book the hall · /delegate Ana decides the hall | Oak Room, Library"); return; }
+  let group = from?.group;
+  if (req.group && !from) {
+    const wanted = req.group.toLowerCase();
+    const g = [...groupStore.values()].find((x) => x.name.toLowerCase() === wanted || x.id === req.group);
+    if (!g) { sys(`there is no group called “${req.group}” here — /gov list shows them`); return; }
+    group = g.id;
+  }
+  if (!inDelegation(group, me.anchor)) { sys("only the group's members can delegate in it"); return; }
+  if (group && req.go) { sys("in a group, someone else has to agree first — leave out --go"); return; }
+  const who = findPerson(req.who, group);
+  if (typeof who === "string") { sys(who); return; }
+  const item = makeDelegation({
+    kind: req.kind, who, what: req.what, mode: req.go ? "go" : "second", by: me, at: Date.now(),
+    ...(req.options ? { options: req.options } : {}), ...(group ? { group } : {}), ...(from ? { from: from.id } : {}),
+  });
+  if (!item || !activeRoom.delegations.add(item)) {
+    sys(activeRoom.delegations.items.size >= MAX_DELEGATIONS ? "this room has too many of these — remove some from “Who's doing what” first" : "that could not be proposed");
+    return;
+  }
+  addDelegationCard(item);
+  delegationsChanged(item.id);
+  signedBroadcast({ kind: "delegation", item });
+  sys(item.mode === "go" ? `started: ${headline(item)}` : `proposed: ${headline(item)} — it starts when someone else agrees`);
+}
+
+function sayDelegation(item: Handoff, verb: Verb, text: string, sys: (t: string) => void, on = true): void {
+  const me = myPerson();
+  if (!me) { sys("your identity is not ready yet — try again in a moment"); return; }
+  const held = activeRoom.delegations.heldFrom(item.id, me.anchor, verb);
+  const s = statementFrom({ item: item.id, verb, by: me, at: Math.max(Date.now(), (held?.at ?? 0) + 1), on, text });
+  if (!s || !activeRoom.delegations.state(s)) {
+    sys(verb === "done" && item.kind === "decision"
+      ? (item.options ? `pick one of: ${item.options.join(", ")}` : "say what you decided")
+      : "nothing changed");
+    return;
+  }
+  delegationsChanged(item.id);
+  signedBroadcast({ kind: "delegation", statement: s });
+  sys(delegationNews(s, item));
+}
+
+/** One line for the transcript about what somebody just said. */
+function delegationNews(s: Statement, item: Handoff): string {
+  const who = s.by.anchor === dyncapState?.anchor ? "You" : personName(s.by);
+  const what = headline(item), why = s.text ? `: ${s.text}` : "";
+  switch (s.verb) {
+    case "second": return `👉 ${who} agreed — ${what}`;
+    case "accept": return `👉 ${who} said yes — ${what}`;
+    case "decline": return `👉 ${who} handed it back${why} — ${what}`;
+    case "done": return `👉 ${who} ${item.kind === "decision" ? "decided" : "finished"}${why} — ${what}`;
+    case "objection": return s.on ? `👉 ${who} objected${why} — ${what}` : `👉 ${who} withdrew the objection — ${what}`;
+  }
+}
+
+/** Statements that arrived before the item they are about: [sender's anchor, statement]. */
+const earlyDelegations = new Map<string, Statement[]>();
+
+/**
+ * Live, a person proposes and speaks only as themselves. On joining, a browser
+ * passes on what it holds; that counts only for people who aren't here to say
+ * it themselves, and never for us.
+ */
+function receiveDelegations(from: string, d: Record<string, unknown>): void {
+  const sender = dyncapChains.get(from)?.anchor;
+  if (!sender) return;
+  const book = activeRoom.delegations, live = d.kind === "delegation";
+  const items = live ? [d.item] : Array.isArray(d.items) ? d.items.slice(0, MAX_DELEGATIONS) : [];
+  const said = live ? [d.statement] : Array.isArray(d.statements) ? d.statements.slice(0, 5000) : [];
+  const speaksFor = (anchor: string): boolean => anchor === sender
+    || (!live && anchor !== dyncapState?.anchor && peerOfAnchor(anchor) === undefined);
+  const touched = new Set<string>();
+
+  for (const raw of items) {
+    const item = delegationFrom(raw);
+    if (!item || isRetracted("delegation", item.id) || !speaksFor(item.by.anchor)) continue;
+    if (!inDelegation(item.group, item.by.anchor) || !inDelegation(item.group, item.who.anchor)) continue;
+    if (!book.add(item)) continue;
+    touched.add(item.id);
+    if (live) addDelegationCard(item);
+    for (const s of earlyDelegations.get(item.id) ?? []) if (inDelegation(item.group, s.by.anchor)) book.state(s);
+    earlyDelegations.delete(item.id);
+  }
+  for (const raw of said) {
+    const s = statementFrom(raw);
+    if (!s || isRetracted("delegation", s.item) || !speaksFor(s.by.anchor)) continue;
+    if (s.by.anchor === sender) delete s.relayed; else s.relayed = true;
+    const item = book.items.get(s.item);
+    if (!item) {
+      if (!live || (earlyDelegations.size >= 200 && !earlyDelegations.has(s.item))) continue;
+      const waiting = earlyDelegations.get(s.item) ?? [];
+      if (waiting.length < 50) earlyDelegations.set(s.item, [...waiting, s]);
+      continue;
+    }
+    if (!inDelegation(item.group, s.by.anchor) || !book.state(s)) continue;
+    touched.add(item.id);
+    if (live) addMessage("", delegationNews(s, item), "system");
+  }
+  for (const id of touched) delegationsChanged(id);
+}
+
+/** Everything held, in envelopes well under the relay's frame cap. */
+function delegationBatches(book: DelegationBook): Array<{ items: Handoff[]; statements: Statement[] }> {
+  const out: Array<{ items: Handoff[]; statements: Statement[] }> = [];
+  let cur = { items: [] as Handoff[], statements: [] as Statement[] }, size = 0;
+  for (const item of book.items.values()) {
+    const statements = book.statements(item.id);
+    const n = JSON.stringify([item, statements]).length;
+    if (size && size + n > 100_000) { out.push(cur); cur = { items: [], statements: [] }; size = 0; }
+    cur.items.push(item); cur.statements.push(...statements); size += n;
+  }
+  if (size) out.push(cur);
+  return out;
+}
+
+const DELEGATION_STATUS: Record<DelegationView["status"], string> = {
+  proposed: "waiting for someone to agree", assigned: "under way", stopped: "stopped by an objection",
+  open: "handed back — open for someone else", done: "done", replaced: "replaced by a newer one",
+};
+
+function buildDelegationCard(v: DelegationView): HTMLElement {
+  const { item } = v;
+  const card = document.createElement("div");
+  card.className = "estimate-card delegation-card";
+  card.dataset.status = v.status;
+  const line = (text: string, cls = "estimate-stat"): void => {
+    const el = document.createElement("div");
+    el.className = cls;
+    el.textContent = text;
+    card.appendChild(el);
+  };
+  const names = (list: Statement[]): string => list.map((s) =>
+    `${personName(s.by)}${s.relayed ? " (passed on by others)" : ""}`).join(", ");
+  line(`👉 ${headline(item)}`, "estimate-q");
+  const group = item.group ? groupStore.get(item.group)?.name : undefined;
+  line(`${DELEGATION_STATUS[v.status]}${group ? ` · ${group}` : ""}`);
+  line(`proposed by ${personName(item.by)}${v.seconds.length ? ` · agreed by ${names(v.seconds)}` : ""}`);
+  if (item.options) line(`choices: ${item.options.join(" · ")}`);
+  if (v.status === "assigned" && !v.accepted) line(`${personName(item.who)} ${item.who.anchor === dyncapState?.anchor ? "haven't" : "hasn't"} said yes yet`);
+  for (const o of v.objections) line(`${names([o])} objected${o.text ? `: ${o.text}` : ""}`);
+  if (v.decline?.text) line(`${names([v.decline])}: ${v.decline.text}`);
+  if (v.done) line(item.kind === "decision" ? `✓ ${decisionText(v)}` : `✓ ${v.done.text ?? "done"}`);
+
+  const say = (t: string): void => addMessage("", t, "system");
+  const actions = dyncapState && inDelegation(item.group, dyncapState.anchor) ? actionsFor(v, dyncapState.anchor) : [];
+  const ctrls = document.createElement("div");
+  ctrls.className = "delegation-actions";
+  const button = (label: string, title: string, run: () => void): void => {
+    const b = document.createElement("button");
+    b.className = "poll-ctlbtn";
+    b.textContent = label;
+    b.title = title;
+    b.addEventListener("click", run);
+    ctrls.appendChild(b);
+  };
+  // A note, a reason or a free answer is typed where the button is.
+  const input = document.createElement("input");
+  input.className = "estimate-input";
+  input.type = "text";
+  const finishing = actions.includes("done");
+  const freeAnswer = finishing && item.kind === "decision" && !item.options;
+  input.placeholder = freeAnswer ? "your decision…" : finishing && item.kind === "task" ? "a note or link, if you like…" : "a reason, if you like…";
+  input.setAttribute("aria-label", freeAnswer ? "Your decision" : "Note or reason");
+  if (actions.includes("objection") || actions.includes("decline") || finishing) card.appendChild(input);
+  const typed = (): string => input.value;
+
+  for (const a of actions) {
+    if (a === "second") button(item.who.anchor === dyncapState?.anchor ? "I'll do it" : "Agree", "Once someone other than the proposer agrees, it is theirs", () => sayDelegation(item, "second", "", say));
+    if (a === "accept") button("Yes, I'll do it", "Say you have taken it on", () => sayDelegation(item, "accept", "", say));
+    if (a === "done" && item.options) for (const o of item.options) button(o, `Decide: ${o}`, () => sayDelegation(item, "done", o, say));
+    if (a === "done" && !item.options) button(item.kind === "decision" ? "Decide" : "Done", item.kind === "decision" ? "Your answer becomes the decision" : "Say it is finished", () => sayDelegation(item, "done", typed(), say));
+    if (a === "objection") button("Object", "Stops it until you withdraw the objection or someone changes the proposal", () => sayDelegation(item, "objection", typed(), say));
+    if (a === "withdraw") button("Withdraw my objection", "It goes back to where it was", () => sayDelegation(item, "objection", "", say, false));
+    if (a === "decline") button(v.accepted ? "Hand it back" : "No thanks", "Leaves it open for someone else", () => sayDelegation(item, "decline", typed(), say));
+    if (a === "take") button("I'll do it", "Offer to take it on; someone else then agrees", () => takeDelegation(item, say));
+    if (a === "change") button("Change", "Propose a changed version, or someone else to do it", () => {
+      msgInput.value = `/delegate change ${item.id.slice(0, 6)} ${item.who.label} ${item.kind === "decision" ? "decides" : "to"} ${item.what}${item.options ? ` | ${item.options.join(", ")}` : ""}`;
+      msgInput.focus();
+    });
+  }
+  if (v.done && item.kind === "decision") {
+    const text = decisionText(v);
+    if (lemmaStore.get(canonLemma(text))?.decision) line("✓ recorded as a decision");
+    else button("✓ Record this decision", "Everyone sees it in Decisions", () => { recordDecision(text); refreshDelegationCard(item.id); });
+  }
+  if (ctrls.childElementCount) card.appendChild(ctrls);
+  return card;
+}
+
+function takeDelegation(item: Handoff, sys: (t: string) => void): void {
+  proposeDelegation(`me ${item.kind === "decision" ? "decides" : "to"} ${item.what}${item.options ? ` | ${item.options.join(", ")}` : ""}`, sys, item);
+}
+
+function renderDelegationCardInto(container: HTMLElement, id: string): void {
+  const v = activeRoom.delegations.view(id);
+  if (!v) {
+    container.textContent = "👉 removed";
+    return;
+  }
+  const card = buildDelegationCard(v);
+  activeRoom.delegationCards.set(id, card);
+  container.appendChild(card);
+}
+
+function refreshDelegationCard(id: string): void {
+  if (!isUiActive()) return;
+  const node = activeRoom.delegationCards.get(id), v = activeRoom.delegations.view(id);
+  if (!node?.isConnected || !v) return;
+  // Keep a half-typed note across somebody else's update.
+  const old = node.querySelector<HTMLInputElement>(".estimate-input");
+  const fresh = buildDelegationCard(v), input = fresh.querySelector<HTMLInputElement>(".estimate-input");
+  const focused = !!old && document.activeElement === old;
+  if (old && input) input.value = old.value;
+  node.replaceWith(fresh);
+  if (focused) input?.focus();
+  activeRoom.delegationCards.set(id, fresh);
+}
+
+function addDelegationCard(item: Handoff): void {
+  if (!activeRoom.chatLog.some((l) => l.delegationId === item.id)) {
+    const line: ChatLine = { from: "", text: headline(item), kind: "peer", delegationId: item.id };
+    activeRoom.chatLog.push(line);
+    trimChatLog(activeRoom);
+    saveChat(activeRoom);
+    if (isUiActive()) { renderChatLine(line); messagesEl.scrollTop = messagesEl.scrollHeight; } else markUnread(activeRoom);
+  }
+}
+
+/** The sidebar list: yours, then waiting, then stopped. Finished ones stay in the chat. */
+function renderDelegations(): void {
+  if (!isUiActive()) return;
+  const list = document.getElementById("handoff-list"), count = document.getElementById("handoff-count");
+  if (!list || !count) return;
+  const open = activeRoom.delegations.openList(dyncapState?.anchor ?? "");
+  count.textContent = String(open.length);
+  list.replaceChildren(...open.map((v) => {
+    const li = document.createElement("li");
+    li.className = "row-item list-row";
+    const label = document.createElement("span");
+    const mark = { proposed: "○", assigned: "●", stopped: "⏸", open: "↩", done: "✓", replaced: "→" }[v.status];
+    label.textContent = `${mark} ${headline(v.item)}`;
+    label.style.cursor = "pointer";
+    label.style.flex = "1";
+    label.addEventListener("click", () => showDelegation(v.item));
+    li.title = `${DELEGATION_STATUS[v.status]} — click to open`;
+    li.appendChild(label);
+    appendRemoveBtn(li, "Hide from your list — others still have it", () => {
+      markRetracted("delegation", v.item.id);
+      activeRoom.delegations.remove(v.item.id);
+      saveDelegations();
+      renderDelegations();
+    });
+    return li;
+  }));
+}
+
+/** Bring an item's card to the end of the chat, or to view if it is there. */
+function showDelegation(item: Handoff): void {
+  const node = activeRoom.delegationCards.get(item.id);
+  if (node?.isConnected) { node.scrollIntoView({ block: "center" }); return; }
+  addDelegationCard(item);
+}
+
+const DELEGATE_VERBS: Record<string, Verb | "withdraw" | "take"> = {
+  second: "second", agree: "second", object: "objection", withdraw: "withdraw",
+  accept: "accept", decline: "decline", done: "done", take: "take",
+};
+
+function handleDelegate(arg: string, sys: (t: string) => void): void {
+  const book = activeRoom.delegations, me = dyncapState?.anchor ?? "";
+  const [first = "", ...restWords] = arg.trim().split(/\s+/);
+  const word = first.toLowerCase();
+  const byId = (s = ""): Handoff | undefined => {
+    if (!/^[0-9a-f]{4,32}$/i.test(s)) return undefined;
+    const hits = [...book.items.values()].filter((i) => i.id.startsWith(s.toLowerCase()));
+    return hits.length === 1 ? hits[0] : undefined;
+  };
+  if (word === "" || word === "list") {
+    const open = book.openList(me);
+    if (!open.length) { sys("nothing is delegated here yet — /delegate Ana to book the hall"); return; }
+    for (const v of open) sys(`${v.item.id.slice(0, 6)}  ${headline(v.item)} — ${DELEGATION_STATUS[v.status]}`);
+    return;
+  }
+  if (word === "change") {
+    const item = byId(restWords[0]);
+    if (!item) { sys("usage: /delegate change <id> <name> to <task> — /delegate list shows the ids"); return; }
+    proposeDelegation(restWords.slice(1).join(" "), sys, item);
+    return;
+  }
+  const verb = Object.hasOwn(DELEGATE_VERBS, word) ? DELEGATE_VERBS[word] : undefined;
+  if (!verb) { proposeDelegation(arg, sys); return; }
+  const named = byId(restWords[0]);
+  const text = (named ? restWords.slice(1) : restWords).join(" ");
+  const can = book.openList(me).filter((v) => inDelegation(v.item.group, me) && actionsFor(v, me).includes(verb));
+  const hits = named ? can.filter((v) => v.item.id === named.id) : can;
+  if (hits.length !== 1) {
+    sys(hits.length ? "which one? Add its id:" : named ? "you can't do that to this one now" : "there is nothing here for you to do that to");
+    for (const v of hits) sys(`  /delegate ${word} ${v.item.id.slice(0, 6)}  — ${headline(v.item)}`);
+    return;
+  }
+  const item = hits[0].item;
+  if (verb === "take") takeDelegation(item, sys);
+  else if (verb === "withdraw") sayDelegation(item, "objection", "", sys, false);
+  else sayDelegation(item, verb, text, sys);
 }
 
 // ---------------------------------------------------------------------------
@@ -16569,6 +16974,7 @@ async function init(): Promise<void> {
   renderLibrary();
   renderNotes();
   renderPolls();
+  renderDelegations();
 
   // The tab-add button opens the add-room menu: mint a fresh room or join one.
   tabAddBtn.addEventListener("click", (e) => {
