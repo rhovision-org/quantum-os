@@ -1,0 +1,53 @@
+name: FedWiki synthetic cross-client browser qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/fedwiki-cross-client-qualification.yml'
+      - 'packages/browser/src/wiki.ts'
+      - 'tools/fedwiki-cross-client/**'
+permissions:
+  contents: read
+jobs:
+  roundtrip:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      QOS_CANDIDATE: ${{ github.event.pull_request.head.sha }}
+      RHOGOV_LOCK_BLOB: c241f29e923438bcae20d94c37297665a469522d
+      RHOGOV_SOURCE: 02a09df8a962c5abf68eebf32a384c0a863b2feb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: rhovision-org/rhogov
+          ref: 02a09df8a962c5abf68eebf32a384c0a863b2feb
+          path: rhogov-source
+          persist-credentials: false
+      - name: Verify exact candidate and peer source/lock
+        run: |
+          test "$(git rev-parse HEAD)" = "$QOS_CANDIDATE"
+          test "$(git -C rhogov-source rev-parse HEAD)" = "$RHOGOV_SOURCE"
+          test "$(git hash-object rhogov-source/package-lock.json)" = "$RHOGOV_LOCK_BLOB"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: rhogov-source/package-lock.json
+      - name: Install peer's locked dependencies
+        run: npm ci --prefix rhogov-source
+      - name: Verify exact parser blobs and local browser bundle
+        run: node --test tools/fedwiki-cross-client/roundtrip.bundle.test.mjs
+      - name: Install Chromium from peer's locked Playwright
+        working-directory: rhogov-source
+        run: npx playwright install --with-deps chromium
+      - name: Exercise both existing parsers in sandboxed Chromium
+        run: node --test tools/fedwiki-cross-client/roundtrip.browser.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fedwiki-cross-client-receipt
+          path: ${{ runner.temp }}/fedwiki-cross-client-receipt.json
+          if-no-files-found: error

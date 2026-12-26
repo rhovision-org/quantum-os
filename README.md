@@ -153,6 +153,7 @@ pnpm build:signaling
 | Browser TypeScript | ✓ | `pnpm --filter @quantum-os/browser typecheck`; `node packages/browser/test/<name>.test.mjs` |
 | Plain-JS modules (`--selftest`) | ✓ | `node packages/browser/src/macro-lang.js --selftest` (and `locker.js`, `rholang-exchange.js`, `wrapped-token.js`, `scripts/qos-cli/rholang-macros.mjs`) |
 | Headless peer (`scripts/qos-cli`) | ✗ — outside the workspace | the `*.selftest.mjs` / `*.e2e.mjs` list in [scripts/qos-cli/README.md](scripts/qos-cli/README.md#verify-offline-no-network-no-deps) |
+| FedWiki document-format interoperability | ✓ — path-scoped PR | [Synthetic cross-client browser qualification](tools/fedwiki-cross-client/README.md), pinned QOS/RhoGov parsers |
 | Document network | ✓ | `python3 scripts/doc_network_check.py` — no orphaned `.md`, no dead relative link |
 | **Two real peers, two networks** | ✗ — needs people | **[Live_Testing.md](Live_Testing.md)** — rows L1–L12; L1–L4 after any change to the connect/call path |
 
