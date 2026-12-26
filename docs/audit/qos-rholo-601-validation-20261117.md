@@ -3,8 +3,22 @@
 **Scope:** QuantumOS is an outside application over the public Rholo API. No Rholo node plugins, new RPCs, validator configuration, CORS/TLS/admin relaxation, or production operations are part of this work.
 
 **Rholo-side doc PR:** [#604, MERGED](https://github.com/rhovision-org/rholo/pull/604), squash commit 41335ad9347c416f94f2c5e4706caa75f3fce17f; [Patrick APPROVED](https://github.com/rhovision-org/rholo/pull/604#pullrequestreview-5945419252).
-**QuantumOS application PR:** [#298, OPEN](https://github.com/rhovision-org/quantum-os/pull/298), current head 49541a0218d26fb7cc2a7d06b25b40e6ebe3acec (facilitator acceptance assertion added).
-**Prior code-head CI evidence (f00d68f):** [integration run 44511582996](https://github.com/rhovision-org/quantum-os/actions/runs/44511582996) PASS and [general CI run 44511583003](https://github.com/rhovision-org/quantum-os/actions/runs/44511583003) PASS. That integration run executed browser acceptance against two Chromium contexts; direct WebRTC, chat, `/rholang status`, read-only `/rholang eval return!(42)`, goal completion/privacy/share, and QOS start/status/ps passed. **Current-head CI (49541a0):** [general run 44512222909](https://github.com/rhovision-org/quantum-os/actions/runs/44512222909) PASS; [integration run 44512222944](https://github.com/rhovision-org/quantum-os/actions/runs/44512222944) is still pending at Playwright Chromium installation, so the newly added in-room facilitator FAQ assertion is not yet promoted. Earlier artifact provenance remains preserved below and is not promoted beyond its stated scope.
+**QuantumOS application PR:** [#298, MERGED](https://github.com/rhovision-org/quantum-os/pull/298), final head 2dea0a7584270c23909a1a0b5616ff85ffa917f1; merge commit 1cbaf0fc42f6a6f620df6c668b99afd20f3bb4d0 (20 December 2026).
+**Historical CI evidence (19 November, f00d68f):** [integration run 44511582996](https://github.com/rhovision-org/quantum-os/actions/runs/44511582996) PASS and [general CI run 44511583003](https://github.com/rhovision-org/quantum-os/actions/runs/44511583003) PASS. That integration run executed browser acceptance against two Chromium contexts; direct WebRTC, chat, `/rholang status`, read-only `/rholang eval return!(42)`, goal completion/privacy/share, and QOS start/status/ps passed. **Then-current CI (49541a0218d26fb7cc2a7d06b25b40e6ebe3acec):** [general run 44512222909](https://github.com/rhovision-org/quantum-os/actions/runs/44512222909) PASS; [integration run 44512222944](https://github.com/rhovision-org/quantum-os/actions/runs/44512222944) was pending at Playwright Chromium installation at that checkpoint, so the newly added in-room facilitator FAQ assertion was not yet promoted. Earlier artifact provenance remains preserved below and is not promoted beyond its stated scope.
+
+## Current acceptance checkpoint — 25 December 2026
+
+The earlier matrix and follow-ups preserve their contemporaneous evidence. The following reconciles the outstanding statuses with the final application merge and the later issue record.
+
+| Gate | Current disposition |
+|---|---|
+| Application harness and Rholo operator guide | **MERGED** — QuantumOS [#298](https://github.com/rhovision-org/quantum-os/pull/298) and Rholo [#604](https://github.com/rhovision-org/rholo/pull/604). |
+| Two-browser lifecycle and deterministic facilitator | **PASS — disposable historical bundled node.** The facilitator passed [44512932982](https://github.com/rhovision-org/quantum-os/actions/runs/44512932982). The final head passed both [hosted lifecycle jobs](https://github.com/rhovision-org/quantum-os/actions/runs/50549186708), including the expanded owner-lifecycle and peer-agreement checks recorded in the [20 December issue update](https://github.com/rhovision-org/rholo/issues/601#issuecomment-7246701539). |
+| Existing-node lifecycle and routing | **PASS — disposable historical bundled node.** The independent-node witness passed on a fresh runner in [50549186708](https://github.com/rhovision-org/quantum-os/actions/runs/50549186708/job/155974178728); this does not establish chain-state non-mutation. |
+| Source/build provenance and finalized signed-deploy result | **OPEN.** The existing receipt established successful processing, not a readable result or finalized settlement; the bundled binary is not evidence for current Rholo dev. Both obligations remain explicit in the [25 December checkpoint](https://github.com/rhovision-org/rholo/issues/601#issuecomment-8050620127). |
+| Governance handoff | **SEPARATE / not qualified here.** Record any blocked outcome explicitly; [#291](https://github.com/rhovision-org/quantum-os/issues/291) and the signed-charter [#471](https://github.com/rhovision-org/quantum-os/pull/471) remain separately tracked. |
+
+**Disposition:** [Rholo #601](https://github.com/rhovision-org/rholo/issues/601) remains open for acceptance, not duplicate implementation. No live or public-validator qualification follows from these receipts.
 
 ## Provenance and non-promotions
 
@@ -14,7 +28,7 @@
 - Evidence JSON and status from the actual CI artifact were downloaded and rechecked with the original SHA256SUMS. Originals are committed at [verification/issue-601/run-44153739394](../../verification/issue-601/run-44153739394).
 - Expected binary source, finality and independent browser results MUST NOT be inferred from a successful health endpoint.
 
-## Exact acceptance matrix
+## Historical acceptance matrix — 19 November 2026
 
 | Functional gate | Verdict | Observed evidence / next smallest check |
 |---|---|---|
@@ -48,7 +62,7 @@ Verified artifact SHA-256:
 - qos601-signaling.json: e613251da6b6712d33b65c9c207eb331a8d86248eaa3c70e627454d9dceb67b8
 - qos601-signed-deploy.json: f4951e34f27203288f72057fe06c5578354d13786f4f404adeefb579df89afe4
 
-## Merge and issue disposition
+## Historical merge and issue disposition — 19 November 2026
 
 - **#604 merged** as Patrick approved: documentation and provenance boundary complete.
 - **#298 remains open** pending the application-side review; nothing in #604 enables or schedules /goal, /qos, /gov chain, RhoQu v2 or other future QOS-specific Rholo node surfaces.
