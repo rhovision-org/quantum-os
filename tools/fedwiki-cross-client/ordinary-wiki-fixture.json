@@ -1,0 +1,126 @@
+{
+  "title": "A synthetic garden plan",
+  "story": [
+    {
+      "type": "data",
+      "id": "00000000000000ff",
+      "data": {
+        "days": [
+          1,
+          3
+        ],
+        "unit": "day"
+      },
+      "note": "synthetic"
+    },
+    {
+      "type": "paragraph",
+      "id": "0000000000000001",
+      "text": "Plant mint — نعناع."
+    },
+    {
+      "type": "paragraph",
+      "id": "0000000000000002",
+      "text": "Water in the morning."
+    }
+  ],
+  "journal": [
+    {
+      "type": "create",
+      "item": {
+        "title": "A synthetic garden plan",
+        "story": []
+      },
+      "date": 1700000000000,
+      "qos": {
+        "by": "Synthetic Editor"
+      }
+    },
+    {
+      "type": "add",
+      "id": "0000000000000001",
+      "item": {
+        "type": "paragraph",
+        "id": "0000000000000001",
+        "text": "Plant mint."
+      },
+      "date": 1700000000000,
+      "qos": {
+        "by": "Synthetic Editor"
+      }
+    },
+    {
+      "type": "add",
+      "id": "0000000000000002",
+      "item": {
+        "type": "paragraph",
+        "id": "0000000000000002",
+        "text": "Water in the morning."
+      },
+      "after": "0000000000000001",
+      "date": 1700000000000,
+      "qos": {
+        "by": "Synthetic Editor"
+      }
+    },
+    {
+      "type": "edit",
+      "id": "0000000000000001",
+      "item": {
+        "type": "paragraph",
+        "id": "0000000000000001",
+        "text": "Plant mint — نعناع."
+      },
+      "date": 1700000000001,
+      "qos": {
+        "by": "Synthetic Editor"
+      }
+    },
+    {
+      "type": "add",
+      "id": "00000000000000ff",
+      "item": {
+        "type": "data",
+        "id": "00000000000000ff",
+        "data": {
+          "days": [
+            1,
+            3
+          ],
+          "unit": "day"
+        },
+        "note": "synthetic"
+      },
+      "after": "0000000000000002",
+      "date": 1700000000002,
+      "qos": {
+        "by": "Synthetic Editor"
+      }
+    },
+    {
+      "type": "move",
+      "id": "00000000000000ff",
+      "order": [
+        "00000000000000ff",
+        "0000000000000001",
+        "0000000000000002"
+      ],
+      "date": 1700000000003,
+      "qos": {
+        "by": "Synthetic Editor"
+      }
+    },
+    {
+      "type": "fork",
+      "date": 1700000000004,
+      "qos": {
+        "by": "Synthetic Editor",
+        "from": "canonical/garden-plan"
+      }
+    }
+  ],
+  "fixtureMetadata": {
+    "purpose": "ordinary interoperability test",
+    "version": 1
+  }
+}

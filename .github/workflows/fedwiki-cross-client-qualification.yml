@@ -1,0 +1,48 @@
+name: FedWiki synthetic cross-client browser qualification
+on:
+  push:
+    branches: [aria/fedwiki-browser-qualification-20261226-01]
+permissions:
+  contents: read
+jobs:
+  roundtrip:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      QOS_BASE: 362402442c7f50fb50dbb70f1ef6169b58d07ff2
+      RHOGOV_SOURCE: 02a09df8a962c5abf68eebf32a384c0a863b2feb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: rhovision-org/rhogov
+          ref: 02a09df8a962c5abf68eebf32a384c0a863b2feb
+          path: rhogov-source
+          persist-credentials: false
+      - name: Verify exact candidate parent and peer source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$QOS_BASE"
+          test "$(git -C rhogov-source rev-parse HEAD)" = "$RHOGOV_SOURCE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: rhogov-source/package-lock.json
+      - name: Install peer's locked dependencies
+        run: npm ci --prefix rhogov-source
+      - name: Verify exact parser blobs and local browser bundle
+        run: node --test tools/fedwiki-cross-client/roundtrip.bundle.test.mjs
+      - name: Install Chromium from peer's locked Playwright
+        working-directory: rhogov-source
+        run: npx playwright install --with-deps chromium
+      - name: Exercise both existing parsers in sandboxed Chromium
+        run: node --test tools/fedwiki-cross-client/roundtrip.browser.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fedwiki-cross-client-receipt
+          path: ${{ runner.temp }}/fedwiki-cross-client-receipt.json
+          if-no-files-found: error
