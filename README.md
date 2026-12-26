@@ -260,6 +260,7 @@ issue, and a design document says so in its first lines:
 |---|---|---|
 | Cooperative intelligence — approved direction, priorities and release gates | [docs/cooperative-intelligence.md](docs/cooperative-intelligence.md) | [#388](https://github.com/rhovision-org/quantum-os/issues/388) · [#387](https://github.com/rhovision-org/quantum-os/issues/387) |
 | Secret ballots for groups — secret-shared tally (core and opt-in Issue/5 round built; private delivery and UI to come) | [docs/secret-ballots.md](docs/secret-ballots.md) | [#504](https://github.com/rhovision-org/quantum-os/issues/504) |
+| Room decision records — someone who missed a vote can recount it (checking code built, not wired in) | [docs/room-decision-records.md](docs/room-decision-records.md) | [#484](https://github.com/rhovision-org/quantum-os/issues/484) |
 | Factorial experiments for cooperative intelligence | [docs/factorial-experiments.md](docs/factorial-experiments.md) | [#390](https://github.com/rhovision-org/quantum-os/issues/390) · [#322](https://github.com/rhovision-org/quantum-os/pull/322) |
 | QOS/1 — QuantumOS as a full operating system (kernel ABI, scheduler, VFS, shell, devices) | [docs/os-roadmap.md](docs/os-roadmap.md) · [docs/os-abi.md](docs/os-abi.md) | [#276](https://github.com/rhovision-org/quantum-os/issues/276) |
 | Libraries of audio and video built in a room | [Media_Libraries.md](Media_Libraries.md) | [#99](https://github.com/rhovision-org/quantum-os/issues/99) |
