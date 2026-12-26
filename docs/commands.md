@@ -120,6 +120,10 @@ or `/gov rate` with `blind` hides the running counts from each person until they
 early votes don't steer later ones; it hides them on screen only, and every browser still holds
 the ballots in the clear (for ballots nobody can read, see [secret-ballots.md](secret-ballots.md)). `/estimate` adds a
 whale-resistant **median** group estimate (`new <q>` · `<number>` · `status` · `close`).
+Estimate cards can optionally include a local Profile A mathematical preview: explicitly entered hypothetical binary
+probabilities, never room estimates or governance weights. Run `pnpm build:mre-profile-a-preview` before
+`pnpm build:browser` (or before starting Vite) to include the generated web assets. Without both generated
+assets, a clean browser build omits the preview button. The estimate median and IQR are unchanged.
 See [Group_Decisions.md](../Group_Decisions.md) for the full family of decision processes the
 interface supports.
 
