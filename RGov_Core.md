@@ -314,6 +314,18 @@ issues: { <issueId>: {
 | `read` | `votersOf` · `optionsOf` · `statusOf` · `issuesOf(groupId)` · `resultsOf` | |
 | `admin` | `dump` / `load` / `version` | migration; `load` refuses a non-empty cell |
 
+**A vote open to everyone (Issue/6, for review).** Issue/4 and Issue/5 take a ballot only from the
+list the opener supplied. In Issue/6 (`installOpenIssueProgram`) an issue made with `openToAll`
+instead of `open` takes one from any key
+([#516](https://github.com/rhovision-org/quantum-os/issues/516)). That is set when it is opened and
+no verb changes it: `setRoll` still edits the opener's list but shuts nobody out. It is for community
+polls. **A poll is non-binding**: one vote per key, not per person, with no trust weighting and no
+delegation, and its result is not a Council decision, a group resolution or a charter ratification.
+Using it for a group's own votes is a separate decision, not made here, so group and Council votes keep
+their list. There is no cap on ballots, because a cap would let whoever filled it first keep everyone else out. Rounds that
+need a list (sealed, consent and secret) still use the opener's. Clients probe `openToAllSupported`.
+Nothing installs Issue/6 yet.
+
 **No contract counts votes.** `tally` is the node's, deterministic over published ballots and
 published weights, so anyone can recompute it. `propose` records the opener's claim about the
 ballots, keyed by their address, and refuses anyone else: an ungated `propose` let any member post a

@@ -1686,21 +1686,35 @@ const ROUND_GUARD = `            {"frozenByConsent": _, ..._} => { state!(s) | o
             {"consent": _, ..._} => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "consent round frozen", iid)) }
 `;
 
-const issueVerbs = (v5) => `contract doSelf(@me, @verb, @args, ret) = {
-    for (@s <- state; @idx <- ownerIdx) {
-      match [verb, args] {
-${v5 ? COUNCIL_DISPATCH : ""}        ["open", [iid, gid, title, mode, options, voters]] => {
+const openVerb = (verb, extra) => `        ["${verb}", [iid, gid, title, mode, options, voters]] => {
           match s.contains(iid) {
             true  => { state!(s) | ownerIdx!(idx) | ret!(("already", iid)) }
             false => {
               state!(s.set(iid, {"gid": gid, "title": title, "by": me, "status": "open", "mode": mode,
-                                 "options": options, "voters": voters, "guests": {}, "ballots": {}, "results": {}})) |
+                                 "options": options, "voters": voters, "guests": {}, "ballots": {}, "results": {}${extra}})) |
               ownerIdx!(idx.set(gid, idx.getOrElse(gid, []) ++ [iid])) |
               ret!(("opened", iid, gid, me))
             }
           }
         }
-
+`;
+// Issue/6 (#516): A VOTE OPEN TO EVERYONE. "openToAll" takes what "open" takes,
+// and the issue it makes accepts a ballot from any key, not only the roll's.
+// Whether an issue is open to all is set when it is opened and no verb changes
+// it. The ballot is the record of who voted: "voters" stays what the opener
+// supplied, so a reader can still tell the two apart.
+//
+// It is for community polls. A poll is NON-BINDING: one vote per key, not per
+// person, with no trust weighting and no delegation, and its result is no
+// Council decision, group resolution or charter ratification. Using it for a
+// group's own votes is a separate decision, not made here; group and Council
+// votes keep their list.
+const OPEN_TO_ALL = `
+${openVerb("openToAll", ', "anyone": true')}`;
+const issueVerbs = (v5, v6 = false) => `contract doSelf(@me, @verb, @args, ret) = {
+    for (@s <- state; @idx <- ownerIdx) {
+      match [verb, args] {
+${v5 ? COUNCIL_DISPATCH : ""}${openVerb("open", "")}${v6 ? OPEN_TO_ALL : ""}
         // The roll is a SNAPSHOT the opener supplies, and "open" is idempotent,
         // so without this the electorate freezes at whoever had published a
         // chain address the moment the issue was first pushed — and anyone who
@@ -1792,7 +1806,7 @@ ${v5 ? ROUND_GUARD : ""}            i => {
             Nil => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "no such issue", iid)) }
 ${v5 ? SECRET_GUARD : ""}${v5 ? ROUND_GUARD : ""}            i => {
               match [i.getOrElse("status", "open") == "open",
-                     i.getOrElse("voters", {}).contains(me) or i.getOrElse("guests", {}).contains(me)] {
+                     i.getOrElse("voters", {}).contains(me) or i.getOrElse("guests", {}).contains(me)${v6 ? ' or i.getOrElse("anyone", false)' : ""}] {
                 [false, _] => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not open", iid)) }
                 [_, false] => { state!(s) | ownerIdx!(idx) | ret!(("gov-error", "not on the roll", iid, me)) }
                 _ => { state!(s.set(iid, i.set("ballots", i.getOrElse("ballots", {}).set(me, choices)))) | ownerIdx!(idx) | ret!(("cast", iid, me)) }
@@ -1859,7 +1873,7 @@ ${v5 ? ROUND_GUARD : ""}            i => {
       state!(s) | ownerIdx!(idx) |
       match [verb, args] {
         // -> rho:gov:tally arg 1
-${v5 ? '        ["sealedSupported", []] => { ret!(true) }\n        ["secretSupported", []] => { ret!(true) }\n        ["secretOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("secret", {})) }\n        ["commitmentsSupported", []] => { ret!(true) }\n        ["consentSupported", []] => { ret!(true) }\n        ["consentArgsPolicySupported", []] => { ret!(true) }\n        ["consentPolicySupported", []] => { ret!(true) }\n        ["consentCombinedPolicySupported", []] => { ret!(true) }\n' : ""}        ["ballotsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("ballots", {})) }
+${v5 ? '        ["sealedSupported", []] => { ret!(true) }\n        ["secretSupported", []] => { ret!(true) }\n        ["secretOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("secret", {})) }\n        ["commitmentsSupported", []] => { ret!(true) }\n        ["consentSupported", []] => { ret!(true) }\n        ["consentArgsPolicySupported", []] => { ret!(true) }\n        ["consentPolicySupported", []] => { ret!(true) }\n        ["consentCombinedPolicySupported", []] => { ret!(true) }\n' : ""}${v6 ? '        ["openToAllSupported", []] => { ret!(true) }\n' : ""}        ["ballotsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("ballots", {})) }
         ["votersOf",  [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("voters", {}).keys().toList()) }
         ["guestsOf",  [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("guests", {}).keys().toList()) }
         ["optionsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("options", [])) }
@@ -1881,11 +1895,13 @@ export const ISSUE_RHO = preamble("Issue/4")
   .replace("state!({}) |", "state!({}) | ownerIdx!({}) |")
   .replace("VERBS", issueVerbs(false));
 
-export const ISSUE_V5_RHO = preamble("Issue/5")
+const councilIssue = (version, v6) => preamble(version)
   .replace("HELPERS", "councilSeal, councilSecret, councilCommitment, sealHash(`rho:crypto:sha256Hash`), councilConsent, councilArgsSnapshot, councilArgsDigest, pickCouncilAction, sealBlock(`rho:block:data`),")
   .replace("new state, ownerCh,", "new state, ownerIdx, ownerCh,")
   .replace("state!({}) |", "state!({}) | ownerIdx!({}) |")
-  .replace("VERBS", COUNCIL_HELPERS + issueVerbs(true));
+  .replace("VERBS", COUNCIL_HELPERS + issueVerbs(true, v6));
+export const ISSUE_V5_RHO = councilIssue("Issue/5", false);
+export const ISSUE_V6_RHO = councilIssue("Issue/6", true);
 
 // ---------------------------------------------------------------------------
 // 4. Channel — publish and subscribe that outlive the room (quantum-os#78)
@@ -2305,6 +2321,7 @@ export const installGroupProgram = () => installFor(GROUP_RHO, "Group");
 export const installCouncilGroupProgram = () => installFor(GROUP_V5_RHO, "Group");
 export const installParentGroupProgram = () => installFor(GROUP_V6_RHO, "Group");
 export const installCouncilIssueProgram = () => installFor(ISSUE_V5_RHO, "Issue");
+export const installOpenIssueProgram = () => installFor(ISSUE_V6_RHO, "Issue");
 export const installIssueProgram = () => installFor(ISSUE_RHO, "Issue");
 export const installChannelProgram = () => installFor(CHANNEL_RHO, "Channel");
 
@@ -2419,8 +2436,8 @@ export const censuresOfProgram  = (uri, gid) => readProgram(uri, "censuresOf", [
 export const vouchersOfProgram  = (uri, gid) => readProgram(uri, "vouchersOf", [q(gid)]);
 
 // --- Issue -----------------------------------------------------------------
-export const openIssueProgram = (uri, iid, gid, title, mode, options, voters) =>
-  writeProgram(uri, "self", "open", [
+export const openIssueProgram = (uri, iid, gid, title, mode, options, voters, { toAll = false } = {}) =>
+  writeProgram(uri, "self", toAll ? "openToAll" : "open", [
     q(iid), q(gid), q(title), q(mode),
     `[${options.map(q).join(", ")}]`,
     `{${voters.map((v) => `${q(v)}: true`).join(", ")}}`,
@@ -2667,7 +2684,7 @@ export function selftest() {
     else { fail++; console.log(`  FAIL ${label}${detail ? `  (${String(detail).slice(0, 220)})` : ""}`); }
   };
   const URI = "rho:id:abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqr";
-  const ALL = { Inbox: INBOX_RHO, Group: GROUP_RHO, "Group/6": GROUP_V6_RHO, Issue: ISSUE_RHO, Channel: CHANNEL_RHO };
+  const ALL = { Inbox: INBOX_RHO, Group: GROUP_RHO, "Group/6": GROUP_V6_RHO, Issue: ISSUE_RHO, "Issue/6": ISSUE_V6_RHO, Channel: CHANNEL_RHO };
 
   const balanced = (s) => {
     const st = [];
