@@ -318,11 +318,11 @@ issues: { <issueId>: {
 list the opener supplied. In Issue/6 (`installOpenIssueProgram`) an issue made with `openToAll`
 instead of `open` takes one from any key
 ([#516](https://github.com/rhovision-org/quantum-os/issues/516)). That is set when it is opened and
-no verb changes it: `setRoll` still edits the opener's list but shuts nobody out. The contract accepts
-every ballot and the reader decides which count. A community poll counts one per key; a group's own
-vote counts its current members' and those on the opener's list, so somebody who left after it opened
-still counts. One key is not one person, so read a poll as a show of opinion. There is no
-cap on ballots, because a cap would let whoever filled it first keep everyone else out. Rounds that
+no verb changes it: `setRoll` still edits the opener's list but shuts nobody out. It is for community
+polls. **A poll is non-binding**: one vote per key, not per person, with no trust weighting and no
+delegation, and its result is not a Council decision, a group resolution or a charter ratification.
+Using it for a group's own votes is a separate decision, not made here, so group and Council votes keep
+their list. There is no cap on ballots, because a cap would let whoever filled it first keep everyone else out. Rounds that
 need a list (sealed, consent and secret) still use the opener's. Clients probe `openToAllSupported`.
 Nothing installs Issue/6 yet.
 

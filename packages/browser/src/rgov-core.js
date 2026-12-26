@@ -1704,11 +1704,11 @@ const openVerb = (verb, extra) => `        ["${verb}", [iid, gid, title, mode, o
 // it. The ballot is the record of who voted: "voters" stays what the opener
 // supplied, so a reader can still tell the two apart.
 //
-// The contract accepts every ballot and the READER decides which count, the
-// same split as ratings: a community poll counts one per key, a group's own
-// vote counts its members' and those on the opener's list, so somebody who left
-// the group after the vote opened still counts. One key is not one person, so a
-// poll is a show of opinion.
+// It is for community polls. A poll is NON-BINDING: one vote per key, not per
+// person, with no trust weighting and no delegation, and its result is no
+// Council decision, group resolution or charter ratification. Using it for a
+// group's own votes is a separate decision, not made here; group and Council
+// votes keep their list.
 const OPEN_TO_ALL = `
 ${openVerb("openToAll", ', "anyone": true')}`;
 const issueVerbs = (v5, v6 = false) => `contract doSelf(@me, @verb, @args, ret) = {
