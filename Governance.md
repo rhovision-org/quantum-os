@@ -166,6 +166,12 @@ between browsers; and a question one group asked can't be asked onward, so no an
 returns through a chain or a cycle. Where a member has both, the more specific delegation wins (one
 question over standing), and at the same scope the later one.
 
+**Associations** (#484 step 12). A group whose connected groups answer its questions is an association.
+When the question is a signed issue and a group opens its answer with **`/gov answer <question>
+signed`**, `/gov check` follows that answer to the group's own signed decision and says whether it is
+proved. `/gov connect` is signed too, so the check can show the groups were connected. An ordinary
+answer counts the same and reads as the group's word ([docs/associations.md](docs/associations.md)).
+
 **Counts hidden until you vote, an option for trials** (#484): votes are transparent by default,
 and a group's running votes are shown to everyone (Jim, 25 December). Hiding them is an opt-in
 for trials, never the default: ending `/poll new`, `/gov vote` or `/gov rate` with
