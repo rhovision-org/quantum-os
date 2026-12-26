@@ -345,7 +345,8 @@ clicking it in the Governance sidebar, or implicitly when there's only one group
 | `/gov delegate <member> [on <issue>]` · `/gov undelegate [on <issue>]` | Set / clear your **standing delegate**, or a **per-issue** delegate that overrides it for one issue |
 | `/gov trust <member> <0–5>` | Set / clear (`0`) your **affirmative trust rating** of a member; confers a level **below your own**, raising their base voting weight (liquid *trust*). Self-attributed |
 | `/gov censure <member>` · `/gov uncensure <member>` | Flag / unflag a member for **undeserved trust**; a **⅔ quorum** of eligible censurers (min 2, even over an admin) discredits them and **slashes their vouchers** (accountability). Self-attributed |
-| `/gov vote <issue> \| opt1, opt2 [ranked]` | Open a poll bound to the issue (find-or-create the issue) |
+| `/gov vote <issue> \| opt1, opt2 [ranked] [signed]` | Open a poll bound to the issue (find-or-create the issue). `signed`, never the default, makes it a signed issue: each vote is signed, lasting proof of how that person voted |
+| `/gov check [issue]` | Recount a closed signed issue in your own browser and say what is and isn't proved ([room decision records](docs/room-decision-records.md)) |
 | `/gov treasury declare \| grant <member> <n> \| balance` | Group funds — a per-group `/note` currency (admin declares + funds; balances are bearer-private) |
 | `/gov kudos <member> <n> \| balance` | Award reputation — a per-group kudos `/note` currency (admin issues; members re-gift what they hold) |
 | `/gov say <message>` | Post to the group's inbox — a `group-msg` only fellow members see |
