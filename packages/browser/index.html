@@ -1342,6 +1342,8 @@
     .estimate-card .estimate-q { color:var(--text-strong); font-weight:600; margin-bottom:0.4rem; font-size: var(--fs-base); }
     .estimate-card .estimate-stat { color:var(--muted); font-size: var(--fs-sm); margin:0.2rem 0; }
     .estimate-card .estimate-stat b { color:var(--accent); font-weight:600; }
+    .delegation-actions { display:flex; flex-wrap:wrap; gap:0.35rem; margin-top:0.4rem; }
+    .delegation-card > .estimate-input { width:100%; box-sizing:border-box; margin-top:0.4rem; }
     .estimate-row { display:flex; gap:0.4rem; margin-top:0.4rem; }
     .estimate-input { flex:1; background:var(--chrome); border:1px solid var(--border); border-radius: var(--radius-sm); color:var(--text); font-family:inherit; font-size: var(--fs-sm); padding:0.25rem 0.45rem; }
     .estimate-input:focus { outline:none; border-color:var(--accent-border); }
@@ -1514,6 +1516,11 @@
       <div data-feature="polls">
         <h2>Polls (<span id="poll-count">0</span>)</h2>
         <ul id="poll-list" style="list-style:none; max-height:8rem; overflow-y:auto;"></ul>
+      </div>
+
+      <div data-feature="handoff">
+        <h2>Who's doing what (<span id="handoff-count">0</span>)</h2>
+        <ul id="handoff-list" style="list-style:none; max-height:8rem; overflow-y:auto;"></ul>
       </div>
 
       <div data-feature="commands" data-tier-min="advanced">

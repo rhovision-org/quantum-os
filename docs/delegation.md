@@ -1,6 +1,6 @@
 # Delegating tasks and decisions
 
-**Design, not built.** It covers handing a task or a decision to someone, for [#484](https://github.com/rhovision-org/quantum-os/issues/484). Jim, 26 December: "delegation is the main way things get done so it should be easy", with room to "work fast or have tighter controls in some issues or groups".
+**Partly built.** Proposing, agreeing, objecting, handing back and finishing work now, for tasks and decisions ([what works now](#what-works-now)). The rest is marked in [Order of work](#order-of-work). It covers handing a task or a decision to someone, for [#484](https://github.com/rhovision-org/quantum-os/issues/484). Jim, 26 December: "delegation is the main way things get done so it should be easy", with room to "work fast or have tighter controls in some issues or groups".
 
 ## The short version
 
@@ -9,6 +9,32 @@
 3. **Anyone can object.** That stops it until the objection is settled.
 
 Two taps from two people get something moving, and one tap stops it.
+
+## What works now
+
+- The **Delegate** button and `/delegate`, at every tier; one card per item; **Who's doing what** in the sidebar.
+- **Pass it on.** Whoever was asked can ask someone else, before or after saying no. The card offers the person who asked first, then the person that one delegates their vote to in the group, then everyone else. It stays with the first person until the new one, or another person, agrees.
+- `/delegate second | object | withdraw | accept | decline | done | take [id] [text]`, `/delegate pass [id] <name>`, `/delegate change <id> <name> to <task>` and `/delegate list` do what the card's buttons do. The id can be left out when only one item fits.
+- For a group, start with its name: `/delegate in Garden: Ana to plant beans`. The proposer and the person must both be members.
+- Everything starts with **Second**. In a room without a group, `--go` starts an item at once. A group can't be loosened by one person, so there `--go` is refused until the group can choose it (step 3 below).
+
+**When things cross.** Two people can act before they hear from each other. Every browser settles it the same way:
+
+- The person's own answer is one of yes, handed back or finished. Finished beats handed back, which beats yes.
+- Finished stands against an objection made after it. An objection made before it, and still standing, keeps it stopped.
+- A changed proposal takes over only once it is itself agreed. Until then the old one keeps its status. It counts as a change only from the proposer or the person named, or from anyone once it has been handed back.
+- **Only one version ever stands.** An item can be changed, passed on or taken over more than once at the same time. Whatever happened first counts: the item being finished, or one of its versions being agreed. Equal times go to the finish, then to the lower id. The rest say "another version of this stands", take no more answers and can't be recorded as a decision. The same rule applies to a version of a version.
+- An objection to the version that stands stops that one. It doesn't bring back an older or a rival version.
+- A browser that hasn't yet heard of an earlier agreement shows what it knows, and corrects itself when it does. A decision someone recorded in between stays in Decisions until it is removed there.
+- Times are each person's own clock, so "before" and "after" are only as good as those clocks.
+
+**Who is speaking.** A live message counts only for the person who sent it. A browser that joins also gets what the others hold; that counts only for people who aren't there to speak for themselves, and the card says "passed on by others". Membership is checked when a message arrives, so leaving the group later doesn't undo what someone agreed to.
+
+**What it is worth.** These are ordinary room records of who agreed to what, for coordinating. They aren't signed for outsiders and shouldn't be treated as formal group decisions.
+
+**What it doesn't do yet.** A group can't mark some decisions as never to be handed over, and an item has no end date of its own; both can be written in the wording or objected to. An objection is settled by withdrawing it or changing the proposal, because the link to a group vote comes in step 3.
+
+The rules are in [`delegation.ts`](../packages/browser/src/delegation.ts), and [`delegation.test.mjs`](../packages/browser/test/state/delegation.test.mjs) checks them.
 
 ## Two kinds, one card
 
@@ -38,7 +64,7 @@ This is different from assigning your own vote to someone (`/gov delegate`), whi
 - **Ana needn't accept first.** Seconding assigns it, as Jim described. The card shows whether she has said yes, and she can decline at any time.
 - **An objection stops it; it isn't a permanent veto.** Any member can take it to a vote, and the vote decides.
 - **Stopping doesn't undo what is done.** Work already done stays done. A decision Ana already made stands until the group makes another, which anyone can ask for.
-- **Handing it on** is a new proposal by Ana, linked to hers, and follows the same steps.
+- **Passing it on** is a new proposal by Ana, linked to hers, and follows the same steps. She can pass it to anyone who could have been asked, including back to whoever asked her. The person she asks can pass it on too.
 
 ## Faster or tighter
 
@@ -77,7 +103,7 @@ Each item keeps its setting and its times, so a trial can compare the four: how 
 
 ## Order of work
 
-1. Propose, second, object, decline and done, for tasks and decisions, with **Go** and **Second**, the card, the button and the list.
+1. **Built.** Propose, second, object, decline and done, for tasks and decisions, with **Go** and **Second**, the card, the button and the list.
 2. "Who will do this?" on closed votes and decisions, and "Let someone decide" on issues.
 3. **Wait** and **Vote**, set per group and per item.
 

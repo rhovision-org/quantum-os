@@ -1,0 +1,139 @@
+// delegate.spec.mjs — quantum-os#484: someone proposes a task or a decision for
+// a person, somebody else agrees and it is theirs, and an objection stops it.
+import { test, expect } from "@playwright/test";
+import { openUser, openPeerInRoom, connectPair, connectSolo, clickAction } from "./helpers.mjs";
+
+const run = async (page, line) => { await page.fill("#msg-input", line); await page.press("#msg-input", "Enter"); };
+const card = (page, text) => page.locator(".delegation-card", { hasText: text }).last();
+const press = (c, label) => c.getByRole("button", { name: label, exact: true }).click();
+
+test("a task: proposed from the toolbar, agreed, objected to, resumed and finished", async ({ browser }) => {
+  const a = await openUser(browser);
+  let b, c;
+  try {
+    b = await openPeerInRoom(browser, a.page);
+    await connectPair(a.page, b.page);
+    await clickAction(a.page, "Delegate");
+    for (const text of ["Bob", "book the hall"]) { await a.page.fill("#msg-input", text); await a.page.press("#msg-input", "Enter"); }
+    const mine = card(a.page, "book the hall"), theirs = card(b.page, "book the hall");
+    await expect(mine).toContainText("waiting for someone to agree");
+    await expect(mine.getByRole("button", { name: "Agree" })).toHaveCount(0);
+    await press(theirs, "I'll do it");
+    await expect(mine).toContainText("under way");
+    await expect(mine).not.toContainText("said yes yet");
+
+    await mine.locator("input").fill("too dear");
+    await press(mine, "Object");
+    await expect(theirs).toContainText("stopped by an objection");
+    await expect(theirs).toContainText("Alice objected: too dear");
+    await expect(theirs.getByRole("button", { name: "Done" })).toHaveCount(0);
+    await press(mine, "Withdraw my objection");
+    await expect(theirs).toContainText("under way");
+    await expect(b.page.locator("#handoff-list")).toContainText("Bob to book the hall");
+    await theirs.locator("input").fill("paid, 2 May");
+    await press(theirs, "Done");
+    await expect(mine).toContainText("✓ paid, 2 May");
+    await expect(a.page.locator("#handoff-count")).toHaveText("0");
+
+    // Someone who joins after Bob has left still learns what happened.
+    await run(a.page, "/delegate Alice to bring chairs");
+    await press(card(b.page, "bring chairs"), "Agree");
+    await expect(card(a.page, "bring chairs")).toContainText("under way");
+    // Leave outright: a closed socket alone keeps its seat for a minute.
+    await b.page.click("#connect-btn");
+    await expect(b.page.locator("#status-text")).toHaveText(/not connected/i);
+    await b.context.close(); b = null;
+    await expect(a.page.locator("#peer-list")).not.toContainText("Bob", { timeout: 30_000 });
+    c = await openPeerInRoom(browser, a.page);
+    await connectSolo(c.page, "Cy");
+    await expect(c.page.locator("#handoff-list")).toContainText("Alice to bring chairs");
+    await c.page.locator("#handoff-list span").first().click();
+    await expect(card(c.page, "bring chairs")).toContainText("agreed by Bob (passed on by others)");
+    expect([...a.errors, ...c.errors]).toEqual([]);
+  } finally { for (const u of [a, b, c]) await u?.context.close(); }
+});
+
+test("a decision: one person picks from the choices, and it can be recorded", async ({ browser }) => {
+  const a = await openUser(browser);
+  let b;
+  try {
+    b = await openPeerInRoom(browser, a.page);
+    await connectPair(a.page, b.page);
+    await run(a.page, "/delegate Bob decides the hall | Oak Room, Library");
+    await press(card(b.page, "the hall"), "I'll do it");
+    await press(card(b.page, "the hall"), "Library");
+    const done = card(a.page, "the hall");
+    await expect(done).toContainText("the hall: Library, decided by Bob for the room");
+    await press(done, "✓ Record this decision");
+    await expect(done).toContainText("✓ recorded as a decision");
+    await expect(b.page.locator("#lemma-list")).toContainText("Library");
+
+    // Handing back leaves it open; someone else offers, and a second makes it theirs.
+    await run(a.page, "/delegate Bob to sweep up");
+    await press(card(b.page, "sweep up"), "No thanks");
+    await expect(card(a.page, "Bob to sweep up")).toContainText("open for someone else");
+    await press(card(a.page, "Bob to sweep up"), "I'll do it");
+    await press(card(b.page, "Alice to sweep up"), "Agree");
+    await expect(card(a.page, "Alice to sweep up")).toContainText("under way");
+    await expect(card(a.page, "Bob to sweep up")).toContainText("replaced by a newer one");
+    await a.page.reload();
+    await expect(a.page.locator("#handoff-list")).toContainText("Alice to sweep up");
+    expect([...a.errors, ...b.errors]).toEqual([]);
+  } finally { for (const u of [a, b]) await u?.context.close(); }
+});
+
+test("in a group, only members take part, and no one starts it alone", async ({ browser }) => {
+  const a = await openUser(browser);
+  let b;
+  try {
+    b = await openPeerInRoom(browser, a.page);
+    await connectPair(a.page, b.page);
+    await run(a.page, "/gov new Garden");
+    await run(a.page, "/delegate in Garden: Bob to plant beans");
+    await expect(a.page.locator("#messages")).toContainText("no one called “Bob” is in Garden");
+    await run(a.page, "/delegate in Garden: me to plant beans --go");
+    await expect(a.page.locator("#messages")).toContainText("someone else has to agree first");
+    await run(a.page, "/delegate in Garden: me to plant beans");
+    await expect(card(b.page, "plant beans")).toContainText("Garden");
+    await expect(card(b.page, "plant beans").getByRole("button")).toHaveCount(0);
+    await run(a.page, "/delegate me to bring tea --go");
+    await expect(card(b.page, "bring tea")).toContainText("under way");
+    expect([...a.errors, ...b.errors]).toEqual([]);
+  } finally { for (const u of [a, b]) await u?.context.close(); }
+});
+
+test("whoever was asked can pass it on, back to the person who asked or to someone else", async ({ browser }) => {
+  const a = await openUser(browser);
+  let b, c;
+  try {
+    b = await openPeerInRoom(browser, a.page);
+    await connectPair(a.page, b.page);
+    c = await openPeerInRoom(browser, a.page);
+    await connectSolo(c.page, "Cy");
+    await expect(b.page.locator("#peer-list")).toContainText("Cy");
+    await expect(c.page.locator("#peer-list")).toContainText("Bob");
+
+    await run(a.page, "/delegate Bob to book the hall");
+    await press(card(b.page, "Bob to book the hall"), "Pass it on");
+    await press(card(b.page, "Bob to book the hall"), "Cy");
+    await expect(card(a.page, "Bob to book the hall")).toContainText("Bob asked Cy to take it on");
+    await press(card(c.page, "Cy to book the hall"), "Pass it on");
+    await press(card(c.page, "Cy to book the hall"), "Bob (asked you)");
+    await press(card(b.page, "Bob to book the hall"), "I'll do it");
+    // Three versions were proposed; one is left.
+    for (const u of [a, b, c]) await expect(u.page.locator("#handoff-list li")).toHaveCount(1);
+    await expect(a.page.locator("#handoff-list")).toContainText("● Bob to book the hall");
+    await expect(card(a.page, "Cy to book the hall")).toContainText("replaced by a newer one");
+
+    // Two versions of one item, both agreed: the first stands, and every card says so.
+    await run(a.page, "/delegate Bob to bring tea");
+    await press(card(b.page, "Bob to bring tea"), "Pass it on");
+    await press(card(b.page, "Bob to bring tea"), "Cy");
+    await press(card(b.page, "Bob to bring tea"), "Pass it on");
+    await press(card(b.page, "Bob to bring tea"), "Alice (asked you)");
+    await expect(card(c.page, "Alice to bring tea")).toBeVisible();
+    await press(card(c.page, "Cy to bring tea"), "I'll do it");
+    for (const u of [a, b, c]) await expect(card(u.page, "Alice to bring tea")).toContainText("another version of this stands");
+    expect([...a.errors, ...b.errors, ...c.errors]).toEqual([]);
+  } finally { for (const u of [a, b, c]) await u?.context.close(); }
+});
