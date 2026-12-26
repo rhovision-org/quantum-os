@@ -1,0 +1,84 @@
+# Delegating tasks and decisions
+
+**Design, not built.** It covers handing a task or a decision to someone, for [#484](https://github.com/rhovision-org/quantum-os/issues/484). Jim, 26 December: "delegation is the main way things get done so it should be easy", with room to "work fast or have tighter controls in some issues or groups".
+
+## The short version
+
+1. **Someone proposes it:** "Ana to book the hall by Friday".
+2. **Someone else seconds it.** It is Ana's from that moment, and she can start.
+3. **Anyone can object.** That stops it until the objection is settled.
+
+Two taps from two people get something moving, and one tap stops it.
+
+## Two kinds, one card
+
+| | Task | Decision |
+|---|---|---|
+| Example | "Ana to book the hall" | "Ana to choose the hall, under $300" |
+| It ends when | Ana marks it done, with a note or link if she likes | Ana picks the answer, which becomes the group's decision |
+| What is kept | who did it, and who proposed and seconded it | the same, and the answer reads "decided by Ana for the group" |
+
+A decision can list the allowed answers. Then Ana can pick only one of those. Any other limit, such as a budget, is part of the wording for people to judge; the app doesn't enforce it.
+
+This is different from assigning your own vote to someone (`/gov delegate`), which moves only your vote.
+
+## How it moves
+
+| Now | What happens | Then |
+|---|---|---|
+| Proposed | a second person agrees; that can be Ana herself | Assigned |
+| Proposed or assigned | Ana declines or hands it back | Open for someone else |
+| Proposed or assigned | someone objects, with a reason if they give one | Stopped |
+| Stopped | the objection is withdrawn | back to where it was |
+| Stopped | the proposer changes it | a new proposal, linked to the old one |
+| Any of these | someone puts it to a group vote | the vote settles it, objection included |
+| Assigned | Ana finishes or decides | Done |
+
+- **You can propose yourself.** "I'll book the hall" needs only one other person to second it.
+- **Ana needn't accept first.** Seconding assigns it, as Jim described. The card shows whether she has said yes, and she can decline at any time.
+- **An objection stops it; it isn't a permanent veto.** Any member can take it to a vote, and the vote decides.
+- **Stopping doesn't undo what is done.** Work already done stays done. A decision Ana already made stands until the group makes another, which anyone can ask for.
+- **Handing it on** is a new proposal by Ana, linked to hers, and follows the same steps.
+
+## Faster or tighter
+
+Each group picks how its delegations start, and one item can be made tighter than the group's setting.
+
+| Setting | It is assigned when | Good for |
+|---|---|---|
+| **Go** | it is proposed; an objection stops it | small teams that trust each other |
+| **Second** (default) | one other person agrees; an objection stops it | most things |
+| **Wait** | it is seconded and a set time passes with no objection | when people need a chance to see it |
+| **Vote** | the group votes for it | money, hiring, anything hard to undo |
+
+The setting is fixed on each item when it is proposed and shown on its card. The group changes it the way it changes its other rules (`/gov weights by admin|vote`). A group can only be loosened by the group: one person can't pick **Go** for an item in a **Vote** group.
+
+## Where people meet it
+
+- **A Delegate button** in the toolbar at every tier, which asks who and what. Typed: `/delegate Ana to book the hall`, `/delegate Ana decides the hall | Oak Room, Library`.
+- **On a closed vote or a recorded decision:** "Who will do this?", with the wording filled in. This is the step that is missing today: decisions are made and nobody is named.
+- **On an open issue:** "Let someone decide", so the group can hand it over instead of voting.
+- **One card per item,** with the buttons that apply to you: Second, Object, Accept, Decline, Done.
+- **A list in the sidebar:** yours first, then what waits for a second, then what is stopped.
+
+It works in a room with no group, where anyone present can propose, second or object. In a group, only its members can.
+
+## What it is built on
+
+- **Shared state and joining:** the same attributed (dyncap) envelopes and join sync as groups and issues. Status is worked out from the set of things people said, not the order they arrived, so every browser agrees. A standing objection always wins over a second.
+- **Voting:** ordinary group votes, linked to the item.
+- **Proof:** like issues, an item isn't signed for outsiders by default. A signed version would be a new kind of record and would need its own review under [SECURITY.md](../SECURITY.md#architecture-decision-transferable-room-records-375--381).
+
+**Limits.** In an ordinary item, someone who joins later has the word of the browsers that were there. "Wait" uses each browser's clock, so an objection that arrives at the very end can look late to some; it still stops the item. The app can't stop Ana acting outside it. An assignment gives her the group's say, not access to its money or keys.
+
+## Measured in trials
+
+Each item keeps its setting and its times, so a trial can compare the four: how long until someone starts, how many get done, how many are stopped, and how many are reversed. That fits the EIES question of how much structure helps a group.
+
+## Order of work
+
+1. Propose, second, object, decline and done, for tasks and decisions, with **Go** and **Second**, the card, the button and the list.
+2. "Who will do this?" on closed votes and decisions, and "Let someone decide" on issues.
+3. **Wait** and **Vote**, set per group and per item.
+
+Later, each on its own: assigning to a connected group or to a bot whose owner allows it, reminders, signed items, items on a chain, and revocable access ([#107](https://github.com/rhovision-org/quantum-os/issues/107)).
