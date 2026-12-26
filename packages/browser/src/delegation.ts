@@ -398,6 +398,13 @@ export function parseRequest(text: string): Request | null {
   return { who: m[1].trim(), kind, what, ...(options?.length ? { options } : {}), ...(group ? { group } : {}), ...(go ? { go } : {}), ...(vote ? { vote } : {}) };
 }
 
+/** Wording from elsewhere, made safe to put in a one-line request: `|` starts the choices. */
+export const plainWords = (text: string): string => text.replace(/[|\s]+/g, " ").trim();
+
+/** A decision as something to do: "Decision: Where? — winner: Library" → "carry out: Where? — Library". */
+export const taskFromDecision = (text: string): string =>
+  `carry out: ${plainWords(text).replace(/^Decision:\s*/i, "").replace(/ — winner: (?!.* — winner: )/, " — ")}`;
+
 export const headline = (d: Delegation): string =>
   `${d.who.label} ${d.kind === "decision" ? "decides" : "to"} ${d.what}`;
 

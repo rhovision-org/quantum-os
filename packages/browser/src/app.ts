@@ -67,7 +67,7 @@ import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { RatingStore, HeardStore, viewOf, viewLine, heardFrom, subjectFrom, subjectKey, RATING_MAX,
          type Subject, type HeardRating } from "./trust-view.js";
 import { DelegationBook, MAX_ITEMS as MAX_DELEGATIONS, actionsFor, decisionText, delegationFrom, headline,
-         makeDelegation, parseRequest, groupVoteFrom, statementFrom, type Delegation as Handoff, type Person, type Statement, type Verb,
+         makeDelegation, parseRequest, groupVoteFrom, plainWords, taskFromDecision, statementFrom, type Delegation as Handoff, type Person, type Statement, type Verb,
          type Action, type DelegationMode, type GroupVote, looser,
          type View as DelegationView } from "./delegation.js";
 import { projectCharterInput, projectLegacySuccessCharterBody, type SuccessCharter } from "./success-charter.js";
@@ -3421,6 +3421,15 @@ function renderLemmas(): void {
       li.title = `${lemmaRefStr(name)}${entry.text ? `  “${entry.text}”` : ""}${entry.event ? "  (closure discovered by /search)" : ""}\n${entry.twists}${entry.cap ? `  cap: ${entry.cap}` : ""}  (by ${entry.who})`;
     }
     li.appendChild(label);
+    if (entry.decision) {
+      const hand = document.createElement("button");
+      hand.className = "row-hand";
+      hand.textContent = "👉";
+      hand.title = "Who will do this? Asks in the room, not in a group";
+      hand.setAttribute("aria-label", `Who will do this? ${entry.text ?? name}`);
+      hand.addEventListener("click", (e) => { e.stopPropagation(); fillDelegation(`to ${taskFromDecision(entry.text ?? name)}`); });
+      li.appendChild(hand);
+    }
     appendRemoveBtn(li, simple ? "forget this decision" : "forget this lemma", () => forgetLemma(name));
     lemmaListEl.appendChild(li);
   }
@@ -13540,6 +13549,15 @@ function refreshDelegationFamily(id: string): void {
   for (const other of [...activeRoom.delegationCards.keys()]) if (root(other) === mine) refreshDelegationCard(other);
 }
 
+/** Put a delegation in the box with only the name left to type. */
+function fillDelegation(rest: string, group?: Group): void {
+  // A colon ends the group's part of the line, so a name holding one goes by id.
+  const before = `/delegate ${group ? `in ${group.name.includes(":") ? group.id : group.name}: ` : ""}`;
+  msgInput.value = `${before} ${rest}`;
+  msgInput.focus();
+  msgInput.setSelectionRange(before.length, before.length);
+}
+
 function proposeDelegation(text: string, sys: (t: string) => void, from?: Handoff): void {
   const me = myPerson();
   if (!me) { sys("your identity is not ready yet — try again in a moment"); return; }
@@ -15053,6 +15071,21 @@ function buildPollCard(poll: Poll): HTMLElement {
       rec.addEventListener("click", () => { recordDecision(decision.text, decision.name); refreshPollCard(poll); });
       ctrls.appendChild(rec);
     }
+  }
+  // A decision nobody is named for tends not to happen. Only one clear winner is
+  // something to do, and a vote on a rule, a rating or a hand-over isn't.
+  const winners = view.decision ? (poll.result ?? tally(poll, poll.groupWeights)).winners : [];
+  const winner = winners.length === 1 ? poll.options.find((o) => o.id === winners[0])?.text : undefined;
+  if (view.decision && winner && !/^no$/i.test(winner)
+    && !(linkedIssue && (linkedIssue.rule || linkedIssue.subject || linkedIssue.delegation))
+    && (!linkedPoll || isMember(linkedPoll.group, myPeerId(), dyncapState?.anchor))) {
+    const text = view.decision.text;
+    const who = document.createElement("button");
+    who.className = "poll-ctlbtn";
+    who.textContent = "Who will do this?";
+    who.title = "Name someone to carry it out";
+    who.addEventListener("click", () => fillDelegation(`to ${taskFromDecision(text)}`, linkedPoll?.group));
+    ctrls.appendChild(who);
   }
   if (signedEntry?.closes.size && linkedPoll && pollShownHere(poll) === "all") {
     const ck = document.createElement("button");
@@ -16887,6 +16920,12 @@ function buildIssueCard(g: Group, issue: Issue): HTMLElement {
       msgInput.value = `${before} signed`; msgInput.focus(); msgInput.setSelectionRange(before.length, before.length);
     });
     ctrls.appendChild(f);
+    if (!issue.rule && !issue.subject && !issue.delegation) {
+      const d = document.createElement("button"); d.className = "poll-ctlbtn"; d.textContent = "Let someone decide";
+      d.title = "Ask one person to decide it. The issue stays open, and the group can still vote on it";
+      d.addEventListener("click", () => fillDelegation(`decides ${plainWords(issue.title)}`, g));
+      ctrls.appendChild(d);
+    }
   }
   if (ctrls.childElementCount) card.appendChild(ctrls);
   const anchor = dyncapState?.anchor;

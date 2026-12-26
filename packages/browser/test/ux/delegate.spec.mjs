@@ -196,3 +196,45 @@ test("whoever was asked can pass it on, back to the person who asked or to someo
     expect([...a.errors, ...b.errors, ...c.errors]).toEqual([]);
   } finally { for (const u of [a, b, c]) await u?.context.close(); }
 });
+
+test("a closed vote, a recorded decision and an open issue each offer to name someone", async ({ browser }) => {
+  const a = await openUser(browser);
+  let b;
+  const box = a.page.locator("#msg-input");
+  const name = async (who) => { await a.page.keyboard.type(who); await box.press("Enter"); };
+  const poll = (text) => a.page.locator(".poll-card", { hasText: text }).last();
+  const close = async (text, answer) => {
+    await poll(text).locator(".poll-opt", { hasText: answer }).getByRole("button").first().click();
+    await expect(poll(text)).toContainText(`you voted: ${answer}`);
+    await poll(text).getByRole("button", { name: /^close/ }).click();
+  };
+  try {
+    b = await openPeerInRoom(browser, a.page);
+    await connectPair(a.page, b.page);
+    await run(a.page, "/poll new Where do we meet? | Oak Room, Library");
+    await expect(poll("Where do we meet?").getByRole("button", { name: "Who will do this?" })).toHaveCount(0);
+    await close("Where do we meet?", "Library");
+    await press(poll("Where do we meet?"), "Who will do this?");
+    await expect(box).toHaveValue("/delegate  to carry out: Where do we meet? — Library");
+    await name("Bob");
+    await expect(card(b.page, "Bob to carry out: Where do we meet? — Library")).toBeVisible();
+
+    await run(a.page, "/poll new Paint it? | Yes, No");
+    await close("Paint it?", "No");
+    await expect(poll("Paint it?")).toContainText("Record this decision");
+    await expect(poll("Paint it?").getByRole("button", { name: "Who will do this?" })).toHaveCount(0);
+
+    await run(a.page, "/decide We buy a kettle");
+    await a.page.getByRole("button", { name: "Who will do this? We buy a kettle" }).click();
+    await name("Alice");
+    await expect(card(b.page, "Alice to carry out: We buy a kettle")).toBeVisible();
+
+    await run(a.page, "/gov new Garden");
+    await run(a.page, "/gov issue Which beans");
+    await a.page.locator(".gov-card", { hasText: "Which beans" }).getByRole("button", { name: "Let someone decide" }).last().click();
+    await expect(box).toHaveValue("/delegate in Garden:  decides Which beans");
+    await name("me");
+    await expect(card(a.page, "Alice decides Which beans")).toContainText("Garden");
+    expect([...a.errors, ...b.errors]).toEqual([]);
+  } finally { for (const u of [a, b]) await u?.context.close(); }
+});
