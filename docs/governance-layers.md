@@ -74,7 +74,7 @@ also applies to this register. Aria proposes it does not.
 | | Always final, as #435 does now | ☐ | ☐ | ☐ |
 | **Forecast before a Decide round** ([qos#432](https://github.com/rhovision-org/quantum-os/pull/432)) | A room setting, off by default | ☐ | ☐ | ☐ |
 | | Required on every round, as #432 does now | ☐ | ☐ | ☐ |
-| **Default charter rule** ([qos#299](https://github.com/rhovision-org/quantum-os/pull/299), [rhogov#120](https://github.com/rhovision-org/rhogov/pull/120)) | Simple majority of ballots cast, no quorum | ☐ | ☐ | ☐ |
+| **Default charter rule** ([qos#299](https://github.com/rhovision-org/quantum-os/pull/299), [rhogov#120](https://github.com/rhovision-org/rhogov/pull/120)) | Simple majority of ballots cast, no quorum | ☑ | ☐ | ☑ |
 | | More than half the roll votes, then strict majority (as now) | ☐ | ☐ | ☐ |
 | | Consent: no outstanding objection, no turnout | ☐ | ☐ | ☐ |
 | **Who can propose a charter handoff** ([qos#299](https://github.com/rhovision-org/quantum-os/pull/299)) | Any member proposes; admins sign | ☐ | ☐ | ☐ |
@@ -85,6 +85,16 @@ also applies to this register. Aria proposes it does not.
 | **Custom charters** ([rhogov#137](https://github.com/rhovision-org/rhogov/pull/137)) | Allowed; the voluntary clause is required | ☐ | ☐ | ☐ |
 | | Allowed freely | ☐ | ☐ | ☐ |
 | | Built-in charter only, as now | ☐ | ☐ | ☐ |
+
+**Settled 2026-12-25: default charter rule.** Jim chose a simple majority with no
+quorum, and Aria concurred in
+[quantum-os#442](https://github.com/rhovision-org/quantum-os/issues/442#issuecomment-8052537573). The
+majority is by voting weight, including delegated votes: approval must outweigh
+rejection. Aria's conditions are that the group can clearly see the default, that
+a group can sign a different rule (including `majority-with-quorum`), that
+abstentions are reported separately, that uncast or ineligible ballots are not
+counted as votes, and that a preset never overrides the signed rule. This settles
+the policy choice, not any implementation or rollout.
 
 ## One shape for optional settings
 
