@@ -39,8 +39,11 @@ test("a task: proposed from the toolbar, agreed, objected to, resumed and finish
     await run(a.page, "/delegate Alice to bring chairs");
     await press(card(b.page, "bring chairs"), "Agree");
     await expect(card(a.page, "bring chairs")).toContainText("under way");
+    // Leave outright: a closed socket alone keeps its seat for a minute.
+    await b.page.click("#connect-btn");
+    await expect(b.page.locator("#status-text")).toHaveText(/not connected/i);
     await b.context.close(); b = null;
-    await expect(a.page.locator("#peer-list")).not.toContainText("Bob", { timeout: 90_000 });
+    await expect(a.page.locator("#peer-list")).not.toContainText("Bob", { timeout: 30_000 });
     c = await openPeerInRoom(browser, a.page);
     await connectSolo(c.page, "Cy");
     await expect(c.page.locator("#handoff-list")).toContainText("Alice to bring chairs");
