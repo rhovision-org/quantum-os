@@ -39,6 +39,8 @@ export interface Poll {
    *  one vote; by trust ratings; or with delegated votes. Frozen with the weights. */
   countedBy?: CountedBy;
   result?: PollResult;
+  /** When its creator closed it, by their clock. Absent on votes closed before this was kept. */
+  closedAt?: number;
 }
 
 /** True while `viewer` should not see the running counts: the creator chose

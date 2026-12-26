@@ -80,6 +80,8 @@ export interface PollCloseEvent {
   countedBy?: CountedBy;
   /** Linked ballots frozen at closure (#484 step 10): voter `group:<id>` -> choices. */
   linkedBallots?: Record<string, string[]>;
+  /** When the creator closed it, by their clock. */
+  closedAt?: number;
 }
 
 export interface PollSyncEvent {
@@ -501,6 +503,8 @@ function lockEvent(state: PollDomainState, event: PollLockEvent): PollDecision {
   };
 }
 
+const cleanTime = (v: unknown): number | undefined => (Number.isSafeInteger(v) && (v as number) > 0 ? v as number : undefined);
+
 /** Only `group:` voters a peer can't be, only this poll's options, never replacing a ballot. */
 function cleanLinkedBallots(raw: unknown, poll: Poll): Record<string, string[]> {
   if (!isObject(raw)) return {};
@@ -527,6 +531,8 @@ function closeEvent(state: PollDomainState, event: PollCloseEvent): PollDecision
   if (weights !== undefined && isCountedBy(event.countedBy)) next.countedBy = event.countedBy;
   const linked = weights !== undefined ? cleanLinkedBallots(event.linkedBallots, next) : {};
   if (Object.keys(linked).length) next.ballots = sortedRecord({ ...next.ballots, ...linked });
+  const closedAt = cleanTime(event.closedAt);
+  if (closedAt) next.closedAt = closedAt;
   next.result = tally(next, next.groupWeights);
   const effects: PollEffect[] = [];
   if (event.source === "local") {
@@ -534,7 +540,7 @@ function closeEvent(state: PollDomainState, event: PollCloseEvent): PollDecision
       kind: "broadcast",
       payload: { kind: "poll-close", pollId, ...(weights !== undefined ? { groupWeights: weights } : {}),
         ...(Object.keys(linked).length ? { linkedBallots: linked } : {}),
-        ...(next.countedBy ? { countedBy: next.countedBy } : {}) },
+        ...(next.countedBy ? { countedBy: next.countedBy } : {}), ...(closedAt ? { closedAt } : {}) },
     });
   }
   effects.push({ kind: "repaint", payload: { pollId } });
@@ -595,6 +601,7 @@ function syncEvent(state: PollDomainState, event: PollSyncEvent): PollDecision {
   }
   const inClosed = raw.status === "closed";
   const weights = inClosed ? sanitizeGroupWeights(raw.groupWeights) : undefined;
+  const closedAt = inClosed ? cleanTime(raw.closedAt) : undefined;
   const countedBy = inClosed && weights !== undefined && isCountedBy(raw.countedBy) ? raw.countedBy : undefined;
 
   const existing = state.polls[id];
@@ -615,6 +622,7 @@ function syncEvent(state: PollDomainState, event: PollSyncEvent): PollDecision {
       ballots: {},
       ...(inClosed && weights !== undefined ? { groupWeights: weights } : {}),
       ...(countedBy ? { countedBy } : {}),
+      ...(closedAt ? { closedAt } : {}),
     };
     for (const opt of inOpts) poll = mergeOption(poll, opt).poll;
     for (const peer of Object.keys(inBallots).sort(compareStrings)) {
@@ -671,6 +679,7 @@ function syncEvent(state: PollDomainState, event: PollSyncEvent): PollDecision {
     const resolved = weights ?? event.fallbackWeights;
     if (resolved !== undefined) next.groupWeights = sortedRecord(resolved);
     if (countedBy) next.countedBy = countedBy;
+    if (closedAt) next.closedAt = closedAt;
     next.result = tally(next, next.groupWeights);
     changed = true;
   }
@@ -736,6 +745,7 @@ function isPollShape(raw: unknown): raw is Poll {
     if (!isObject(raw.groupWeights)) return false;
     for (const value of Object.values(raw.groupWeights)) if (typeof value !== "number" || !Number.isFinite(value)) return false;
   }
+  if (raw.closedAt !== undefined && cleanTime(raw.closedAt) === undefined) return false;
   if (raw.nominationsLocked !== undefined && typeof raw.nominationsLocked !== "boolean") return false;
   if (raw.hideUntilVoted !== undefined && raw.hideUntilVoted !== true) return false;
   if (raw.result !== undefined && typeof raw.result !== "object") return false;
@@ -817,6 +827,8 @@ function pollFromStored(key: string, raw: unknown): Poll | null {
   if (isObject(raw.groupWeights)) {
     poll.groupWeights = sanitizeGroupWeights(raw.groupWeights);
   }
+  const closedAt = poll.status === "closed" ? cleanTime(raw.closedAt) : undefined;
+  if (closedAt) poll.closedAt = closedAt;
   if (poll.status === "closed") poll.result = tally(poll, poll.groupWeights);
   return poll;
 }

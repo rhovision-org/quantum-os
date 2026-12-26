@@ -19,7 +19,7 @@ Two taps from two people get something moving, and one tap stops it.
 - Everything starts with **Second**, unless the group has chosen otherwise. In a room without a group, `--go` starts an item at once.
 - **A group can choose how its delegations start:** `/gov delegating go | second | vote`. An admin records it, or a group vote does, the same way as [how votes count](../Governance.md). The group's card shows it.
 - **With `vote`, each delegation opens a group vote** with the answers Yes and No, and it is assigned when that vote closes on Yes. Passing it on or changing it needs a new vote.
-- **Any group item can be put to a vote,** whatever the setting: *Put it to a vote* on the card, `/delegate vote [id]`, or `--vote` when proposing. The vote settles it, objections included. A no refuses it; *Vote again* asks again, and the latest answer counts.
+- **Any group item can be put to a vote,** whatever the setting: *Put it to a vote* on the card, `/delegate vote [id]`, or `--vote` when proposing. The vote settles it, objections included. A no refuses it; *Vote again* asks again, and the latest answer counts from then on.
 
 **When things cross.** Two people can act before they hear from each other. Every browser settles it the same way:
 
@@ -28,7 +28,8 @@ Two taps from two people get something moving, and one tap stops it.
 - A changed proposal takes over only once it is itself agreed. Until then the old one keeps its status. It counts as a change only from the proposer or the person named, or from anyone once it has been handed back.
 - **Only one version ever stands.** An item can be changed, passed on or taken over more than once at the same time. Whatever happened first counts: the item being finished, or one of its versions being agreed. Equal times go to the finish, then to the lower id. The rest say "another version of this stands", take no more answers and can't be recorded as a decision. The same rule applies to a version of a version.
 - An objection to the version that stands stops that one. It doesn't bring back an older or a rival version. If the group votes that version down, the next one agreed stands.
-- Finished work stands against a no from a vote opened after it.
+- **A vote counts from the moment it closes,** by the clock of whoever closed it, not from when it was opened. Until then nothing changes. A tie, or a vote nobody answered, changes nothing either: the item stays as it was, and anyone can put it to a vote again.
+- **Finished work stays finished when the group votes no later,** whichever way it was agreed. Every closed vote is kept with the item and can't be removed or replaced while the item is there, so the yes it was done under still counts for it. A no that closed before the finish, or at the same moment, does count, until a later yes. Work not finished by then is refused.
 - A browser that hasn't yet heard of an earlier agreement shows what it knows, and corrects itself when it does. A decision someone recorded in between stays in Decisions until it is removed there.
 - Times are each person's own clock, so "before" and "after" are only as good as those clocks.
 

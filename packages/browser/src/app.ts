@@ -67,7 +67,7 @@ import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { RatingStore, HeardStore, viewOf, viewLine, heardFrom, subjectFrom, subjectKey, RATING_MAX,
          type Subject, type HeardRating } from "./trust-view.js";
 import { DelegationBook, MAX_ITEMS as MAX_DELEGATIONS, actionsFor, decisionText, delegationFrom, headline,
-         makeDelegation, parseRequest, statementFrom, type Delegation as Handoff, type Person, type Statement, type Verb,
+         makeDelegation, parseRequest, groupVoteFrom, statementFrom, type Delegation as Handoff, type Person, type Statement, type Verb,
          type Action, type DelegationMode, type GroupVote, looser,
          type View as DelegationView } from "./delegation.js";
 import { projectCharterInput, projectLegacySuccessCharterBody, type SuccessCharter } from "./success-charter.js";
@@ -5897,6 +5897,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         if (opts.length < 2) { sys("provide at least two options after |"); break; }
         if (signed && !canSign(g)) { sys(cantSign(g)); break; }
         const issue = govNewIssue(g, title, undefined, undefined, undefined, membersOnly ? { membersOnly: true } : {});
+        if (issue.delegation && issue.pollId) { sys("that vote is kept with the item it settles — use “Vote again” on its card"); break; }
         if (membersOnly) sys("kept for members: no vote delegated outside the group counts on it");
         govOpenVote(g, issue, method, opts, bl.blind, signed);
         if (signed) sys(SIGNED_OPENED);
@@ -11334,6 +11335,7 @@ async function connect(): Promise<void> {
             type: "close", source: "remote", pollId, actor: from,
             ...(weights !== undefined ? { groupWeights: weights } : {}),
             ...(weights !== undefined && countedBy ? { countedBy } : {}),
+            ...(typeof d.closedAt === "number" ? { closedAt: d.closedAt } : {}),
             ...(d.linkedBallots && typeof d.linkedBallots === "object" ? { linkedBallots: d.linkedBallots as Record<string, string[]> } : {}),
           }, { id: dyncapEventId(d) }, ctx);
           return;
@@ -11458,6 +11460,7 @@ async function connect(): Promise<void> {
           if (what === "poll") {
             const poll = ctx.pollStore.get(id);
             if (!poll || from !== poll.creator) return;   // only the creator can retract a poll for everyone
+            if (settledBy(poll)) return;
             markRetracted("poll", id);
             removePollLocal(poll);
             addMessage("", `🗳 poll retracted by ${peerLabel(from)} — “${poll.question}”`, "system");
@@ -11867,6 +11870,8 @@ async function connect(): Promise<void> {
           const g = groupStore.get(String(d.groupId ?? ""));
           if (!g || !isMember(g, from)) return;
           const issue = g.issues.find((i) => i.id === String(d.issueId ?? ""));
+          // A delegation's vote is kept: asking again is a new issue with a vote of its own.
+          if (issue?.delegation && issue.pollId) return;
           if (issue) { issue.pollId = String(d.pollId ?? ""); issue.status = "open"; saveGroups(); renderGroups(); refreshGroupCard(g); refreshIssueCard(g, issue); if (issue.delegation) delegationVoteChanged(issue.delegation); }
           return;
         }
@@ -13586,28 +13591,34 @@ function sayDelegation(item: Handoff, verb: Verb, text: string, sys: (t: string)
   sys(delegationNews(s, item));
 }
 
-/** The group's votes on an item: is one running, and what did the latest finished one say? */
+/** The group's votes on an item: is one running, and what did the finished ones say? */
 function delegationVote(item: Handoff): GroupVote | undefined {
   const g = item.group ? groupStore.get(item.group) : undefined;
-  const issues = (g?.issues ?? []).filter((i) => i.delegation === item.id && i.pollId).sort((a, b) => b.at - a.at);
-  if (!issues.length) return undefined;
-  let open = false, decided: GroupVote["decided"];
-  for (const issue of issues) {
-    const poll = pollStore.get(issue.pollId!);
-    if (poll?.status === "open") open = true;
-    if (decided || poll?.status !== "closed" || !poll.groupWeights) continue;
-    const { winners } = poll.result ?? tally(poll, poll.groupWeights);
-    const text = winners.length === 1 ? poll.options.find((o) => o.id === winners[0])?.text : undefined;
-    if (text === "Yes" || text === "No") decided = { yes: text === "Yes", at: issue.at };
+  const votes = [];
+  for (const issue of g?.issues ?? []) {
+    if (issue.delegation !== item.id || !issue.pollId) continue;
+    const poll = pollStore.get(issue.pollId);
+    // Closed, but not yet with the group's weights, or not heard of yet: no answer from it so far.
+    const counted = poll?.status === "closed" && poll.groupWeights ? poll.result ?? tally(poll, poll.groupWeights) : undefined;
+    votes.push({ open: poll?.status === "open", closedAt: poll?.closedAt ?? issue.at,
+      winners: (counted?.winners ?? []).map((id) => poll!.options.find((o) => o.id === id)?.text ?? "") });
   }
-  return { open, ...(decided ? { decided } : {}) };
+  return groupVoteFrom(votes);
+}
+
+/** The item a closed vote settled. That vote is why it was agreed or refused, so it stays while the item does. */
+function settledBy(poll: Poll): Handoff | undefined {
+  const id = poll.status === "closed" ? groupPoll(poll)?.issue.delegation : undefined;
+  return id ? activeRoom.delegations.items.get(id) : undefined;
 }
 
 function openDelegationVote(item: Handoff): void {
   const g = item.group ? groupStore.get(item.group) : undefined;
   if (!g || delegationVote(item)?.open) return;
   const when = new Date().toISOString().slice(0, 19).replace("T", " ");
-  const issue = govNewIssue(g, `Go ahead: ${headline(item)}? (${when})`, undefined, undefined, undefined, { delegation: item.id });
+  const issue = govNewIssue(g, `Go ahead: ${headline(item)}? (${when})`, undefined, undefined, undefined,
+    // Its own id, so asking again in the same second can't take an earlier vote's place.
+    { id: issueId(crypto.randomUUID()), delegation: item.id });
   govOpenVote(g, issue, "approval", ["Yes", "No"]);
   delegationVoteChanged(item.id);
 }
@@ -13740,7 +13751,7 @@ function buildDelegationCard(v: DelegationView): HTMLElement {
     ? v.status === "proposed" ? "waiting for the group's vote" : `${DELEGATION_STATUS[v.status]}; the group is voting on it`
     : v.status === "proposed" && item.mode === "vote" ? "waiting for a group vote" : DELEGATION_STATUS[v.status];
   line(`${status}${group ? ` · ${group}` : ""}`);
-  line(`proposed by ${personName(item.by)}${v.seconds.length ? ` · agreed by ${names(v.seconds)}` : ""}${v.vote?.decided?.yes ? " · the group voted yes" : ""}`);
+  line(`proposed by ${personName(item.by)}${v.seconds.length ? ` · agreed by ${names(v.seconds)}` : ""}${v.vote?.answers.at(-1)?.yes ? " · the group voted yes" : ""}`);
   if (item.options) line(`choices: ${item.options.join(" · ")}`);
   if (v.status === "assigned" && !v.accepted) line(`${personName(item.who)} ${item.who.anchor === dyncapState?.anchor ? "haven't" : "hasn't"} said yes yet`);
   for (const o of v.objections) line(`${names([o])} objected${o.text ? `: ${o.text}` : ""}`);
@@ -13779,7 +13790,7 @@ function buildDelegationCard(v: DelegationView): HTMLElement {
     if (a === "done" && !item.options) button(item.kind === "decision" ? "Decide" : "Done", item.kind === "decision" ? "Your answer becomes the decision" : "Say it is finished", () => sayDelegation(item, "done", typed(), say));
     if (a === "objection") button("Object", "Stops it until you withdraw the objection or someone changes the proposal", () => sayDelegation(item, "objection", typed(), say));
     if (a === "withdraw") button("Withdraw my objection", "It goes back to where it was", () => sayDelegation(item, "objection", "", say, false));
-    if (a === "vote") button(v.vote?.decided || (v.vote && item.mode === "vote") ? "Vote again" : "Put it to a vote", "The group's vote settles it, objections included", () => openDelegationVote(item));
+    if (a === "vote") button(v.vote?.answers.length || (v.vote && item.mode === "vote") ? "Vote again" : "Put it to a vote", "The group's vote settles it, objections included", () => openDelegationVote(item));
     if (a === "decline") button(v.accepted ? "Hand it back" : "No thanks", "Leaves it open for someone else", () => sayDelegation(item, "decline", typed(), say));
     if (a === "pass") button("Pass it on", "Ask someone else to do it. It stays yours until they, or another person, agree", () => {
       if (!passingOn.delete(item.id)) passingOn.add(item.id);
@@ -14689,7 +14700,7 @@ function closePoll(poll: Poll): Poll {
   const countedBy = currentCountedBy(current);
   const linkedBallots = closingLinkedBallots(current, weights);
   dispatchPoll({
-    type: "close", source: "local", pollId: current.id, actor: myPeerId(),
+    type: "close", source: "local", pollId: current.id, actor: myPeerId(), closedAt: Date.now(),
     ...(weights !== undefined ? { groupWeights: weights } : {}),
     ...(weights !== undefined && countedBy ? { countedBy } : {}),
     ...(Object.keys(linkedBallots).length ? { linkedBallots } : {}),
@@ -14797,6 +14808,8 @@ function removePollLocal(poll: Poll): void {
 // can't re-sync back); anyone else removes it from their own view only. Either
 // way it is tombstoned locally so a peer's sync can't heal it back here.
 function forgetPoll(poll: Poll): void {
+  const settled = settledBy(poll);
+  if (settled) { addMessage("", `this vote settled “${headline(settled)}”, so it stays as long as that does`, "system"); return; }
   const mine = poll.creator === myPeerId();
   markRetracted("poll", poll.id);
   removePollLocal(poll);
@@ -16491,7 +16504,7 @@ function issueExtras(r: Record<string, unknown>): Partial<Issue> {
   };
 }
 function govNewIssue(g: Group, title: string, rule?: RuleIssueKind, subject?: RatedSubject, ratingMethod?: RatingMethod, extra: Partial<Issue> = {}): Issue {
-  const iid = issueId(title);
+  const iid = extra.id ?? issueId(title);
   let iss = g.issues.find((i) => i.id === iid);
   if (!iss) {
     iss = { id: iid, title, by: govLabel(), at: Date.now(), status: "open", ...(rule ? { rule } : {}), ...(subject ? { subject } : {}), ...(ratingMethod ? { ratingMethod } : {}),

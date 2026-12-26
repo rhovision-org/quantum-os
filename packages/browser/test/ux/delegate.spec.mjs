@@ -145,8 +145,18 @@ test("a group that votes on each one: its yes assigns, and a vote settles an obj
     c = await openPeerInRoom(browser, a.page);
     await connectSolo(c.page, "Cy");
     await expect(c.page.locator("#handoff-list")).toContainText("● Bob to plant beans");
+    // Bob finishes while a second vote runs; its no comes too late to undo that.
+    await press(card(a.page, "plant beans"), "Vote again");
+    await expect(theirs).toContainText("under way");
     await press(theirs, "Done");
     await expect(card(a.page, "plant beans")).toContainText("✓ done");
+    await vote(b.page, "Bob to plant beans", "No");
+    await expect(poll(a.page, "Bob to plant beans").locator(".poll-opt", { hasText: "No" }).locator(".poll-count")).toHaveText("1");
+    await poll(a.page, "Bob to plant beans").getByRole("button", { name: /^close/ }).click();
+    await expect(poll(b.page, "Bob to plant beans")).toContainText("Record this decision");
+    for (const u of [a, b]) await expect(card(u.page, "plant beans")).toContainText("✓ done");
+    await poll(a.page, "Bob to plant beans").getByRole("button", { name: "remove" }).click();
+    await expect(a.page.locator("#messages")).toContainText("it stays as long as that does");
     expect([...a.errors, ...b.errors, ...c.errors]).toEqual([]);
   } finally { for (const u of [a, b, c]) await u?.context.close(); }
 });
