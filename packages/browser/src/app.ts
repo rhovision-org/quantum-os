@@ -42,7 +42,7 @@ import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from ".
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
          rekeyMember, memberKeyFor, countedByFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
-         ruleChangeMode, mayChangeRule, mergeRuleChange, opennessOf, mergeOpenness, isGroupOpenness, isGroupLink, mergeLink, connected, isRelease, releasePayload, mergeRelease, type Release, isOutsideDelegation, isAsk, mergeAsk, type Ask, linkedVoter, outsideOn, mergeOutsideDelegation, outsideDelegateFor, delegationMapWithOutside, linkRefusal, linkedBallots, mergeGroupRating, groupLevelIn, linkedOwnWeight, resolveWithLinked, shownTo, chainPublishable, type Openness, type GroupOpenness, type Shown, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
+         ruleChangeMode, delegatingMode, isDelegating, mergeDelegating, isRuleIssueKind, mayChangeRule, mergeRuleChange, opennessOf, mergeOpenness, isGroupOpenness, isGroupLink, mergeLink, connected, isRelease, releasePayload, mergeRelease, type Release, isOutsideDelegation, isAsk, mergeAsk, type Ask, linkedVoter, outsideOn, mergeOutsideDelegation, outsideDelegateFor, delegationMapWithOutside, linkRefusal, linkedBallots, mergeGroupRating, groupLevelIn, linkedOwnWeight, resolveWithLinked, shownTo, chainPublishable, type Openness, type GroupOpenness, type Shown, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
          type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
@@ -67,7 +67,8 @@ import { GoalStore, parseGoalAdd } from "./goal-store.js";
 import { RatingStore, HeardStore, viewOf, viewLine, heardFrom, subjectFrom, subjectKey, RATING_MAX,
          type Subject, type HeardRating } from "./trust-view.js";
 import { DelegationBook, MAX_ITEMS as MAX_DELEGATIONS, actionsFor, decisionText, delegationFrom, headline,
-         makeDelegation, parseRequest, statementFrom, type Delegation as Handoff, type Person, type Statement, type Verb,
+         makeDelegation, parseRequest, groupVoteFrom, statementFrom, type Delegation as Handoff, type Person, type Statement, type Verb,
+         type Action, type DelegationMode, type GroupVote, looser,
          type View as DelegationView } from "./delegation.js";
 import { projectCharterInput, projectLegacySuccessCharterBody, type SuccessCharter } from "./success-charter.js";
 import { buildQosCharterV2, encodeQosCharterReferenceV2 } from "./charter-v2-consumer.js";
@@ -5734,6 +5735,21 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         } else sys("only members can change the group's rules");
         break;
       }
+      if (gsub === "delegating") {
+        // /gov delegating [go|second|vote] — how /delegate starts in this group.
+        const want = (gParts[1] ?? "").toLowerCase();
+        if (!want) { sys(`🏛 ${g.name}: ${delegatingText(g)}`); sys("  /gov delegating go|second|vote — change it"); break; }
+        if (want !== "go" && want !== "second" && want !== "vote") { sys("usage: /gov delegating go|second|vote"); break; }
+        if (want === delegatingMode(g)) { sys(`🏛 ${g.name}: ${delegatingText(g)} already`); break; }
+        if (mayChangeRule(g, "delegating", want, { admin: isAdmin(g, meId, meAnchor), decidedBy: null })) {
+          govSetDelegating(g, want);
+          sys(`🏛 ${g.name}: ${delegatingText(g)}. What was already proposed keeps the setting it had.`);
+        } else if (isMember(g, meId, meAnchor)) {
+          const issue = govOpenRuleVote(g, "delegating");
+          sys(`🗳 ${ruleChangeMode(g) === "vote" ? "in this group only a vote changes the rules" : "only an admin records it directly"} — opened a vote: “${issue.title}”. When it closes, its winner is the rule.`);
+        } else sys("only members can change the group's rules");
+        break;
+      }
       if (gsub === "rate") {
         // /gov rate <person|file|group|@lemma> — ask the group to rate it (#484
         // step 5). A vote with fixed star options; once it closes, the weighted
@@ -5881,6 +5897,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         if (opts.length < 2) { sys("provide at least two options after |"); break; }
         if (signed && !canSign(g)) { sys(cantSign(g)); break; }
         const issue = govNewIssue(g, title, undefined, undefined, undefined, membersOnly ? { membersOnly: true } : {});
+        if (issue.delegation && issue.pollId) { sys("that vote is kept with the item it settles — use “Vote again” on its card"); break; }
         if (membersOnly) sys("kept for members: no vote delegated outside the group counts on it");
         govOpenVote(g, issue, method, opts, bl.blind, signed);
         if (signed) sys(SIGNED_OPENED);
@@ -11318,6 +11335,7 @@ async function connect(): Promise<void> {
             type: "close", source: "remote", pollId, actor: from,
             ...(weights !== undefined ? { groupWeights: weights } : {}),
             ...(weights !== undefined && countedBy ? { countedBy } : {}),
+            ...(typeof d.closedAt === "number" ? { closedAt: d.closedAt } : {}),
             ...(d.linkedBallots && typeof d.linkedBallots === "object" ? { linkedBallots: d.linkedBallots as Record<string, string[]> } : {}),
           }, { id: dyncapEventId(d) }, ctx);
           return;
@@ -11415,6 +11433,7 @@ async function connect(): Promise<void> {
             else if (commit.changed && outcome?.status === "updated") updated++;
           }
           if (added > 0 || updated > 0) {
+            renderDelegations();   // an item may be waiting on one of these votes
             if (added > 0) addMessage("", `  · synced ${added} poll${added === 1 ? "" : "s"} from ${peerLabel(from)}`, "system");
           }
           return;
@@ -11441,6 +11460,7 @@ async function connect(): Promise<void> {
           if (what === "poll") {
             const poll = ctx.pollStore.get(id);
             if (!poll || from !== poll.creator) return;   // only the creator can retract a poll for everyone
+            if (settledBy(poll)) return;
             markRetracted("poll", id);
             removePollLocal(poll);
             addMessage("", `🗳 poll retracted by ${peerLabel(from)} — “${poll.question}”`, "system");
@@ -11625,6 +11645,12 @@ async function connect(): Promise<void> {
               mergeVoteWeights(g, d.voteWeights)) {
             const { rule } = voteWeightRule(g);
             addMessage("", `🏛 ${g.name}: votes now count ${voteRuleText(rule)}${d.voteWeights.byIssue ? " (decided by a group vote)" : ` (recorded by ${peerLabel(from)})`}`, "system");
+            ruled = true;
+          }
+          if (isMember(g, from) && isDelegating(d.delegating) &&
+              mayChangeRule(g, "delegating", d.delegating.mode, { admin: senderAdmin, decidedBy: ruleDecision(g, "delegating", d.delegating.byIssue) }) &&
+              mergeDelegating(g, d.delegating)) {
+            addMessage("", `🏛 ${g.name}: ${delegatingText(g)}${d.delegating.byIssue ? " (decided by a group vote)" : ` (recorded by ${peerLabel(from)})`}`, "system");
             ruled = true;
           }
           if (!senderAdmin) { if (ruled) { saveGroups(); renderGroups(); refreshGroupCard(g); } return; }    // only admins set the rest
@@ -11828,7 +11854,7 @@ async function connect(): Promise<void> {
           const iid = String(r!.id ?? issueId(title));
           if (!g.issues.find((i) => i.id === iid)) {
             const iss: Issue = { id: iid, title, by: String(r!.by ?? peerLabel(from)), at: typeof r!.at === "number" ? r!.at as number : Date.now(), status: "open",
-              ...(r!.rule === "weights" || r!.rule === "change" ? { rule: r!.rule } : {}),
+              ...(isRuleIssueKind(r!.rule) ? { rule: r!.rule } : {}),
               ...(isRatedSubject(r!.subject) ? { subject: { kind: r!.subject.kind, id: r!.subject.id, label: r!.subject.label } } : {}),
               ...(isRatingMethod(r!.ratingMethod) ? { ratingMethod: r!.ratingMethod } : {}),
               ...(isGroupOpenness(r!.openness) ? { openness: r!.openness } : {}), ...issueExtras(r!) };
@@ -11844,7 +11870,9 @@ async function connect(): Promise<void> {
           const g = groupStore.get(String(d.groupId ?? ""));
           if (!g || !isMember(g, from)) return;
           const issue = g.issues.find((i) => i.id === String(d.issueId ?? ""));
-          if (issue) { issue.pollId = String(d.pollId ?? ""); issue.status = "open"; saveGroups(); renderGroups(); refreshGroupCard(g); refreshIssueCard(g, issue); }
+          // A delegation's vote is kept: asking again is a new issue with a vote of its own.
+          if (issue?.delegation && issue.pollId) return;
+          if (issue) { issue.pollId = String(d.pollId ?? ""); issue.status = "open"; saveGroups(); renderGroups(); refreshGroupCard(g); refreshIssueCard(g, issue); if (issue.delegation) delegationVoteChanged(issue.delegation); }
           return;
         }
         if (d.kind === "group-msg") {
@@ -11872,7 +11900,7 @@ async function connect(): Promise<void> {
               if (g) { if (!had) addGroupCard(g); else refreshGroupCard(g); }
             }
           }
-          if (changed) { saveGroups(); renderGroups(); }
+          if (changed) { saveGroups(); renderGroups(); retryHeldDelegations(); }
           return;
         }
         if (d.kind === "qos-recovery-ready") {
@@ -13175,7 +13203,7 @@ function mergeGroupFromSync(raw: unknown): boolean {
     if (!title) continue;
     const cur = existing.issues.find((x) => x.id === iid);
     if (!cur) { existing.issues.push({ id: iid, title, by: String(i.by ?? "?"), at: typeof i.at === "number" ? i.at as number : 0, status: i.status === "closed" ? "closed" : "open", pollId: i.pollId ? String(i.pollId) : undefined,
-      ...(i.rule === "weights" || i.rule === "change" ? { rule: i.rule } : {}),
+      ...(isRuleIssueKind(i.rule) ? { rule: i.rule } : {}),
       ...(isRatedSubject(i.subject) ? { subject: { kind: i.subject.kind, id: i.subject.id, label: i.subject.label } } : {}),
       ...(isRatingMethod(i.ratingMethod) ? { ratingMethod: i.ratingMethod } : {}),
       ...(isGroupOpenness(i.openness) ? { openness: i.openness } : {}), ...issueExtras(i) }); changed = true; }
@@ -13192,6 +13220,9 @@ function mergeGroupFromSync(raw: unknown): boolean {
   const vw = r.voteWeights;
   if (isVoteWeights(vw) && (isNew || ruleChangeMode(existing) === "admin" ||
       ruleDecision(existing, "weights", vw.byIssue) === vw.rule) && mergeVoteWeights(existing, vw)) changed = true;
+  const dg = r.delegating;
+  if (isDelegating(dg) && (isNew || ruleChangeMode(existing) === "admin" ||
+      ruleDecision(existing, "delegating", dg.byIssue) === dg.mode) && mergeDelegating(existing, dg)) changed = true;
   if (isGroupOpenness(r.openness) && (isNew || ruleChangeMode(existing) === "admin") && mergeOpenness(existing, r.openness)) changed = true;
   if (r.links && typeof r.links === "object") {
     for (const [to, l] of Object.entries(r.links as Record<string, unknown>)) if (to !== existing.id && isGroupLink(l) && mergeLink(existing, to, l)) changed = true;
@@ -13438,8 +13469,13 @@ function addEstimateCard(round: EstimateRound): void {
 function loadDelegations(roomId: string): DelegationBook {
   try {
     const loaded = loadCollection(localStorage, delegationsRecordSpec(roomId), () => ({} as Record<string, unknown>));
-    return DelegationBook.from(loaded.status === "ok" ? loaded.value : null);
-  } catch { return new DelegationBook(); }
+    return withVotes(DelegationBook.from(loaded.status === "ok" ? loaded.value : null));
+  } catch { return withVotes(new DelegationBook()); }
+}
+
+function withVotes(book: DelegationBook): DelegationBook {
+  book.votes = delegationVote;
+  return book;
 }
 
 function saveDelegations(): void {
@@ -13517,11 +13553,15 @@ function proposeDelegation(text: string, sys: (t: string) => void, from?: Handof
     group = g.id;
   }
   if (!inDelegation(group, me.anchor)) { sys("only the group's members can delegate in it"); return; }
-  if (group && req.go) { sys("in a group, someone else has to agree first — leave out --go"); return; }
+  if (req.vote && !group) { sys("only a group can vote on it — /delegate in <group>: … --vote"); return; }
+  const setting = group ? delegatingMode(groupStore.get(group)!) : "second";
+  if (group && req.go && setting !== "go") { sys(setting === "vote" ? "this group votes on each one — leave out --go" : "in this group, someone else has to agree first — leave out --go"); return; }
+  // One item can be stricter than the group's setting, never looser.
+  const mode: DelegationMode = req.vote ? "vote" : req.go ? "go" : setting;
   const who = findPerson(req.who, group);
   if (typeof who === "string") { sys(who); return; }
   const item = makeDelegation({
-    kind: req.kind, who, what: req.what, mode: req.go ? "go" : "second", by: me, at: Date.now(),
+    kind: req.kind, who, what: req.what, mode, by: me, at: Date.now(),
     ...(req.options ? { options: req.options } : {}), ...(group ? { group } : {}), ...(from ? { from: from.id } : {}),
   });
   if (!item || !activeRoom.delegations.add(item)) {
@@ -13531,6 +13571,7 @@ function proposeDelegation(text: string, sys: (t: string) => void, from?: Handof
   addDelegationCard(item);
   delegationsChanged(item.id);
   signedBroadcast({ kind: "delegation", item });
+  if (item.mode === "vote") { openDelegationVote(item); sys(`proposed: ${headline(item)} — the group votes on it`); return; }
   sys(item.mode === "go" ? `started: ${headline(item)}` : `proposed: ${headline(item)} — it starts when someone else agrees`);
 }
 
@@ -13550,6 +13591,43 @@ function sayDelegation(item: Handoff, verb: Verb, text: string, sys: (t: string)
   sys(delegationNews(s, item));
 }
 
+/** The group's votes on an item: is one running, and what did the finished ones say? */
+function delegationVote(item: Handoff): GroupVote | undefined {
+  const g = item.group ? groupStore.get(item.group) : undefined;
+  const votes = [];
+  for (const issue of g?.issues ?? []) {
+    if (issue.delegation !== item.id || !issue.pollId) continue;
+    const poll = pollStore.get(issue.pollId);
+    // Closed, but not yet with the group's weights, or not heard of yet: no answer from it so far.
+    const counted = poll?.status === "closed" && poll.groupWeights ? poll.result ?? tally(poll, poll.groupWeights) : undefined;
+    votes.push({ open: poll?.status === "open", closedAt: poll?.closedAt ?? issue.at,
+      winners: (counted?.winners ?? []).map((id) => poll!.options.find((o) => o.id === id)?.text ?? "") });
+  }
+  return groupVoteFrom(votes);
+}
+
+/** The item a closed vote settled. That vote is why it was agreed or refused, so it stays while the item does. */
+function settledBy(poll: Poll): Handoff | undefined {
+  const id = poll.status === "closed" ? groupPoll(poll)?.issue.delegation : undefined;
+  return id ? activeRoom.delegations.items.get(id) : undefined;
+}
+
+function openDelegationVote(item: Handoff): void {
+  const g = item.group ? groupStore.get(item.group) : undefined;
+  if (!g || delegationVote(item)?.open) return;
+  const when = new Date().toISOString().slice(0, 19).replace("T", " ");
+  const issue = govNewIssue(g, `Go ahead: ${headline(item)}? (${when})`, undefined, undefined, undefined,
+    // Its own id, so asking again in the same second can't take an earlier vote's place.
+    { id: issueId(crypto.randomUUID()), delegation: item.id });
+  govOpenVote(g, issue, "approval", ["Yes", "No"]);
+  delegationVoteChanged(item.id);
+}
+
+function delegationVoteChanged(id: string): void {
+  renderDelegations();
+  refreshDelegationFamily(id);
+}
+
 /** One line for the transcript about what somebody just said. */
 function delegationNews(s: Statement, item: Handoff): string {
   const who = s.by.anchor === dyncapState?.anchor ? "You" : personName(s.by);
@@ -13566,6 +13644,15 @@ function delegationNews(s: Statement, item: Handoff): string {
 /** Statements that arrived before the item they are about: [sender's anchor, statement]. */
 const earlyDelegations = new Map<string, Statement[]>();
 
+/** Synced items whose group, or whose people in it, this browser hasn't heard of yet, by room and item. */
+const heldDelegations = new Map<string, { room: string; sender: string; d: Record<string, unknown> }>();
+function retryHeldDelegations(): void {
+  for (const [key, held] of [...heldDelegations]) if (held.room === activeRoom.roomId) {
+    heldDelegations.delete(key);
+    receiveDelegationsFrom(held.sender, held.d);   // holds it again if it still can't be placed
+  }
+}
+
 /**
  * Live, a person proposes and speaks only as themselves. On joining, a browser
  * passes on what it holds; that counts only for people who aren't here to say
@@ -13573,7 +13660,10 @@ const earlyDelegations = new Map<string, Statement[]>();
  */
 function receiveDelegations(from: string, d: Record<string, unknown>): void {
   const sender = dyncapChains.get(from)?.anchor;
-  if (!sender) return;
+  if (sender) receiveDelegationsFrom(sender, d);
+}
+
+function receiveDelegationsFrom(sender: string, d: Record<string, unknown>): void {
   const book = activeRoom.delegations, live = d.kind === "delegation";
   const items = live ? [d.item] : Array.isArray(d.items) ? d.items.slice(0, MAX_DELEGATIONS) : [];
   const said = live ? [d.statement] : Array.isArray(d.statements) ? d.statements.slice(0, 5000) : [];
@@ -13584,7 +13674,18 @@ function receiveDelegations(from: string, d: Record<string, unknown>): void {
   for (const raw of items) {
     const item = delegationFrom(raw);
     if (!item || (isRetracted("delegation", item.id) && !item.from) || !speaksFor(item.by.anchor)) continue;
-    if (!inDelegation(item.group, item.by.anchor) || !inDelegation(item.group, item.who.anchor)) continue;
+    if (!inDelegation(item.group, item.by.anchor) || !inDelegation(item.group, item.who.anchor)) {
+      // Envelopes are checked side by side, so a joiner can get here before the group does.
+      const key = `${activeRoom.roomId}|${sender}|${item.id}`;
+      if (!live && (heldDelegations.size < 500 || heldDelegations.has(key))) heldDelegations.set(key, {
+        room: activeRoom.roomId, sender, d: { kind: d.kind, items: [raw],
+          statements: said.filter((s) => (s as { item?: unknown } | null)?.item === item.id) } });
+      continue;
+    }
+    // The group's setting is the loosest an item may be. One proposed before the
+    // setting changed keeps what it had, so a relayed older item still counts.
+    const g = item.group ? groupStore.get(item.group) : undefined;
+    if (g && looser(item.mode, delegatingMode(g)) && (live || item.at >= (g.delegating?.at ?? 0))) continue;
     if (!book.add(item)) continue;
     touched.add(item.id);
     if (live) addDelegationCard(item);
@@ -13625,7 +13726,7 @@ function delegationBatches(book: DelegationBook): Array<{ items: Handoff[]; stat
 
 const DELEGATION_STATUS: Record<DelegationView["status"], string> = {
   proposed: "waiting for someone to agree", assigned: "under way", stopped: "stopped by an objection",
-  open: "handed back — open for someone else", done: "done", replaced: "replaced by a newer one", lapsed: "another version of this stands",
+  open: "handed back — open for someone else", refused: "the group voted no", done: "done", replaced: "replaced by a newer one", lapsed: "another version of this stands",
 };
 
 /** Cards showing who an item can be passed to. */
@@ -13646,8 +13747,11 @@ function buildDelegationCard(v: DelegationView): HTMLElement {
     `${personName(s.by)}${s.relayed ? " (passed on by others)" : ""}`).join(", ");
   line(`👉 ${headline(item)}`, "estimate-q");
   const group = item.group ? groupStore.get(item.group)?.name : undefined;
-  line(`${DELEGATION_STATUS[v.status]}${group ? ` · ${group}` : ""}`);
-  line(`proposed by ${personName(item.by)}${v.seconds.length ? ` · agreed by ${names(v.seconds)}` : ""}`);
+  const status = v.vote?.open && v.status !== "done" && v.status !== "replaced"
+    ? v.status === "proposed" ? "waiting for the group's vote" : `${DELEGATION_STATUS[v.status]}; the group is voting on it`
+    : v.status === "proposed" && item.mode === "vote" ? "waiting for a group vote" : DELEGATION_STATUS[v.status];
+  line(`${status}${group ? ` · ${group}` : ""}`);
+  line(`proposed by ${personName(item.by)}${v.seconds.length ? ` · agreed by ${names(v.seconds)}` : ""}${v.vote?.answers.at(-1)?.yes ? " · the group voted yes" : ""}`);
   if (item.options) line(`choices: ${item.options.join(" · ")}`);
   if (v.status === "assigned" && !v.accepted) line(`${personName(item.who)} ${item.who.anchor === dyncapState?.anchor ? "haven't" : "hasn't"} said yes yet`);
   for (const o of v.objections) line(`${names([o])} objected${o.text ? `: ${o.text}` : ""}`);
@@ -13686,6 +13790,7 @@ function buildDelegationCard(v: DelegationView): HTMLElement {
     if (a === "done" && !item.options) button(item.kind === "decision" ? "Decide" : "Done", item.kind === "decision" ? "Your answer becomes the decision" : "Say it is finished", () => sayDelegation(item, "done", typed(), say));
     if (a === "objection") button("Object", "Stops it until you withdraw the objection or someone changes the proposal", () => sayDelegation(item, "objection", typed(), say));
     if (a === "withdraw") button("Withdraw my objection", "It goes back to where it was", () => sayDelegation(item, "objection", "", say, false));
+    if (a === "vote") button(v.vote?.answers.length || (v.vote && item.mode === "vote") ? "Vote again" : "Put it to a vote", "The group's vote settles it, objections included", () => openDelegationVote(item));
     if (a === "decline") button(v.accepted ? "Hand it back" : "No thanks", "Leaves it open for someone else", () => sayDelegation(item, "decline", typed(), say));
     if (a === "pass") button("Pass it on", "Ask someone else to do it. It stays yours until they, or another person, agree", () => {
       if (!passingOn.delete(item.id)) passingOn.add(item.id);
@@ -13789,7 +13894,7 @@ function renderDelegations(): void {
     const li = document.createElement("li");
     li.className = "row-item list-row";
     const label = document.createElement("span");
-    const mark = { proposed: "○", assigned: "●", stopped: "⏸", open: "↩", done: "✓", replaced: "→", lapsed: "→" }[v.status];
+    const mark = { proposed: "○", assigned: "●", stopped: "⏸", open: "↩", refused: "✗", done: "✓", replaced: "→", lapsed: "→" }[v.status];
     label.textContent = `${mark} ${headline(v.item)}`;
     label.style.cursor = "pointer";
     label.style.flex = "1";
@@ -13813,9 +13918,9 @@ function showDelegation(item: Handoff): void {
   addDelegationCard(item);
 }
 
-const DELEGATE_VERBS: Record<string, Verb | "withdraw" | "take" | "pass"> = {
+const DELEGATE_VERBS: Record<string, Exclude<Action, "change">> = {
   second: "second", agree: "second", object: "objection", withdraw: "withdraw",
-  accept: "accept", decline: "decline", done: "done", take: "take", pass: "pass",
+  accept: "accept", decline: "decline", done: "done", take: "take", pass: "pass", vote: "vote",
 };
 
 function handleDelegate(arg: string, sys: (t: string) => void): void {
@@ -13847,7 +13952,7 @@ function handleDelegate(arg: string, sys: (t: string) => void): void {
   if (!verb) { proposeDelegation(arg, sys); return; }
   const named = byId(restWords[0]);
   const text = (named ? restWords.slice(1) : restWords).join(" ");
-  const can = book.openList(me).filter((v) => inDelegation(v.item.group, me) && actionsFor(v, me).includes(verb));
+  const can = [...book.items.keys()].map((id) => book.view(id)!).filter((v) => inDelegation(v.item.group, me) && actionsFor(v, me).includes(verb));
   const hits = named ? can.filter((v) => v.item.id === named.id) : can;
   if (hits.length !== 1) {
     sys(hits.length ? "which one? Add its id:" : named ? "you can't do that to this one now" : "there is nothing here for you to do that to");
@@ -13856,6 +13961,7 @@ function handleDelegate(arg: string, sys: (t: string) => void): void {
   }
   const item = hits[0].item;
   if (verb === "take") takeDelegation(item, sys);
+  else if (verb === "vote") { openDelegationVote(item); sys(`the group is voting on it: ${headline(item)}`); }
   else if (verb === "pass") { if (text) passDelegation(item, text, sys); else sys("to whom? /delegate pass [id] <name>"); }
   else if (verb === "withdraw") sayDelegation(item, "objection", "", sys, false);
   else sayDelegation(item, verb, text, sys);
@@ -14594,7 +14700,7 @@ function closePoll(poll: Poll): Poll {
   const countedBy = currentCountedBy(current);
   const linkedBallots = closingLinkedBallots(current, weights);
   dispatchPoll({
-    type: "close", source: "local", pollId: current.id, actor: myPeerId(),
+    type: "close", source: "local", pollId: current.id, actor: myPeerId(), closedAt: Date.now(),
     ...(weights !== undefined ? { groupWeights: weights } : {}),
     ...(weights !== undefined && countedBy ? { countedBy } : {}),
     ...(Object.keys(linkedBallots).length ? { linkedBallots } : {}),
@@ -14702,6 +14808,8 @@ function removePollLocal(poll: Poll): void {
 // can't re-sync back); anyone else removes it from their own view only. Either
 // way it is tombstoned locally so a peer's sync can't heal it back here.
 function forgetPoll(poll: Poll): void {
+  const settled = settledBy(poll);
+  if (settled) { addMessage("", `this vote settled “${headline(settled)}”, so it stays as long as that does`, "system"); return; }
   const mine = poll.creator === myPeerId();
   markRetracted("poll", poll.id);
   removePollLocal(poll);
@@ -16229,6 +16337,16 @@ function govSetRuleChange(g: Group, mode: RuleChangeMode, byIssue?: string): voi
   saveGroups(); renderGroups(); refreshGroupCard(g);
   signedBroadcast({ kind: "group-meta", groupId: g.id, ruleChange: g.ruleChange });
 }
+/** How handing over a task or decision starts in this group. */
+function govSetDelegating(g: Group, mode: DelegationMode, byIssue?: string): void {
+  g.delegating = { mode, at: Date.now(), ...(byIssue ? { byIssue } : {}) };
+  saveGroups(); renderGroups(); refreshGroupCard(g);
+  signedBroadcast({ kind: "group-meta", groupId: g.id, delegating: g.delegating });
+}
+function delegatingText(g: Group): string {
+  return { go: "handing over a task or decision starts at once", second: "one other member agrees before a task or decision is handed over",
+    vote: "the group votes before a task or decision is handed over" }[delegatingMode(g)];
+}
 function ruleChangeText(mode: RuleChangeMode): string {
   return mode === "vote" ? "only a group vote changes how votes count" : "an admin records how votes count, or a group vote decides it";
 }
@@ -16310,6 +16428,10 @@ function applyRuleVote(poll: Poll): void {
     if (voteWeightRule(g).rule === value && voteWeightRule(g).decided) return;
     govSetVoteWeights(g, value as VoteWeightRule, issue.id);
     addMessage("", `🏛 ${g.name}: the group voted — votes now count ${voteRuleText(value as VoteWeightRule)}`, "system");
+  } else if (kind === "delegating") {
+    if (delegatingMode(g) === value) return;
+    govSetDelegating(g, value as DelegationMode, issue.id);
+    addMessage("", `🏛 ${g.name}: the group voted — ${delegatingText(g)}`, "system");
   } else {
     if (ruleChangeMode(g) === value) return;
     govSetRuleChange(g, value as RuleChangeMode, issue.id);
@@ -16357,7 +16479,7 @@ function reconcileGroups(peerId: string, anchor?: string): boolean {
     const oldKey = Object.keys(g.members).find((k) => g.members[k].anchor === anchor);
     if (oldKey && (!g.members[oldKey].roomKey || activeRoom.groupPeerKeys.get(peerId) === g.members[oldKey].roomKey)) { rekeyMember(g, oldKey, peerId); g.members[peerId].anchor = anchor; changed = true; }
   }
-  if (changed) { saveGroups(); renderGroups(); }
+  if (changed) { saveGroups(); renderGroups(); retryHeldDelegations(); }
   return changed;
 }
 
@@ -16376,12 +16498,13 @@ function issueExtras(r: Record<string, unknown>): Partial<Issue> {
   const a = r.askedBy as Record<string, unknown> | undefined;
   return {
     ...(r.membersOnly === true ? { membersOnly: true as const } : {}),
+    ...(typeof r.delegation === "string" && /^[0-9a-f]{32}$/.test(r.delegation) ? { delegation: r.delegation } : {}),
     ...(a && typeof a.group === "string" && typeof a.groupName === "string" && typeof a.issueId === "string"
       ? { askedBy: { group: a.group, groupName: a.groupName.slice(0, 128), issueId: a.issueId } } : {}),
   };
 }
 function govNewIssue(g: Group, title: string, rule?: RuleIssueKind, subject?: RatedSubject, ratingMethod?: RatingMethod, extra: Partial<Issue> = {}): Issue {
-  const iid = issueId(title);
+  const iid = extra.id ?? issueId(title);
   let iss = g.issues.find((i) => i.id === iid);
   if (!iss) {
     iss = { id: iid, title, by: govLabel(), at: Date.now(), status: "open", ...(rule ? { rule } : {}), ...(subject ? { subject } : {}), ...(ratingMethod ? { ratingMethod } : {}),
@@ -16552,7 +16675,7 @@ function buildGroupCard(g: Group): HTMLElement {
     const vr = voteWeightRule(g);
     const vn = document.createElement("div"); vn.className = "poll-you";
     const mode = ruleChangeMode(g);
-    vn.textContent = `votes count ${voteRuleSummary(g)} · ${ruleChangeText(mode)} · non-members see: ${opennessText(opennessOf(g))}`;
+    vn.textContent = `votes count ${voteRuleSummary(g)} · ${ruleChangeText(mode)} · ${delegatingText(g)} · non-members see: ${opennessText(opennessOf(g))}`;
     card.appendChild(vn);
     const links = connectionsText(g);
     if (links) { const ln = document.createElement("div"); ln.className = "poll-you"; ln.textContent = links; card.appendChild(ln); }
@@ -16803,11 +16926,12 @@ function refreshIssueCard(g: Group, issue: Issue): void {
 function refreshIssueCardsForPoll(pollId: string): void {
   for (const g of groupStore.values())
     for (const issue of g.issues)
-      if (issue.pollId === pollId) refreshIssueCard(g, issue);
+      if (issue.pollId === pollId) { refreshIssueCard(g, issue); if (issue.delegation) delegationVoteChanged(issue.delegation); }
 }
 
 // Add a persistent issue-card marker to the transcript (one per issue).
 function addIssueCard(g: Group, issue: Issue): void {
+  if (issue.delegation) return;   // the item's own card and the poll say it all
   if (activeRoom.chatLog.some((l) => l.groupId === g.id && l.issueId === issue.id)) { refreshIssueCard(g, issue); return; }
   const line: ChatLine = { from: g.creator, text: issue.title, kind: "peer", groupId: g.id, issueId: issue.id };
   activeRoom.chatLog.push(line);
@@ -16864,6 +16988,7 @@ function renderDelegationSummary(): void {
 }
 
 function renderGroups(): void {
+  renderDelegations();   // who may act, and any vote on an item, come from the group
   if (!isUiActive() || !govListEl || !govCountEl) return;
   refreshSuccessPanel();
   govCountEl.textContent = String(groupStore.size);

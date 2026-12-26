@@ -148,10 +148,77 @@ await runner.test("an item other versions depend on isn't dropped", () => {
   assertEqual(b.remove(lone.id), true);
 });
 
-await runner.test("go starts at once, but one person can't choose it for a group", () => {
+await runner.test("go starts at once; a vote needs a group", () => {
   const t = make({ mode: "go" });
   assertEqual(bookOf([t]).view(t.id).status, "assigned");
-  assertEqual(make({ mode: "go", group: "g1" }), null);
+  assertEqual(make({ mode: "vote" }), null);
+  assert(D.looser("go", "second") && D.looser("second", "vote") && !D.looser("vote", "vote"));
+});
+
+await runner.test("where the group votes, only its yes assigns, and its no refuses", () => {
+  const t = make({ mode: "vote", group: "g1" }), b = bookOf([t], [say(t, "second", bo, 110)]);
+  assertEqual(b.view(t.id).status, "proposed", "a second is not enough");
+  assert(!D.actionsFor(b.view(t.id), bo.anchor).includes("second"));
+  b.votes = () => ({ open: false, answers: [{ yes: true, at: 120 }] });
+  assertEqual(b.view(t.id).status, "assigned");
+  b.votes = () => ({ open: false, answers: [{ yes: false, at: 120 }] });
+  assertEqual(b.view(t.id).status, "refused");
+});
+
+await runner.test("a group vote settles an objection, either way", () => {
+  const t = make({ group: "g1" }), b = bookOf([t], [say(t, "second", ana, 110), say(t, "objection", bo, 115)]);
+  assert(D.actionsFor(b.view(t.id), bo.anchor).includes("vote"));
+  b.votes = () => ({ open: true, answers: [] });
+  assertEqual(b.view(t.id).status, "stopped", "an open vote changes nothing yet");
+  b.votes = () => ({ open: false, answers: [{ yes: true, at: 120 }] });
+  assertEqual(b.view(t.id).status, "assigned");
+  b.votes = () => ({ open: false, answers: [{ yes: false, at: 120 }] });
+  assertEqual(b.view(t.id).status, "refused");
+  const d = bookOf([t], [say(t, "second", ana, 110), say(t, "done", ana, 112)]);
+  d.votes = b.votes;
+  assertEqual(d.view(t.id).status, "done", "a later no doesn't undo finished work");
+});
+
+const yes = (at) => ({ yes: true, at }), no = (at) => ({ yes: false, at });
+const voted = (item, statements, ...answers) => { const b = bookOf([item], statements); b.votes = () => ({ open: false, answers }); return b; };
+
+await runner.test("needing a vote: work finished under the group's yes stands when the group later says no", () => {
+  const t = make({ mode: "vote", group: "g1" }), done = say(t, "done", ana, 130);
+  const v = voted(t, [done], yes(120), no(140)).view(t.id);
+  assertEqual([v.status, v.done?.at, v.vote.answers.length], ["done", 130, 2]);
+  assertEqual(voted(t, [], yes(120), no(140)).view(t.id).status, "refused", "unfinished, the later no counts");
+  assertEqual(voted(t, [done], yes(120), no(125)).view(t.id).status, "refused", "the no came before the finish");
+  assertEqual(voted(t, [done], yes(120), no(130)).view(t.id).status, "refused", "at the same moment, the no counts");
+  assertEqual(voted(t, [done]).view(t.id).status, "proposed", "never agreed, so not finished");
+  assertEqual(voted(t, [done], no(120)).view(t.id).status, "refused");
+  assertEqual(voted(t, [done], yes(120), no(125), yes(140), no(150)).view(t.id).status, "done", "the second yes let the finish stand");
+  assertEqual(voted(t, [say(t, "done", ana, 110)], yes(120), no(140)).view(t.id).status, "done", "said early, it counts from the yes");
+  const s = make({ group: "g1" });
+  assertEqual(voted(s, [say(s, "second", bo, 110), say(s, "done", ana, 130)], yes(120), no(140), no(150)).view(s.id).status, "done");
+});
+
+await runner.test("finished under a vote, it still stands against a version agreed later, and after a reload", () => {
+  const t = make({ mode: "vote", group: "g1" }), n = make({ mode: "vote", group: "g1", who: bo, by: ana, at: 121, from: t.id });
+  const votes = (i) => ({ open: false, answers: i.id === t.id ? [yes(120), no(140)] : [yes(150)] });
+  for (const said of [[say(t, "done", ana, 130)], []]) {
+    const b = bookOf([t, n], said), again = D.DelegationBook.from(JSON.parse(JSON.stringify(b)));
+    for (const book of [b, again]) {
+      book.votes = votes;
+      assertEqual([t, n].map((i) => book.view(i.id).status), said.length ? ["done", "lapsed"] : ["replaced", "assigned"]);
+    }
+  }
+});
+
+await runner.test("a vote counts from when it closed; a tie or an empty one changes nothing", () => {
+  const vote = (closedAt, ...winners) => ({ open: false, closedAt, winners });
+  assertEqual(D.groupVoteFrom([]), undefined);
+  assertEqual(D.groupVoteFrom([vote(140, "No"), vote(120, "Yes"), vote(150, "Yes", "No"), vote(160), { open: true, closedAt: 1, winners: [] }]),
+    { open: true, answers: [yes(120), no(140)] });
+  const t = make({ mode: "vote", group: "g1" }), b = bookOf([t]);
+  b.votes = () => D.groupVoteFrom([vote(120, "Yes", "No")]);
+  assertEqual(b.view(t.id).status, "proposed");
+  b.votes = () => D.groupVoteFrom([vote(120, "Yes"), vote(130)]);
+  assertEqual(b.view(t.id).status, "assigned", "an empty vote doesn't take back the yes");
 });
 
 await runner.test("an item can't be altered on the way", () => {
@@ -180,6 +247,15 @@ await runner.test("plain sentences", () => {
   assertEqual(D.parseRequest("in Garden: me to bring chairs"), { who: "me", kind: "task", what: "bring chairs", group: "Garden" });
   assertEqual(D.parseRequest("me to bring chairs --go").go, true);
   assertEqual(D.parseRequest("book the hall"), null);
+});
+
+await runner.test("a group's no to the version that stands lets the next one stand", () => {
+  const G = { group: "g1" };
+  const t = make(G), x = make({ ...G, who: bo, by: ana, at: 120, from: t.id }), y = make({ ...G, who: jim, by: ana, at: 121, from: t.id });
+  const b = bookOf([t, x, y], [say(t, "second", bo, 110), say(x, "second", bo, 130), say(y, "second", jim, 131)]);
+  assertEqual([t, x, y].map((i) => b.view(i.id).status), ["replaced", "assigned", "lapsed"]);
+  b.votes = (i) => (i.id === x.id ? { open: false, answers: [{ yes: false, at: 140 }] } : undefined);
+  assertEqual([t, x, y].map((i) => b.view(i.id).status), ["replaced", "lapsed", "assigned"]);
 });
 
 runner.summary();

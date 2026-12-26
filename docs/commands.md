@@ -122,7 +122,8 @@ early votes don't steer later ones; it hides them on screen only, and every brow
 the ballots in the clear (for ballots nobody can read, see [secret-ballots.md](secret-ballots.md)). `/estimate` adds a
 whale-resistant **median** group estimate (`new <q>` · `<number>` · `status` · `close`).
 `/delegate Ana to book the hall` hands someone a task, and `/delegate Ana decides the hall | Oak Room, Library`
-a decision: it is theirs once one other person agrees, and an objection stops it ([delegation.md](delegation.md)).
+a decision: it is theirs once one other person agrees, and an objection stops it. A group can make its
+delegations start at once or need a vote (`/gov delegating go|second|vote`) ([delegation.md](delegation.md)).
 That is separate from `/gov delegate`, which moves only your own vote.
 See [Group_Decisions.md](../Group_Decisions.md) for the full family of decision processes the
 interface supports.

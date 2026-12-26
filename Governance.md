@@ -83,6 +83,10 @@ the closer records its single winner as `voteWeights` or `Group.ruleChange =
 copy of that closed vote, counted with the group's weights, has that winner
 (`mayChangeRule`). A tie or a vote with no ballots changes nothing.
 
+**How the group hands work over** is set the same way: **`/gov delegating go|second|vote`** (`Group.delegating`,
+default `second`). With `vote`, each `/delegate` in the group opens a Yes/No group vote and is assigned
+when it closes on Yes. See [docs/delegation.md](docs/delegation.md).
+
 **Ask the group to rate something** (#484 step 5): **`/gov rate <person|file|group|@lemma>`**,
 or *Ask <group> to rate this* in the ☆ dialog, opens a group vote with fixed options (1 to 5
 stars, `RATING_OPTIONS`). Any member may ask. While it is open its running figure is shown as

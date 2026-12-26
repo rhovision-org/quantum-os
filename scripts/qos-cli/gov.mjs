@@ -121,6 +121,7 @@ export function normalizeGroup(g) {
     delegations: g.delegations ?? {}, issues: g.issues ?? [],
     ...(g.voteWeights ? { voteWeights: g.voteWeights } : {}),
     ...(g.ruleChange ? { ruleChange: g.ruleChange } : {}),
+    ...(g.delegating ? { delegating: g.delegating } : {}),
     ...(g.openness ? { openness: g.openness } : {}),
     ...(g.links ? { links: g.links } : {}),
     ...(g.outside ? { outside: g.outside } : {}),
