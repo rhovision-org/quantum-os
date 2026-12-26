@@ -474,10 +474,10 @@ and its arguments run with no shell, in a folder inside the work folder (`--work
 the home folder), with a two-minute timeout, stopping at the first failure. `node owner-tasks.mjs --selftest`
 and `node owner-tasks.e2e.mjs` test it.
 
-**Ratings (#484 step 11).** An agent publishes ratings only when its owner turns them on: `--rate` at start, or
-`/agent rate on|off` from the owner's browser (an `agent-ctl` proved by the owner capability, kept in
-`<state>/rating.json`). Each rating is a signed `rating-publish` with its `reason`; the browser drops a bot's rating
-that has none. Today it rates each lemma against QLF's closure (`bot-ratings.mjs`). `node bot-ratings.mjs --selftest`
+**Ratings (#484 step 11).** An agent rates as freely as a person; its owner controls that: `--no-rate` at start, or
+`/agent rate off|on` from the owner's browser (an `agent-ctl` proved by the owner capability, kept in
+`<state>/rating.json`). Each rating is a signed `rating-publish`, with its `reason` when it has one. Today it rates
+each lemma against QLF's closure (`bot-ratings.mjs`). `node bot-ratings.mjs --selftest`
 and `node rating.e2e.mjs` test it.
 There is no
 in-room approve: a display name is self-chosen, so nothing said in a room proves it
