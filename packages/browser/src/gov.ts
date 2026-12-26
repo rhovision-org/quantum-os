@@ -23,7 +23,7 @@ export type IssueStatus = "open" | "closed";
 // delegations and ratings mirrored on chain publishes theirs here — self-signed
 // and self-asserted, like `anchor`. Without it a delegation cannot be pushed,
 // because the delegate would have no on-chain name to point at.
-import { isWait, DAY, type DelegationMode, type Start } from "./delegation.js";
+import type { DelegationMode, Start } from "./delegation.js";
 import type { MembershipLog } from "./group-membership.js";
 
 export interface Member {
@@ -443,6 +443,11 @@ export function isVoteWeights(v: unknown): v is VoteWeights {
 export type RuleChangeMode = "admin" | "vote";
 export interface RuleChange { mode: RuleChangeMode; at: number; byIssue?: string }
 export type RuleIssueKind = "weights" | "change" | "delegating";
+
+/** How long a "wait" delegation waits when nobody says. Here, not in delegation.ts, so this file imports nothing at run time. */
+export const DAY = 86_400_000;
+/** A minute to 30 days. */
+export const isWait = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 60_000 && (v as number) <= 30 * DAY;
 
 /** How tasks and decisions handed to someone start in this group (#484, docs/delegation.md). */
 export interface Delegating { mode: DelegationMode; at: number; byIssue?: string;

@@ -8,6 +8,8 @@
 
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { DAY, isWait } from "./gov.js";
+export { DAY, isWait };
 
 export type DelegationKind = "task" | "decision";
 /** go: assigned at once. second: when another person agrees. wait: then a set time also passes with no objection. vote: when the group votes for it. */
@@ -20,10 +22,6 @@ export const looser = (a: Start, than: Start): boolean =>
   STRICT[a.mode] - STRICT[than.mode] < 0 || (a.mode === "wait" && than.mode === "wait" && (a.wait ?? 0) < (than.wait ?? 0));
 
 const UNIT = { m: 60_000, h: 3_600_000, d: 86_400_000 };
-/** How long "wait" is when nobody says. */
-export const DAY = UNIT.d;
-/** A minute to 30 days. */
-export const isWait = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= UNIT.m && (v as number) <= 30 * DAY;
 /** "30m", "2h", "3d"; nothing said is a day. Null when it isn't a time we take. */
 export function parseWait(text: string): number | null {
   if (!text.trim()) return DAY;
