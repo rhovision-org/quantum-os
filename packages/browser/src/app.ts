@@ -3425,7 +3425,7 @@ function renderLemmas(): void {
       const hand = document.createElement("button");
       hand.className = "row-hand";
       hand.textContent = "👉";
-      hand.title = "Who will do this?";
+      hand.title = "Who will do this? Asks in the room, not in a group";
       hand.setAttribute("aria-label", `Who will do this? ${entry.text ?? name}`);
       hand.addEventListener("click", (e) => { e.stopPropagation(); fillDelegation(`to ${taskFromDecision(entry.text ?? name)}`); });
       li.appendChild(hand);
@@ -16922,7 +16922,7 @@ function buildIssueCard(g: Group, issue: Issue): HTMLElement {
     ctrls.appendChild(f);
     if (!issue.rule && !issue.subject && !issue.delegation) {
       const d = document.createElement("button"); d.className = "poll-ctlbtn"; d.textContent = "Let someone decide";
-      d.title = "Name one person to decide it, instead of voting";
+      d.title = "Ask one person to decide it. The issue stays open, and the group can still vote on it";
       d.addEventListener("click", () => fillDelegation(`decides ${plainWords(issue.title)}`, g));
       ctrls.appendChild(d);
     }

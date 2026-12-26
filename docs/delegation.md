@@ -88,7 +88,8 @@ The setting is fixed on each item when it is proposed and shown on its card. The
 
 - **A Delegate button** in the toolbar at every tier, which asks who and what. Typed: `/delegate Ana to book the hall`, `/delegate Ana decides the hall | Oak Room, Library`.
 - **On a closed vote or a recorded decision:** "Who will do this?" (👉 in the list of decisions) puts the request in the box with the wording filled in, so only the name is left to type. It isn't offered where there is nothing to carry out: a tie, a "No", or a vote on a group's rule, a rating or a hand-over.
-- **On an open issue:** "Let someone decide", so the group can hand it over instead of voting. The box is filled in the same way.
+- **On an open issue:** "Let someone decide", so the group can hand it over instead of voting. The box is filled in the same way. The issue itself stays open and can still be voted on.
+- **What these don't do.** They only fill in a request, which then follows the usual steps. The item isn't linked back to the vote, decision or issue it came from. From the list of decisions it is always the room's, even when a group made the decision; put `in <group>:` first to make it the group's.
 - **One card per item,** with the buttons that apply to you: Second, Object, Accept, Decline, Done.
 - **A list in the sidebar:** yours first, then what waits for a second, then what is stopped.
 
