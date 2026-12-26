@@ -33,6 +33,8 @@ A report also names any member whose signed vote this browser holds but the clos
 
 **What rests on the closer's word in version 1:** any vote its voter didn't sign, a linked group's ballot, and the weights when the group counts by trust or with assigned votes. Ratings and delegations aren't signed records yet, so those weights can't be recomputed.
 
+**Checked and reported stay apart.** Only a proved decision has a verified outcome. Otherwise the report gives the signed votes for each option, one each, which are checked, and separately the outcome and weights the closer reported, which are not.
+
 "Proved" is about the records shown. It does not mean the record is complete, that the closing was final, who a person is, or that they voted freely.
 
 ## Replay, migration and compromised keys
@@ -74,8 +76,8 @@ One signed ballot is 0.6 KB. The signaling server's frame cap is 256 KB, so a gr
 
 Membership records are signed under a scope that contains the room's capability. Someone outside the room can't check them without being given the capability, which would also let them in. So version 1 works for members who were away and people who join later, not for a group in another room. Checking from outside needs a membership record under a hashed scope, signed anew by the members, and is a later version. Step 12 (associations) needs it only for groups in different rooms.
 
-## To settle in review
+## Choices
 
-1. **Signing is each voter's choice.** A signed ballot is lasting proof of how someone voted, and anyone who has it can show it to others. Proposed: votes are signed by default, the card says so before you vote, and anyone can turn it off for themselves. An unsigned vote counts the same, and the report says how many were unsigned.
+1. **Signing is each voter's choice.** A signed ballot is lasting proof of how someone voted, and anyone who has it can show it to others. An unsigned vote counts the same, and the report says how many were unsigned. Aria's review asks that signing be off until the voter, told what it means, turns it on. *Not settled: Jim has the question.* No vote is signed before it is.
 2. **Openness still applies.** A question that isn't open to non-members would keep its bundle among the members, as `/gov release` does now. This is a rule the app follows, not something signatures enforce.
-3. **Order of work.** Proposed: sign questions, ballots and closings, with a "check this decision" button on the closed card; then signed ratings and delegations, so weights are proved too; then checking from another room.
+3. **Order of work.** Sign questions, ballots and closings, with a "check this decision" button on the closed card; then signed ratings and delegations, so weights are proved too; then checking from another room.

@@ -52,7 +52,7 @@ const status = (b, held, room = ROOM) => verifyDecision(room, structuredClone(b)
 test("someone who wasn't there recounts it from the records alone", () => {
   const { bundle } = decide(3, { 1: [YES], 2: [YES], 3: [NO] });
   const r = verifyDecision(ROOM, JSON.parse(JSON.stringify(bundle)));
-  assert.deepEqual([r.status, r.winners, r.signed, r.stated], ["proved", [YES], 3, []], JSON.stringify(r));
+  assert.deepEqual([r.status, r.verified, r.reported, r.signed, r.stated], ["proved", [YES], null, 3, []], JSON.stringify(r));
   assert(verifyNodeRecord(decisionScope(ROOM), bundle.close), "the Node verifier reads the same record");
 });
 
@@ -105,6 +105,10 @@ test("an unsigned vote still counts, and the report says what rests on the close
   assert.deepEqual([r.status, r.stated], ["partly", ["1 vote not signed by the voter"]]);
   const trust = verifyDecision(ROOM, { ...bundle, close: closing({ countedBy: "trust", weights: Object.fromEntries(bundle.ballots.map((b) => [b.author, 6])) }) });
   assert.deepEqual([trust.status, trust.stated], ["partly", ["how much each vote weighed"]]);
+  // Reported weights are context: the outcome they give is never called verified.
+  assert.equal(trust.verified, null);
+  assert.deepEqual([trust.reported.winners, Object.values(trust.reported.weights)], [[YES], [6, 6]]);
+  assert.deepEqual([trust.signedCounts[YES], trust.signedCounts[NO] ?? 0], [2, 0], "signed ballots are counted one each");
 });
 
 test("migration: an unknown version is refused, not read as this one", () => {
@@ -119,7 +123,7 @@ test("a compromised voter's key can't change a decision already closed; the clos
   const { bundle, ballot, closing } = decide(3, { 1: [YES], 2: [YES], 3: [NO] });
   const forged = ballot(2, [NO], 99);
   assert.equal(status({ ...bundle, ballots: [...bundle.ballots, forged] }), "proved", "the closing pins the ballots");
-  assert.deepEqual(verifyDecision(ROOM, bundle, { ballots: [forged] }).winners, [YES]);
+  assert.deepEqual(verifyDecision(ROOM, bundle, { ballots: [forged] }).verified, [YES]);
   const list = [bundle.ballots[0], forged, bundle.ballots[2]];
   const rewritten = { ...bundle, ballots: list, close: closing({ winners: [NO] }, list) };
   assert.equal(status(rewritten, { closes: [bundle.close] }), "contested");

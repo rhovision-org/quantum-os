@@ -6,7 +6,7 @@
 
 import { groupFromRoot, membershipScope, mergeMembershipSnapshot, type MembershipLog } from "./group-membership.js";
 import type { Member } from "./gov.js";
-import { isCountedBy, optionId, tally, type CountedBy, type Poll, type PollMethod } from "./polls.js";
+import { isCountedBy, liveCounts, optionId, tally, type CountedBy, type Poll, type PollMethod } from "./polls.js";
 import { digest, roomSigner, verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
 
 export const DECISION_VERSION = 1;
@@ -36,10 +36,15 @@ export interface DecisionBundle {
 
 /** `proved`: every part was recomputed from signed records. `partly`: it
  *  recounts, but `stated` lists what rests on the closer's word. `contested`:
- *  signed records held here disagree with it. `invalid`: it does not check. */
+ *  signed records held here disagree with it. `invalid`: it does not check.
+ *  `verified` is the outcome only when proved; otherwise the closer's outcome
+ *  and weights are in `reported`, which is context and never evidence.
+ *  `signedCounts` is each option's signed ballots, one each, always checked. */
 export type DecisionReport =
   | { status: "invalid"; reason: string }
-  | { status: "proved" | "partly" | "contested"; winners: string[]; signed: number;
+  | { status: "proved" | "partly" | "contested"; verified: string[] | null;
+      reported: { winners: string[]; weights: Record<string, number> } | null;
+      signed: number; signedCounts: Record<string, number>;
       stated: string[]; conflicts: string[]; uncounted: string[] };
 
 /** Binds records to one room without carrying the room's capability. */
@@ -133,7 +138,9 @@ export function verifyDecision(room: string, bundle: DecisionBundle,
   }
   if (!same(Object.keys(ballots), Object.keys(c.weights))) return invalid("the weights don't match the voters");
   if (c.countedBy === "democratic" && Object.values(c.weights).some((w) => w !== 1)) return invalid("it says one vote each, but the weights differ");
-  const recount = tally({ method: q.method, options: c.options.map((o) => ({ ...o, by: "", at: 0 })), ballots } as unknown as Poll, c.weights);
+  const pollOf = (votes: Record<string, string[]>) =>
+    ({ method: q.method, options: c.options.map((o) => ({ ...o, by: "", at: 0 })), ballots: votes }) as unknown as Poll;
+  const recount = tally(pollOf(ballots), c.weights);
   if (!same(recount.winners, c.winners)) return invalid("the votes don't add up to the stated result");
 
   const stated: string[] = [];
@@ -153,6 +160,9 @@ export function verifyDecision(room: string, bundle: DecisionBundle,
     if (mine && b.data.seq === mine.seq && !same(b.data.choices, mine.choices)) conflicts.push(`${b.author} signed two different votes at once`);
     else if (!mine || b.data.seq > mine.seq) uncounted.push(b.author);
   }
-  return { status: conflicts.length ? "contested" : stated.length ? "partly" : "proved",
-    winners: [...c.winners], signed: counted.size, stated, conflicts, uncounted: [...new Set(uncounted)].sort() };
+  const status = conflicts.length ? "contested" : stated.length ? "partly" : "proved";
+  const signedBallots = Object.fromEntries([...counted].map(([k, d]) => [k, d.choices]));
+  return { status, verified: status === "proved" ? [...c.winners] : null,
+    reported: status === "proved" ? null : { winners: [...c.winners], weights: { ...c.weights } },
+    signed: counted.size, signedCounts: liveCounts(pollOf(signedBallots)), stated, conflicts, uncounted: [...new Set(uncounted)].sort() };
 }
