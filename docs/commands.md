@@ -153,7 +153,7 @@ capability-scoped groups, issues, and **liquid democracy** (`/gov delegate` — 
 transitive, revocable) with a deterministic joiner-local tally. It extends to **liquid
 *trust***: `/gov trust <member> <0–5>` confers a trust level *strictly below your own* in
 an admin-rooted hierarchy (vote weight = `1 + level`, only in a group that records
-`/gov weights trust`; a rating alone never changes the count, and `/gov weights by vote` lets only a group vote change that rule; `/gov rate <target> [rms|median|max]` asks the group to rate something, worked out once its vote closes by the root mean square unless the asker picks the median or the highest rating), and `/gov censure` makes vouching a
+`/gov weights trust`; a rating alone never changes the count, and `/gov weights by vote` lets only a group vote change that rule; `/gov outside on`, `/gov delegate <connected group> [on <issue>] [for <days>]`, `/gov ask <issue> to <group>` and `/gov answer <question>` delegate a vote outside the group, returned as one linked ballot; `/gov connect <group>` and `/gov release <issue> to <group>` connect two groups (both sides agree) and send one decided question to the other, after a preview; `/gov openness <while> [once]` sets how much non-members are shown (open by default; on screen only, and a chain push leaves out questions that weren't fully open); `/gov rate <target> [rms|median|max]` asks the group to rate something, worked out once its vote closes by the root mean square unless the asker picks the median or the highest rating), and `/gov censure` makes vouching a
 **stake** — a ⅔ quorum of eligible peers (even over an admin) discredits a member who holds
 undeserved trust and *slashes everyone who vouched for them*. By default, and with no ratings,
 it is exactly one-person-one-vote. See [Governance.md](../Governance.md), and [Room_Best_Practices.md](../Room_Best_Practices.md)
@@ -748,6 +748,16 @@ already gave with `/gov trust` come in by identity.
 | `/rate withdraw <target>` | Take a published rating back (`rating-withdraw`, honoured only from you). |
 | `/rate clear <target>` | Clear your rating; one you published here is withdrawn too. |
 | `/rate list` | Everything you rated, with your view of each. |
+
+**Bots that rate** (#484 step 11). A room agent publishes ratings only when its
+owner turns it on (`/agent rate on [agent]` from the owner's browser, or the
+agent's `--rate` flag; `/agent rate off` stops it), and every rating it sends
+carries its reason; a bot's rating with no reason is not heard. Today an agent
+rates each lemma against QLF's closure: 5 if it closes pairwise, 2 if it passes
+only the room's aggregate check, 1 if it doesn't close, each with the signed
+action. It counts in your view like anyone's, only as far as you trust the bot,
+and the reason shows in `/rate why`. `scripts/qos-cli/bot-ratings.mjs`,
+`rating.e2e.mjs`.
 
 The ☆ beside a person in the roster or a file in the library opens the same
 choices, at every Experience. `src/trust-view.ts`, `test/state/trust-view.test.mjs`.

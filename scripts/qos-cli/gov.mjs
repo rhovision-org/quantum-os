@@ -121,5 +121,12 @@ export function normalizeGroup(g) {
     delegations: g.delegations ?? {}, issues: g.issues ?? [],
     ...(g.voteWeights ? { voteWeights: g.voteWeights } : {}),
     ...(g.ruleChange ? { ruleChange: g.ruleChange } : {}),
+    ...(g.openness ? { openness: g.openness } : {}),
+    ...(g.links ? { links: g.links } : {}),
+    ...(g.outside ? { outside: g.outside } : {}),
+    ...(g.outsideDelegations ? { outsideDelegations: g.outsideDelegations } : {}),
+    ...(g.asked ? { asked: g.asked } : {}),
+    ...(g.groupRatings ? { groupRatings: g.groupRatings } : {}),
+    ...(g.received ? { received: g.received } : {}),
   };
 }

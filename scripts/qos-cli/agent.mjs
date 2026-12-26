@@ -33,6 +33,7 @@ import { generateCapability, validateCapability, parseTwists,
          achievesZfa, achievesZfaPairwise, signedAction, CENSUS_ADMITTED } from "./zfa.mjs";
 import { newDynCapState, signEnvelope, serializeState, deserializeState } from "./dyncap.mjs";
 import { makeAdvisor } from "./facilitator-advisor.mjs";
+import { lemmaRating, RatingSwitch, ratingEnvelope } from "./bot-ratings.mjs";
 import { loadProvider } from "./ai-providers/index.mjs";
 import { loadSkill, listSkills, standardSkills } from "./skills.mjs";
 import { answerFromKnowledge, VOLUNTARY_CHARTER_NOTICE } from "./facilitator-faq.mjs";
@@ -55,8 +56,8 @@ const DEFAULT_SIGNAL = "wss://quantum-os-signaling.onrender.com";
 // "name" is always signed. When this agent carries the room's memory
 // (--persist), the state it re-serves must be signed too or receiving peers
 // will not trust it — see MEMORY_SIGNED_KINDS in room-memory.mjs.
-const SIGNED_KINDS = new Set(["name", "sync-chat"]);
-const PERSIST_SIGNED_KINDS = new Set(["name", "sync-chat", ...MEMORY_SIGNED_KINDS]);
+const SIGNED_KINDS = new Set(["name", "sync-chat", "rating-publish"]);
+const PERSIST_SIGNED_KINDS = new Set(["name", "sync-chat", "rating-publish", ...MEMORY_SIGNED_KINDS]);
 
 const USAGE = `qos agent — measured, trust-governable room-agent daemon
 
@@ -79,6 +80,9 @@ Options:
   --cmd <c>          With --role person: the command it answers to.
   --signal <url>     Signaling server (default: ${DEFAULT_SIGNAL}).
   --state <dir>      State directory (default: ./.qos-agent).
+  --rate             Publish ratings, each with its reason (#484 step 11): today,
+                     each lemma checked against QLF's closure. Off unless the
+                     owner turns it on, here or with /agent rate on.
   --persist [dir]    Carry the room's memory: persist lemmas/currencies/series/
                      gov/transcript and re-serve them to every joiner, the duty
                      qos-daemon.mjs performs standalone. Costs one fewer peer
@@ -167,6 +171,7 @@ export function parseArgs(argv) {
     else if (x === "--signal") a.signal = argv[++i];
     else if (x === "--state") a.state = argv[++i];
     else if (x === "--persist") a.persist = argv[++i] ?? "";
+    else if (x === "--rate") a.rate = true;
     else if (x === "--budget") a.budget = Number(argv[++i]);
     else if (x === "--silent-min") a.silentMin = Number(argv[++i]);
     else if (x === "--quiet") a.quiet = true;
@@ -1325,6 +1330,25 @@ export async function run(args) {
     return signQueue;
   }
 
+  // ---- ratings (#484 step 11): only when the owner turns them on, each with its reason ----
+  const ratingSwitch = new RatingSwitch(stateDir, !!args.rate);
+  const rated = new Set();             // subject ids already rated this run
+  function rateLemma(name, twists) {
+    if (!ratingSwitch.on || !name) return;
+    const r = lemmaRating(name, twists);
+    if (!r || rated.has(r.subject.id)) return;
+    rated.add(r.subject.id);
+    void signedBroadcastEnv(ratingEnvelope(r));
+  }
+  function signedBroadcastEnv(env) {
+    signQueue = signQueue.then(async () => {
+      const out = { ...env };
+      try { out.dyncap = await signEnvelope(dyncapState, roomId, env); saveIdentity(); } catch (e) { console.error(`${TAG} sign failed:`, e?.message ?? e); return; }
+      peer.broadcast(out);
+    }).catch((e) => console.error(`${TAG} send error:`, e?.message ?? e));
+    return signQueue;
+  }
+
   // Our identity announcement, signed ONCE and cached so re-announces are byte-
   // identical re-deliveries (the browser treats an identical anchor+seq+witness as
   // idempotent, so resending never advances the seq or forks the chain). The single
@@ -1461,6 +1485,7 @@ export async function run(args) {
       }
       case "lemma":
         if (typeof d.twists === "string") checkClaim(parseTwists(d.twists), `lemma @${String(d.name ?? "").slice(0, 40)}`);
+        if (typeof d.twists === "string") rateLemma(String(d.name ?? ""), d.twists);
         break;
       // governance ingestion → recompute the agent's own trust standing (self-throttle only)
       case "group-open":
@@ -1499,6 +1524,15 @@ export async function run(args) {
         // the owner capability: `/agent update` (git pull --ff-only, then
         // restart) or `/agent restart` (restart only: reloads the story).
         if (d.op === "update" || d.op === "restart") { peer.send(from, ownerRestart(d)); break; }
+        if (d.op === "rate") {
+          const reply = (ok, text) => ({ kind: "agent-ctl-reply", op: "rate", ok, text });
+          if (!forkHost?.hasOwner || !forkHost.isOwner(d.owner)) { peer.send(from, reply(false, "only this agent's owner can turn rating on or off")); break; }
+          if (typeof d.on === "boolean") ratingSwitch.set(d.on);
+          peer.send(from, reply(true, ratingSwitch.on
+            ? `rating is on: I publish a rating of each lemma, 1 to 5, with the reason (checked against QLF's closure). ${rated.size} so far.`
+            : "rating is off: I publish no ratings."));
+          break;
+        }
         if (d.op === "owner-task") { void ownerTasks.handle(d).then((out) => peer.send(from, out)); break; }
         // Private fork-owner commands and room-scoped role control proofs
         // have separate handlers and stores.
