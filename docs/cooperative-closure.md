@@ -11,6 +11,23 @@ It is plain JS with no imports, so the browser and the Node agents load the same
 there is no slash command and no agent wiring. The experiment that tests it has a frozen design
 and a harness; see [cooperative-closure-experiment.md](cooperative-closure-experiment.md).
 
+### Optional offline synthetic preview
+
+Run `node scripts/cooperative-closure-preview.mjs > /tmp/closure-preview.html` and
+open the generated HTML locally in a browser. The preview renders fixed synthetic
+certificate and lifecycle examples from the existing engine; it has no active scripts,
+room access, external requests, or user input. Its four indicators are separate from
+the overall lifecycle: missing evidence is not established, and rejected or superseded
+status remains visible despite earlier positive indicators. Synthetic observation and
+constructive-step examples are not evidence of real observations or actions.
+
+Run `node --test scripts/cooperative-closure-preview.test.mjs` to verify the fixed
+presentation. The PR qualification uses locked Playwright with sandboxed Chromium and
+checks all 12 scenarios, 48 indicators and 12 structured receipts offline.
+The preview preserves the source pin of its original engine/fixture qualification;
+it does not establish QLF CC4, evaluate the E-arm, or exercise a real room.
+It is not included in the ordinary application build.
+
 The target is **synthesis**: a question gets resolved that no participant, and no proper subset of
 them, could resolve. Consensus is not the target.
 
