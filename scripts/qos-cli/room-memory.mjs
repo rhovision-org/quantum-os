@@ -570,7 +570,7 @@ function applyEnvelope(from, d, silent = false) {
     }
     case "group-vote": {
       const g = groups.get(String(d.groupId ?? "")); if (!g || !g.members?.[from]) break;
-      const iss = (g.issues ?? []).find((x) => x.id === String(d.issueId ?? "")); if (iss) { iss.pollId = String(d.pollId ?? ""); iss.status = "open"; persistGroups(); } break;
+      const iss = (g.issues ?? []).find((x) => x.id === String(d.issueId ?? "")); if (iss && !(iss.delegation && iss.pollId)) { iss.pollId = String(d.pollId ?? ""); iss.status = "open"; persistGroups(); } break;
     }
     case "sync-gov": { let n = 0; for (const raw of d.groups || []) if (mergeGroup(raw)) n++; if (n) { persistGroups(); log(`+${n} group(s) via sync`); } break; }
     case "retract": {

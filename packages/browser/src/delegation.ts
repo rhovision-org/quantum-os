@@ -16,8 +16,21 @@ const STRICT: Record<DelegationMode, number> = { go: 0, second: 1, vote: 2 };
 /** Is `mode` easier to start than `than`? A group's setting is the loosest its items may be. */
 export const looser = (mode: DelegationMode, than: DelegationMode): boolean => STRICT[mode] < STRICT[than];
 
-/** What the group's votes on an item have said: whether one is running, and the latest answer. */
-export interface GroupVote { open: boolean; decided?: { yes: boolean; at: number } }
+/** One answer the group's vote gave, dated by when that vote closed. */
+export interface GroupAnswer { yes: boolean; at: number }
+
+/** The group's votes on an item: whether one is running, and every answer so far, oldest first. The last one counts now. */
+export interface GroupVote { open: boolean; answers: GroupAnswer[] }
+
+/** A tie or a vote nobody answered gives no answer, so it changes nothing. */
+export function groupVoteFrom(votes: Array<{ open: boolean; closedAt: number; winners: string[] }>): GroupVote | undefined {
+  if (!votes.length) return undefined;
+  const answers = votes
+    .filter((v) => !v.open && v.winners.length === 1 && (v.winners[0] === "Yes" || v.winners[0] === "No"))
+    .map((v) => ({ yes: v.winners[0] === "Yes", at: v.closedAt }))
+    .sort((a, b) => a.at - b.at || Number(b.yes) - Number(a.yes));   // closed together: the "no" is the later word
+  return { open: votes.some((v) => v.open), answers };
+}
 
 /** A person: the dyncap anchor is who they are; the label is what they were called. */
 export interface Person { anchor: string; label: string }
@@ -224,7 +237,7 @@ export class DelegationBook {
     const objections = all.filter((s) => s.verb === "objection" && s.on);
     const mine = all.find((s) => RANK[s.verb]);
     const decline = mine?.verb === "decline" ? mine : undefined;
-    const vote = this.votes(item), decided = vote?.decided;
+    const vote = this.votes(item), decided = vote?.answers.at(-1);
     const next = this.versionsOf(item);
     const stands = this.standing(id);
     const done = stands === id && this.doneAt(item) !== undefined ? mine : undefined;
@@ -235,25 +248,39 @@ export class DelegationBook {
     return { item, status, accepted, seconds, objections, ...(decline ? { decline } : {}), ...(done ? { done } : {}), ...(vote ? { vote } : {}), next };
   }
 
-  /** When it was agreed, or undefined while it isn't. A later "no" from the group is for the caller to weigh. */
-  private agreedAt(item: Delegation): number | undefined {
-    const decided = this.votes(item)?.decided;
-    if (item.mode === "go") return item.at;
-    const times = item.mode === "second" ? this.statements(item.id).filter((s) => s.verb === "second").map((s) => s.at) : [];
-    if (decided?.yes) times.push(decided.at);
+  /**
+   * Since when it has been agreed, as things stood at `asOf`; undefined while it
+   * isn't. A "no" from the group ends what was agreed before it, so only a "yes"
+   * after it counts again. What came later never changes the answer for an earlier time.
+   */
+  private agreedAt(item: Delegation, asOf = Infinity): number | undefined {
+    const answers = (this.votes(item)?.answers ?? []).filter((v) => v.at <= asOf);
+    const no = answers.map((v) => v.yes).lastIndexOf(false);
+    const times = answers.slice(no + 1).map((v) => v.at);
+    if (no < 0) times.push(...this.agreements(item).filter((t) => t <= asOf));
     return times.length ? Math.min(...times) : undefined;
   }
 
+  /** The times it was agreed without a vote. */
+  private agreements(item: Delegation): number[] {
+    if (item.mode === "go") return [item.at];
+    return item.mode === "second" ? this.statements(item.id).filter((s) => s.verb === "second").map((s) => s.at) : [];
+  }
+
   /**
-   * When it was finished. Finished work stands; an objection or a "no" from the
-   * group counts against it only if it came first. A "yes" settles any objection.
+   * When it was finished: when the person said so or, if it wasn't agreed yet,
+   * when it then was. Finished work keeps standing whatever the group votes
+   * later; a "no" or an objection counts against it only if it came first. A
+   * "yes" settles any objection.
    */
   private doneAt(item: Delegation): number | undefined {
     const all = this.statements(item.id), done = all.find((s) => s.verb === "done");
-    if (!done || this.agreedAt(item) === undefined) return undefined;
-    const decided = this.votes(item)?.decided;
-    if (decided) return decided.yes || done.at < decided.at ? done.at : undefined;
-    return all.some((s) => s.verb === "objection" && s.on && s.at <= done.at) ? undefined : done.at;
+    if (!done) return undefined;
+    const answers = this.votes(item)?.answers ?? [];
+    return [done.at, ...[...this.agreements(item), ...answers.map((v) => v.at)].filter((t) => t > done.at)]
+      .sort((a, b) => a - b)
+      .find((t) => this.agreedAt(item, t) !== undefined
+        && (answers.some((v) => v.at <= t) || !all.some((s) => s.verb === "objection" && s.on && s.at <= t)));
   }
 
   /** Versions that may take over: from its proposer, the person named, or anyone once it was handed back. Oldest first. */
@@ -266,8 +293,7 @@ export class DelegationBook {
 
   /** When this version, or one that grew from it, was first agreed. */
   private takenAt(item: Delegation): number | undefined {
-    const refused = this.votes(item)?.decided?.yes === false && this.doneAt(item) === undefined;
-    const times = [refused ? undefined : this.agreedAt(item), ...this.versionsOf(item).map((n) => this.takenAt(n))].filter((t) => t !== undefined);
+    const times = [this.agreedAt(item, this.doneAt(item)), ...this.versionsOf(item).map((n) => this.takenAt(n))].filter((t) => t !== undefined);
     return times.length ? Math.min(...times) : undefined;
   }
 
@@ -329,7 +355,7 @@ export function actionsFor(v: View, me: string): Action[] {
   const mine = v.item.who.anchor === me, objected = v.objections.some((o) => o.by.anchor === me);
   if (v.status === "done" || v.status === "replaced" || v.status === "lapsed") return out;
   if (v.status === "open") return [mine ? "pass" : "take"];
-  const settled = !!v.vote?.decided;
+  const settled = !!v.vote?.answers.length;
   const byVote = v.item.mode === "vote" || settled;
   if (v.status === "refused") return v.vote?.open ? out : ["vote"];
   if (v.status === "proposed" && !byVote && v.item.by.anchor !== me) out.push("second");
