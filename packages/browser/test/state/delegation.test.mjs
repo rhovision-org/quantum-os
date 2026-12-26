@@ -216,4 +216,11 @@ await runner.test("a group's no to the version that stands lets the next one sta
   assertEqual([t, x, y].map((i) => b.view(i.id).status), ["replaced", "lapsed", "assigned"]);
 });
 
+await runner.test("a decision becomes something to do, in words a request can hold", () => {
+  assertEqual(D.taskFromDecision("Decision: Where? — winner: Library"), "carry out: Where? — Library");
+  assertEqual(D.taskFromDecision("We buy a kettle"), "carry out: We buy a kettle");
+  const req = D.parseRequest(`Ana to ${D.taskFromDecision("Decision: Who decides\n| pays? — winner: Bo")}`);
+  assertEqual(req, { who: "Ana", kind: "task", what: "carry out: Who decides pays? — Bo" });
+});
+
 runner.summary();

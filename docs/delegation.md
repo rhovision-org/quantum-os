@@ -86,8 +86,8 @@ The setting is fixed on each item when it is proposed and shown on its card. The
 ## Where people meet it
 
 - **A Delegate button** in the toolbar at every tier, which asks who and what. Typed: `/delegate Ana to book the hall`, `/delegate Ana decides the hall | Oak Room, Library`.
-- **On a closed vote or a recorded decision:** "Who will do this?", with the wording filled in. This is the step that is missing today: decisions are made and nobody is named.
-- **On an open issue:** "Let someone decide", so the group can hand it over instead of voting.
+- **On a closed vote or a recorded decision:** "Who will do this?" (👉 in the list of decisions) puts the request in the box with the wording filled in, so only the name is left to type. It isn't offered where there is nothing to carry out: a tie, a "No", or a vote on a group's rule, a rating or a hand-over.
+- **On an open issue:** "Let someone decide", so the group can hand it over instead of voting. The box is filled in the same way.
 - **One card per item,** with the buttons that apply to you: Second, Object, Accept, Decline, Done.
 - **A list in the sidebar:** yours first, then what waits for a second, then what is stopped.
 
@@ -108,7 +108,7 @@ Each item keeps its setting and its times, so a trial can compare the four: how 
 ## Order of work
 
 1. **Built.** Propose, second, object, decline and done, for tasks and decisions, with **Go** and **Second**, the card, the button and the list.
-2. "Who will do this?" on closed votes and decisions, and "Let someone decide" on issues.
+2. **Built.** "Who will do this?" on closed votes and decisions, and "Let someone decide" on issues.
 3. **Vote** (built) and **Wait**, set per group and per item.
 
 Later, each on its own: assigning to a connected group or to a bot whose owner allows it, reminders, signed items, items on a chain, and revocable access ([#107](https://github.com/rhovision-org/quantum-os/issues/107)).
