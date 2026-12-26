@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { ISSUE_RHO, ISSUE_V5_RHO as candidate } from '../../packages/browser/src/rgov-core.js';
 
 test('consent is opt-in and uses block height', () => {
@@ -28,19 +29,30 @@ test('both outcomes count distinct responders against the effective roll', () =>
   }
 });
 
-import { GROUP_RHO, GROUP_V5_RHO, installCouncilGroupProgram, installCouncilIssueProgram } from '../../packages/browser/src/rgov-core.js';
+import { GROUP_RHO, GROUP_V5_RHO, GROUP_V6_RHO, installCouncilGroupProgram, installGroupProgram, installParentGroupProgram, installCouncilIssueProgram } from '../../packages/browser/src/rgov-core.js';
 
 test('Council installers advertise only the supported version and verbs', () => {
   assert.doesNotMatch(GROUP_RHO, /exitSupported|adminReady/);
   assert.doesNotMatch(ISSUE_RHO, /sealedSupported|commitmentsSupported/);
   for (const [program, version, probes] of [
     [installCouncilGroupProgram(), 'Group/5', ['exit']],
+    [installParentGroupProgram(), 'Group/6', ['exit', 'parentAdmin']],
     [installCouncilIssueProgram(), 'Issue/5', ['sealed', 'secret', 'commitments', 'consent', 'consentPolicy', 'consentArgsPolicy', 'consentCombinedPolicy']],
   ]) {
     assert.ok(program.includes('("version", "' + version + '")'));
     assert.doesNotMatch(program, /HELPERS|VERBS|undefined/);
     for (const probe of probes) assert.ok(program.includes('["' + probe + 'Supported", []] => { ret!(true) }'));
   }
+});
+
+test('the parent check is only in Group/6, and earlier versions keep their exact bytes', () => {
+  // Installed communities are identified by these contracts, so an edit for a
+  // new version must not reach the text an old one emits.
+  const sha = s => createHash('sha256').update(s).digest('hex');
+  assert.equal(sha(installGroupProgram()), '73aa103921d12dee145b01129c192258499319bc5cceb49426984b294efd7feb');
+  assert.equal(sha(installCouncilGroupProgram()), 'e946a02b6a4d2b0afccd478dbcb8980ca896d831303b62d10b2f0b0178ac7123');
+  for (const old of [GROUP_RHO, GROUP_V5_RHO]) assert.doesNotMatch(old, /parentOf|refuseCreate|parentAdminSupported/);
+  assert.match(GROUP_V6_RHO, /refuseCreate!\(me, gid, s, \*refusal\)/);
 });
 
 test('exit removes both delegation directions and requires a willing successor', () => {

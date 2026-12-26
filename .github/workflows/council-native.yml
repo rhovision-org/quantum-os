@@ -33,3 +33,24 @@ jobs:
           # Opt-in secret round (#504): a 4-voter, 2-of-3 ballot end to end on the
           # same disposable chain, after the existing Council surface passed above.
           node scripts/localnet/secret-ballot-check.mjs --node http://127.0.0.1:40403
+  # Group/6 on its own chain, so the Council walk above keeps its time budget.
+  group6:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --prefix scripts/qos-cli --ignore-scripts --no-audit --no-fund
+      - name: Only a parent group's admin can add a group inside it
+        run: |
+          bash scripts/localnet/run-node.sh --fresh > "$RUNNER_TEMP/rnode.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in {1..60}; do
+            curl -sf http://127.0.0.1:40403/status && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:40403/status
+          node scripts/localnet/rgov-core-check.mjs --group6-only

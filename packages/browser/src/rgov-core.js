@@ -698,6 +698,48 @@ const GROUP_FOLDS = `// {rater: {ratee: level}}.toList() -> [(rater, ratee, leve
     }
   } |`;
 
+// Group/6 (rhogov#166): A GROUP INSIDE ANOTHER IS MADE BY AN ADMIN OF THAT GROUP.
+// "<parent>.<slug>" is how a council names its stakeholder groups, so creating
+// one is an act on the parent. Group/4 and /5 take any unused id from any key,
+// which let a stranger add a group to a council that never agreed to it.
+//
+// The parent is everything before the LAST dot. It is checked once, at creation:
+// the new group keeps its own admins afterwards, whatever happens in the parent.
+// Ids starting with "~" are the client's helper lists ("~asks:<gid>", made by
+// whoever is asking to join) and stand inside nothing.
+//
+// It lives in the contract because a reader cannot recover it later: state does
+// not say who was an admin of the parent when a group was created.
+const PARENT_HELPERS = `// The id before the last dot, or Nil. Call with i = gid.length() - 1.
+  contract parentOf(@gid, @i, ret) = {
+    match [i < 0 or gid.slice(0, 1) == "~", gid.slice(i, i + 1) == "."] {
+      [true, _] => { ret!(Nil) }
+      [_, true] => { ret!(gid.slice(0, i)) }
+      _ => { parentOf!(gid, i - 1, *ret) }
+    }
+  } |
+
+  // Answers Nil when \`me\` may create gid, and the refusal otherwise.
+  contract refuseCreate(@me, @gid, @s, ret) = {
+    new parent in {
+      parentOf!(gid, gid.length() - 1, *parent) |
+      for (@pid <- parent) {
+        match pid {
+          Nil => { ret!(Nil) }
+          _ => {
+            match [s.contains(pid), s.getOrElse(pid, {}).getOrElse("admins", {}).contains(me)] {
+              [false, _] => { ret!(("gov-error", "no such parent group", pid)) }
+              [_, false] => { ret!(("gov-error", "not an admin of the parent group", pid)) }
+              _ => { ret!(Nil) }
+            }
+          }
+        }
+      }
+    }
+  } |
+
+  `;
+
 const EXIT_HELPERS = String.raw`contract dropDelegate(@rows, @leaver, @kept, ret) = {
     match rows {
       [(from, to) ...rest] => {
@@ -820,20 +862,25 @@ const EXIT_DISPATCH = String.raw`        ["decline", [gid /\ String]] => {
 
 `;
 
-const groupVerbs = (v5) => `${GROUP_FOLDS}
+const groupVerbs = (version) => {
+  const v5 = version >= 5, v6 = version >= 6;
+  return `${GROUP_FOLDS}
 
-  ${v5 ? EXIT_HELPERS : ""}contract doSelf(@me, @verb, @args, ret) = {
+  ${v5 ? EXIT_HELPERS : ""}${v6 ? PARENT_HELPERS : ""}contract doSelf(@me, @verb, @args, ret) = {
     for (@s <- state) {
       match [verb, args] {
-        ["create", [gid, name, policy]] => {
+        ["create", [gid${v6 ? " /\\ String" : ""}, name, policy]] => {
           match s.contains(gid) {
             true  => { state!(s) | ret!(("already", gid)) }
             false => {
-              state!(s.set(gid, {"name": name, "policy": policy,
+              ${v6 ? `new refusal in { refuseCreate!(me, gid, s, *refusal) | for (@no <- refusal) { match no {
+              (_, _, _) => { state!(s) | ret!(no) }
+              Nil => {
+              ` : ""}state!(s.set(gid, {"name": name, "policy": policy,
                 "admins": {me: true}, "members": {me: {"role": "admin", "label": name}},
                 "invited": {}, "deleg": {}, "topic": {}, "ratings": {}, "censures": {}})) |
               ret!(("created", gid, me))
-            }
+            ${v6 ? "}}}}" : ""}}
           }
         }
 
@@ -1036,7 +1083,7 @@ ${v5 ? EXIT_DISPATCH : `        ["leave", [gid]] => {
         ["membersOf", [gid]] => { ret!(s.getOrElse(gid, {}).getOrElse("members", {}).keys().toList()) }
         ["roll", [gid]]      => { ret!(s.getOrElse(gid, {}).getOrElse("members", {})) }
         ["groups", []]       => { ret!(s.keys().toList()) }
-${v5 ? '        ["exitSupported", []] => { ret!(true) }\n' : ""}        ["groupOf", [gid]]   => { ret!(s.getOrElse(gid, Nil)) }
+${v5 ? '        ["exitSupported", []] => { ret!(true) }\n' : ""}${v6 ? '        ["parentAdminSupported", []] => { ret!(true) }\n' : ""}        ["groupOf", [gid]]   => { ret!(s.getOrElse(gid, Nil)) }
         ["invitedOf", [gid]] => { ret!(s.getOrElse(gid, {}).getOrElse("invited", {}).keys().toList()) }
 
         // -> rho:gov:resolveWeights arg 2. Map ++ is right-biased (verified on
@@ -1065,11 +1112,16 @@ ${v5 ? '        ["exitSupported", []] => { ret!(true) }\n' : ""}        ["groupO
       }
     }
   } |`;
+};
 
-export const GROUP_RHO = preamble("Group/4").replace("HELPERS", GROUP_HELPERS).replace("VERBS", groupVerbs(false));
+const EXIT_NAMES = " dropDelegate, dropTopicDelegate, finishGroupExit, leaveCouncilGroup, leaveCouncilGroupFromState,";
+export const GROUP_RHO = preamble("Group/4").replace("HELPERS", GROUP_HELPERS).replace("VERBS", groupVerbs(4));
 export const GROUP_V5_RHO = preamble("Group/5")
-  .replace("HELPERS", GROUP_HELPERS + " dropDelegate, dropTopicDelegate, finishGroupExit, leaveCouncilGroup, leaveCouncilGroupFromState,")
-  .replace("VERBS", groupVerbs(true));
+  .replace("HELPERS", GROUP_HELPERS + EXIT_NAMES)
+  .replace("VERBS", groupVerbs(5));
+export const GROUP_V6_RHO = preamble("Group/6")
+  .replace("HELPERS", GROUP_HELPERS + EXIT_NAMES + " parentOf, refuseCreate,")
+  .replace("VERBS", groupVerbs(6));
 
 // ---------------------------------------------------------------------------
 // 3. Issue — proposals and ballots
@@ -2251,6 +2303,7 @@ const installFor = (src, name) => src.replace("CAPS", `new a in {
 export const installInboxProgram = () => installFor(INBOX_RHO, "Inbox");
 export const installGroupProgram = () => installFor(GROUP_RHO, "Group");
 export const installCouncilGroupProgram = () => installFor(GROUP_V5_RHO, "Group");
+export const installParentGroupProgram = () => installFor(GROUP_V6_RHO, "Group");
 export const installCouncilIssueProgram = () => installFor(ISSUE_V5_RHO, "Issue");
 export const installIssueProgram = () => installFor(ISSUE_RHO, "Issue");
 export const installChannelProgram = () => installFor(CHANNEL_RHO, "Channel");
@@ -2614,7 +2667,7 @@ export function selftest() {
     else { fail++; console.log(`  FAIL ${label}${detail ? `  (${String(detail).slice(0, 220)})` : ""}`); }
   };
   const URI = "rho:id:abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqr";
-  const ALL = { Inbox: INBOX_RHO, Group: GROUP_RHO, Issue: ISSUE_RHO, Channel: CHANNEL_RHO };
+  const ALL = { Inbox: INBOX_RHO, Group: GROUP_RHO, "Group/6": GROUP_V6_RHO, Issue: ISSUE_RHO, Channel: CHANNEL_RHO };
 
   const balanced = (s) => {
     const st = [];
@@ -2814,6 +2867,12 @@ export function selftest() {
      /\["uninvite", \[gid, addr\]\] => \{[\s\S]*?getOrElse\("admins", \{\}\)\.contains\(me\)[\s\S]*?\.delete\(addr\)/.test(GROUP_RHO)
        && /"uninvite", \["g2", "1111bob"\]/.test(uninviteProgram(URI, "g2", "1111bob")),
      "otherwise a mistaken invitation stays published forever (quantum-os#246)");
+  ok("Group/6: creating a group inside another asks the parent's admins",
+     /refuseCreate!\(me, gid, s, \*refusal\)/.test(GROUP_V6_RHO) && /"not an admin of the parent group"/.test(GROUP_V6_RHO),
+     "otherwise any key can add a stakeholder group to a council (rhogov#166)");
+  ok("Group/6: a rating is refused from nobody",
+     /\["rate", \[gid, ratee, level\]\][\s\S]*?\["censure"/.exec(GROUP_V6_RHO)?.[0] === /\["rate", \[gid, ratee, level\]\][\s\S]*?\["censure"/.exec(GROUP_V5_RHO)?.[0],
+     "anyone can rate anything (quantum-os#484); a reader decides whose ratings count");
   // A comment may NAME the native; binding one would mean the contract counts.
   ok("Issue: no contract counts votes",
      !/`rho:gov:/.test(ISSUE_RHO) && /\["propose", \[iid, result\]\]/.test(ISSUE_RHO),
