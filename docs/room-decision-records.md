@@ -83,7 +83,7 @@ One signed ballot is 0.6 KB. The signaling server's frame cap is 256 KB, so the 
 
 ## Inside the room only, for now
 
-Membership records are signed under a scope that contains the room's capability. Someone outside the room can't check them without being given the capability, which would also let them in. So version 1 works for members who were away and people who join later, not for a group in another room. Checking from outside needs a membership record under a hashed scope, signed anew by the members, and is a later version. Step 12 (associations) needs it only for groups in different rooms.
+Membership records are signed under a scope that contains the room's capability. Someone outside the room can't check them without being given the capability, which would also let them in. So version 1 works for members who were away and people who join later, not for a group in another room. Checking from outside needs a membership record under a hashed scope, signed anew by the members, and is a later version. Step 12 ([associations](associations.md)) needs it only for groups in different rooms.
 
 ## Choices
 
