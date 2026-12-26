@@ -1,6 +1,6 @@
 # Delegating tasks and decisions
 
-**Partly built.** Proposing, agreeing, objecting, handing back and finishing work now, for tasks and decisions ([what works now](#what-works-now)). The rest is marked in [Order of work](#order-of-work). It covers handing a task or a decision to someone, for [#484](https://github.com/rhovision-org/quantum-os/issues/484). Jim, 26 December: "delegation is the main way things get done so it should be easy", with room to "work fast or have tighter controls in some issues or groups".
+**Built** ([what works now](#what-works-now)); what is left for later is at the end of [Order of work](#order-of-work). It covers handing a task or a decision to someone, for [#484](https://github.com/rhovision-org/quantum-os/issues/484). Jim, 26 December: "delegation is the main way things get done so it should be easy", with room to "work fast or have tighter controls in some issues or groups".
 
 ## The short version
 
@@ -17,8 +17,9 @@ Two taps from two people get something moving, and one tap stops it.
 - `/delegate second | object | withdraw | accept | decline | done | take [id] [text]`, `/delegate pass [id] <name>`, `/delegate change <id> <name> to <task>` and `/delegate list` do what the card's buttons do. The id can be left out when only one item fits.
 - For a group, start with its name: `/delegate in Garden: Ana to plant beans`. The proposer and the person must both be members.
 - Everything starts with **Second**, unless the group has chosen otherwise. In a room without a group, `--go` starts an item at once.
-- **A group can choose how its delegations start:** `/gov delegating go | second | vote`. An admin records it, or a group vote does, the same way as [how votes count](../Governance.md). The group's card shows it.
+- **A group can choose how its delegations start:** `/gov delegating go | second | wait [2h] | vote`. An admin records it, or a group vote does, the same way as [how votes count](../Governance.md). The group's card shows it.
 - **With `vote`, each delegation opens a group vote** with the answers Yes and No, and it is assigned when that vote closes on Yes. Passing it on or changing it needs a new vote.
+- **With `wait`, an item starts only after a set time with no objection,** counted from the first person to agree. The card says when. The time is a day unless you say, for example `wait 2h` (`30m`, `2h`, `3d`; up to 30 days). A group vote on the setting always means a day; an admin can record another time where the group lets an admin set its rules. Any item can have it, in a group or not: `/delegate Ana to sell the van --wait 3d`.
 - **Any group item can be put to a vote,** whatever the setting: *Put it to a vote* on the card, `/delegate vote [id]`, or `--vote` when proposing. The vote settles it, objections included. A no refuses it; *Vote again* asks again, and the latest answer counts from then on.
 
 **When things cross.** Two people can act before they hear from each other. Every browser settles it the same way:
@@ -28,6 +29,7 @@ Two taps from two people get something moving, and one tap stops it.
 - A changed proposal takes over only once it is itself agreed. Until then the old one keeps its status. It counts as a change only from the proposer or the person named, or from anyone once it has been handed back.
 - **Only one version ever stands.** An item can be changed, passed on or taken over more than once at the same time. Whatever happened first counts: the item being finished, or one of its versions being agreed. Equal times go to the finish, then to the lower id. The rest say "another version of this stands", take no more answers and can't be recorded as a decision. The same rule applies to a version of a version.
 - An objection to the version that stands stops that one. It doesn't bring back an older or a rival version. If the group votes that version down, the next one agreed stands.
+- **An item that waits** starts when its time is up. An objection made before that and still standing means it never started; if it is withdrawn, the item goes by the original time. An objection after that stops it like any other. Finished work counts from the start, not before.
 - **A vote counts from the moment it closes,** by the clock of whoever closed it, not from when it was opened. Until then nothing changes. A tie, or a vote nobody answered, changes nothing either: the item stays as it was, and anyone can put it to a vote again.
 - **Finished work stays finished when the group votes no later,** whichever way it was agreed. Every closed vote is kept with the item and can't be removed or replaced while the item is there, so the yes it was done under still counts for it. A no that closed before the finish, or at the same moment, does count, until a later yes. Work not finished by then is refused.
 - A browser that hasn't yet heard of an earlier agreement shows what it knows, and corrects itself when it does. A decision someone recorded in between stays in Decisions until it is removed there.
@@ -82,7 +84,7 @@ Each group picks how its delegations start, and one item can be made tighter tha
 | **Wait** | it is seconded and a set time passes with no objection | when people need a chance to see it |
 | **Vote** | the group votes for it | money, hiring, anything hard to undo |
 
-The setting is fixed on each item when it is proposed and shown on its card. The group changes it the way it changes its other rules (`/gov weights by admin|vote`). A group can only be loosened by the group: one person can't pick **Go** for an item in a **Vote** group. Any person can make one item tighter.
+The setting is fixed on each item when it is proposed and shown on its card. The group changes it the way it changes its other rules (`/gov weights by admin|vote`). A group can only be loosened by the group: one person can't pick **Go** for an item in a **Vote** group. Any person can make one item tighter, and it keeps that wait or vote when it is changed or passed on.
 
 ## Where people meet it
 
@@ -111,6 +113,6 @@ Each item keeps its setting and its times, so a trial can compare the four: how 
 
 1. **Built.** Propose, second, object, decline and done, for tasks and decisions, with **Go** and **Second**, the card, the button and the list.
 2. **Built.** "Who will do this?" on closed votes and decisions, and "Let someone decide" on issues.
-3. **Vote** (built) and **Wait**, set per group and per item.
+3. **Built.** **Vote** and **Wait**, set per group and per item.
 
 Later, each on its own: assigning to a connected group or to a bot whose owner allows it, reminders, signed items, items on a chain, and revocable access ([#107](https://github.com/rhovision-org/quantum-os/issues/107)).

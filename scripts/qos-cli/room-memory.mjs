@@ -238,9 +238,9 @@ function takeRuleChange(g, v) {
 }
 // How handing over a task or decision starts (docs/delegation.md). Latest `at` wins.
 function takeDelegating(g, v) {
-  if (!v || !["go", "second", "vote"].includes(v.mode) || typeof v.at !== "number" || !(v.at > 0)) return false;
+  if (!v || !["go", "second", "wait", "vote"].includes(v.mode) || (v.mode === "wait") !== (Number.isSafeInteger(v.wait) && v.wait > 0) || typeof v.at !== "number" || !(v.at > 0)) return false;
   if (g.delegating && typeof g.delegating.at === "number" && v.at <= g.delegating.at) return false;
-  g.delegating = { mode: v.mode, at: v.at, ...(typeof v.byIssue === "string" ? { byIssue: v.byIssue } : {}) };
+  g.delegating = { mode: v.mode, at: v.at, ...(v.mode === "wait" ? { wait: v.wait } : {}), ...(typeof v.byIssue === "string" ? { byIssue: v.byIssue } : {}) };
   return true;
 }
 // How open the group is to non-members (#484 step 8). Admin-recorded, latest `at` wins.

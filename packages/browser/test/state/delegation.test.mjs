@@ -152,7 +152,9 @@ await runner.test("go starts at once; a vote needs a group", () => {
   const t = make({ mode: "go" });
   assertEqual(bookOf([t]).view(t.id).status, "assigned");
   assertEqual(make({ mode: "vote" }), null);
-  assert(D.looser("go", "second") && D.looser("second", "vote") && !D.looser("vote", "vote"));
+  const s = (mode, wait) => ({ mode, ...(wait ? { wait } : {}) });
+  assert(D.looser(s("go"), s("second")) && D.looser(s("second"), s("wait", 1)) && D.looser(s("wait", 1), s("wait", 2)) && D.looser(s("wait", 9), s("vote")));
+  assert(!D.looser(s("vote"), s("vote")) && !D.looser(s("wait", 2), s("wait", 2)) && !D.looser(s("wait", 2), s("second")));
 });
 
 await runner.test("where the group votes, only its yes assigns, and its no refuses", () => {
@@ -219,6 +221,45 @@ await runner.test("a vote counts from when it closed; a tie or an empty one chan
   assertEqual(b.view(t.id).status, "proposed");
   b.votes = () => D.groupVoteFrom([vote(120, "Yes"), vote(130)]);
   assertEqual(b.view(t.id).status, "assigned", "an empty vote doesn't take back the yes");
+});
+
+const HOUR = 3_600_000;
+const waiting = (statements, now, answers) => {
+  const t = make({ mode: "wait", wait: HOUR }), b = bookOf([t], statements(t));
+  b.now = () => now;
+  if (answers) b.votes = () => ({ open: false, answers });
+  return b.view(t.id);
+};
+
+await runner.test("an item that waits starts once the time passes after the first person agrees", () => {
+  assertEqual([waiting(() => [], 9 * HOUR).status, waiting(() => [], 9 * HOUR).startsAt], ["proposed", undefined]);
+  const agreed = (t) => [say(t, "second", bo, 200), say(t, "second", ana, 300)];
+  const before = waiting(agreed, 199 + HOUR);
+  assertEqual([before.status, before.startsAt], ["proposed", 200 + HOUR]);
+  assert(!D.actionsFor(before, ana.anchor).includes("done") && D.actionsFor(before, bo.anchor).includes("objection"));
+  const after = waiting(agreed, 200 + HOUR);
+  assertEqual([after.status, after.startsAt], ["assigned", undefined]);
+  assertEqual(waiting(agreed, 300, [yes(250)]).status, "assigned", "the group's yes starts it at once");
+});
+
+await runner.test("an objection during the wait means it never started; finished work counts from the start", () => {
+  const said = (at, on = true) => (t) => [say(t, "second", bo, 200), say(t, "objection", jim, at, { on }), say(t, "done", ana, 400)];
+  assertEqual(waiting(said(300), 9 * HOUR).status, "stopped");
+  assertEqual(waiting(said(300, false), 300).status, "proposed", "withdrawn, it still waits");
+  assertEqual(waiting(said(300, false), 9 * HOUR).status, "done", "said early, it counts once it starts");
+  assertEqual(waiting(said(201 + HOUR), 9 * HOUR).status, "done", "an objection after that is too late for finished work");
+});
+
+await runner.test("a wait is part of the item, and only a sensible one is taken", () => {
+  const t = make({ mode: "wait", wait: HOUR });
+  assertEqual(D.delegationFrom(JSON.parse(JSON.stringify(t))), t);
+  assertEqual(D.delegationFrom({ ...t, wait: 60_000 }), null);
+  assertEqual([make({ mode: "wait" }), make({ mode: "wait", wait: 5 }), make({ wait: HOUR })], [null, null, null]);
+  assertEqual(["30m", "2h", "3d", "", "31d", "0h", "soon"].map(D.parseWait), [1_800_000, 2 * HOUR, 72 * HOUR, 24 * HOUR, null, null, null]);
+  assertEqual([1_800_000, HOUR, 48 * HOUR].map(D.waitText), ["30 minutes", "1 hour", "2 days"]);
+  assertEqual(D.parseRequest("Ana to sell the van --wait 2h"), { who: "Ana", kind: "task", what: "sell the van", wait: 2 * HOUR });
+  assertEqual(D.parseRequest("Ana to sell the van --wait").wait, 24 * HOUR);
+  assertEqual(D.parseRequest("Ana to sell the van --wait 90d"), null);
 });
 
 await runner.test("an item can't be altered on the way", () => {

@@ -42,7 +42,7 @@ import { canonLemma, parseRefTokens, parseLemmaDecl, splitLemmaNameArg } from ".
 import { issueId, isMember, isAdmin, memberLabel, findIssue, resolveWeights, delegatorsOf,
          delegationMapFor, trustWeightsFor, trustLevels, discreditedMembers, TRUST_MAX, govCurrency,
          rekeyMember, memberKeyFor, countedByFor, voteWeightRule, pinVoteWeights, mergeVoteWeights, type VoteWeightRule,
-         ruleChangeMode, delegatingMode, isDelegating, mergeDelegating, isRuleIssueKind, mayChangeRule, mergeRuleChange, opennessOf, mergeOpenness, isGroupOpenness, isGroupLink, mergeLink, connected, isRelease, releasePayload, mergeRelease, type Release, isOutsideDelegation, isAsk, mergeAsk, type Ask, linkedVoter, outsideOn, mergeOutsideDelegation, outsideDelegateFor, delegationMapWithOutside, linkRefusal, linkedBallots, mergeGroupRating, groupLevelIn, linkedOwnWeight, resolveWithLinked, shownTo, chainPublishable, type Openness, type GroupOpenness, type Shown, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
+         ruleChangeMode, delegatingStart, isDelegating, mergeDelegating, isRuleIssueKind, mayChangeRule, mergeRuleChange, opennessOf, mergeOpenness, isGroupOpenness, isGroupLink, mergeLink, connected, isRelease, releasePayload, mergeRelease, type Release, isOutsideDelegation, isAsk, mergeAsk, type Ask, linkedVoter, outsideOn, mergeOutsideDelegation, outsideDelegateFor, delegationMapWithOutside, linkRefusal, linkedBallots, mergeGroupRating, groupLevelIn, linkedOwnWeight, resolveWithLinked, shownTo, chainPublishable, type Openness, type GroupOpenness, type Shown, isRatedSubject, RATING_OPTIONS, groupRating, type RatedSubject, isRatingMethod, type RatingMethod, type GroupRating, ruleValueOf, RULE_ISSUES, isVoteWeights, isRuleChange, type RuleIssueKind, type RuleChangeMode,
          type Delegation, type Group, type Issue, type Member, type Role, type VaultRecord,
          type ChainRefs } from "./gov.js";
 import { installProgram, registerProgram, bindProgram, resolveProgram,
@@ -68,7 +68,7 @@ import { RatingStore, HeardStore, viewOf, viewLine, heardFrom, subjectFrom, subj
          type Subject, type HeardRating } from "./trust-view.js";
 import { DelegationBook, MAX_ITEMS as MAX_DELEGATIONS, actionsFor, decisionText, delegationFrom, headline,
          makeDelegation, parseRequest, groupVoteFrom, plainWords, taskFromDecision, statementFrom, type Delegation as Handoff, type Person, type Statement, type Verb,
-         type Action, type DelegationMode, type GroupVote, looser,
+         type Action, type DelegationMode, type Start as DelegationStart, type GroupVote, looser, parseWait, waitText, DAY,
          type View as DelegationView } from "./delegation.js";
 import { projectCharterInput, projectLegacySuccessCharterBody, type SuccessCharter } from "./success-charter.js";
 import { buildQosCharterV2, encodeQosCharterReferenceV2 } from "./charter-v2-consumer.js";
@@ -5745,16 +5745,19 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         break;
       }
       if (gsub === "delegating") {
-        // /gov delegating [go|second|vote] — how /delegate starts in this group.
+        // /gov delegating [go|second|wait [time]|vote] — how /delegate starts in this group.
         const want = (gParts[1] ?? "").toLowerCase();
-        if (!want) { sys(`🏛 ${g.name}: ${delegatingText(g)}`); sys("  /gov delegating go|second|vote — change it"); break; }
-        if (want !== "go" && want !== "second" && want !== "vote") { sys("usage: /gov delegating go|second|vote"); break; }
-        if (want === delegatingMode(g)) { sys(`🏛 ${g.name}: ${delegatingText(g)} already`); break; }
+        if (!want) { sys(`🏛 ${g.name}: ${delegatingText(g)}`); sys("  /gov delegating go|second|wait [2h]|vote — change it"); break; }
+        if (want !== "go" && want !== "second" && want !== "wait" && want !== "vote") { sys("usage: /gov delegating go|second|wait [30m|2h|3d]|vote"); break; }
+        const wait = want === "wait" ? parseWait(gParts.slice(2).join(" ")) : undefined, now = delegatingStart(g);
+        if (wait === null) { sys("how long? For example 30m, 2h or 3d — up to 30 days, and a day if you leave it out"); break; }
+        if (want === now.mode && wait === now.wait) { sys(`🏛 ${g.name}: ${delegatingText(g)} already`); break; }
         if (mayChangeRule(g, "delegating", want, { admin: isAdmin(g, meId, meAnchor), decidedBy: null })) {
-          govSetDelegating(g, want);
+          govSetDelegating(g, want, undefined, wait);
           sys(`🏛 ${g.name}: ${delegatingText(g)}. What was already proposed keeps the setting it had.`);
         } else if (isMember(g, meId, meAnchor)) {
           const issue = govOpenRuleVote(g, "delegating");
+          if (wait && wait !== DAY) sys("the vote's choice is to wait a day; an admin can record another time where the group lets one");
           sys(`🗳 ${ruleChangeMode(g) === "vote" ? "in this group only a vote changes the rules" : "only an admin records it directly"} — opened a vote: “${issue.title}”. When it closes, its winner is the rule.`);
         } else sys("only members can change the group's rules");
         break;
@@ -13572,14 +13575,20 @@ function proposeDelegation(text: string, sys: (t: string) => void, from?: Handof
   }
   if (!inDelegation(group, me.anchor)) { sys("only the group's members can delegate in it"); return; }
   if (req.vote && !group) { sys("only a group can vote on it — /delegate in <group>: … --vote"); return; }
-  const setting = group ? delegatingMode(groupStore.get(group)!) : "second";
-  if (group && req.go && setting !== "go") { sys(setting === "vote" ? "this group votes on each one — leave out --go" : "in this group, someone else has to agree first — leave out --go"); return; }
+  const setting: DelegationStart = group ? delegatingStart(groupStore.get(group)!) : { mode: "second" };
+  if (group && req.go && setting.mode !== "go") { sys(setting.mode === "vote" ? "this group votes on each one — leave out --go" : "in this group, someone else has to agree first — leave out --go"); return; }
   // One item can be stricter than the group's setting, never looser.
-  const mode: DelegationMode = req.vote ? "vote" : req.go ? "go" : setting;
+  let start: DelegationStart = req.vote ? { mode: "vote" } : req.wait ? { mode: "wait", wait: req.wait } : req.go ? { mode: "go" } : setting;
+  if (group && looser(start, setting)) {
+    sys(setting.mode === "vote" ? "this group votes on each one — leave out --wait" : `this group waits ${waitText(setting.wait!)} — give at least that long, or leave out --wait`);
+    return;
+  }
+  // Changing it or passing it on doesn't drop a wait or a vote it was given.
+  if (from && (from.mode === "wait" || from.mode === "vote") && looser(start, from)) start = { mode: from.mode, ...(from.wait ? { wait: from.wait } : {}) };
   const who = findPerson(req.who, group);
   if (typeof who === "string") { sys(who); return; }
   const item = makeDelegation({
-    kind: req.kind, who, what: req.what, mode, by: me, at: Date.now(),
+    kind: req.kind, who, what: req.what, ...start, by: me, at: Date.now(),
     ...(req.options ? { options: req.options } : {}), ...(group ? { group } : {}), ...(from ? { from: from.id } : {}),
   });
   if (!item || !activeRoom.delegations.add(item)) {
@@ -13590,7 +13599,7 @@ function proposeDelegation(text: string, sys: (t: string) => void, from?: Handof
   delegationsChanged(item.id);
   signedBroadcast({ kind: "delegation", item });
   if (item.mode === "vote") { openDelegationVote(item); sys(`proposed: ${headline(item)} — the group votes on it`); return; }
-  sys(item.mode === "go" ? `started: ${headline(item)}` : `proposed: ${headline(item)} — it starts when someone else agrees`);
+  sys(item.mode === "go" ? `started: ${headline(item)}` : `proposed: ${headline(item)} — ${item.wait ? `once someone else agrees, it starts after ${waitText(item.wait)} unless someone objects` : "it starts when someone else agrees"}`);
 }
 
 function sayDelegation(item: Handoff, verb: Verb, text: string, sys: (t: string) => void, on = true): void {
@@ -13703,7 +13712,7 @@ function receiveDelegationsFrom(sender: string, d: Record<string, unknown>): voi
     // The group's setting is the loosest an item may be. One proposed before the
     // setting changed keeps what it had, so a relayed older item still counts.
     const g = item.group ? groupStore.get(item.group) : undefined;
-    if (g && looser(item.mode, delegatingMode(g)) && (live || item.at >= (g.delegating?.at ?? 0))) continue;
+    if (g && looser(item, delegatingStart(g)) && (live || item.at >= (g.delegating?.at ?? 0))) continue;
     if (!book.add(item)) continue;
     touched.add(item.id);
     if (live) addDelegationCard(item);
@@ -13747,6 +13756,24 @@ const DELEGATION_STATUS: Record<DelegationView["status"], string> = {
   open: "handed back — open for someone else", refused: "the group voted no", done: "done", replaced: "replaced by a newer one", lapsed: "another version of this stands",
 };
 
+/** "at 14:05", or with the day when that isn't today. */
+function startsText(at: number): string {
+  const d = new Date(at), time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? `at ${time}` : `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} at ${time}`;
+}
+
+/** Repaint when the next waiting item is due; nothing is sent, every browser works it out. */
+let delegationTimer: ReturnType<typeof setTimeout> | undefined;
+function watchWaiting(open: DelegationView[]): void {
+  clearTimeout(delegationTimer);
+  const next = Math.min(...open.map((v) => v.startsAt ?? Infinity));
+  if (next === Infinity) return;
+  delegationTimer = setTimeout(() => {
+    renderDelegations();
+    for (const id of [...activeRoom.delegationCards.keys()]) refreshDelegationCard(id);
+  }, Math.min(Math.max(next - Date.now(), 0) + 50, 2 ** 31 - 1));
+}
+
 /** Cards showing who an item can be passed to. */
 const passingOn = new Set<string>();
 
@@ -13765,11 +13792,14 @@ function buildDelegationCard(v: DelegationView): HTMLElement {
     `${personName(s.by)}${s.relayed ? " (passed on by others)" : ""}`).join(", ");
   line(`👉 ${headline(item)}`, "estimate-q");
   const group = item.group ? groupStore.get(item.group)?.name : undefined;
+  const starts = v.startsAt ? `agreed — starts ${startsText(v.startsAt)} unless someone objects` : "";
   const status = v.vote?.open && v.status !== "done" && v.status !== "replaced"
-    ? v.status === "proposed" ? "waiting for the group's vote" : `${DELEGATION_STATUS[v.status]}; the group is voting on it`
-    : v.status === "proposed" && item.mode === "vote" ? "waiting for a group vote" : DELEGATION_STATUS[v.status];
+    ? v.status === "proposed" && !starts ? "waiting for the group's vote" : `${starts || DELEGATION_STATUS[v.status]}; the group is voting on it`
+    : v.status === "proposed" && item.mode === "vote" ? "waiting for a group vote"
+    : starts || DELEGATION_STATUS[v.status];
   line(`${status}${group ? ` · ${group}` : ""}`);
   line(`proposed by ${personName(item.by)}${v.seconds.length ? ` · agreed by ${names(v.seconds)}` : ""}${v.vote?.answers.at(-1)?.yes ? " · the group voted yes" : ""}`);
+  if (item.wait && v.status === "proposed" && !v.startsAt) line(`once agreed, it waits ${waitText(item.wait)} for objections`);
   if (item.options) line(`choices: ${item.options.join(" · ")}`);
   if (v.status === "assigned" && !v.accepted) line(`${personName(item.who)} ${item.who.anchor === dyncapState?.anchor ? "haven't" : "hasn't"} said yes yet`);
   for (const o of v.objections) line(`${names([o])} objected${o.text ? `: ${o.text}` : ""}`);
@@ -13908,16 +13938,17 @@ function renderDelegations(): void {
   if (!list || !count) return;
   const open = activeRoom.delegations.openList(dyncapState?.anchor ?? "").filter((v) => !isRetracted("delegation", v.item.id));
   count.textContent = String(open.length);
+  watchWaiting(open);
   list.replaceChildren(...open.map((v) => {
     const li = document.createElement("li");
     li.className = "row-item list-row";
     const label = document.createElement("span");
     const mark = { proposed: "○", assigned: "●", stopped: "⏸", open: "↩", refused: "✗", done: "✓", replaced: "→", lapsed: "→" }[v.status];
-    label.textContent = `${mark} ${headline(v.item)}`;
+    label.textContent = `${v.startsAt ? "⏳" : mark} ${headline(v.item)}`;
     label.style.cursor = "pointer";
     label.style.flex = "1";
     label.addEventListener("click", () => showDelegation(v.item));
-    li.title = `${DELEGATION_STATUS[v.status]} — click to open`;
+    li.title = `${v.startsAt ? `starts ${startsText(v.startsAt)} unless someone objects` : DELEGATION_STATUS[v.status]} — click to open`;
     li.appendChild(label);
     appendRemoveBtn(li, "Hide from your list — others still have it", () => {
       markRetracted("delegation", v.item.id);
@@ -16371,14 +16402,16 @@ function govSetRuleChange(g: Group, mode: RuleChangeMode, byIssue?: string): voi
   signedBroadcast({ kind: "group-meta", groupId: g.id, ruleChange: g.ruleChange });
 }
 /** How handing over a task or decision starts in this group. */
-function govSetDelegating(g: Group, mode: DelegationMode, byIssue?: string): void {
-  g.delegating = { mode, at: Date.now(), ...(byIssue ? { byIssue } : {}) };
+function govSetDelegating(g: Group, mode: DelegationMode, byIssue?: string, wait = DAY): void {
+  g.delegating = { mode, at: Date.now(), ...(mode === "wait" ? { wait } : {}), ...(byIssue ? { byIssue } : {}) };
   saveGroups(); renderGroups(); refreshGroupCard(g);
   signedBroadcast({ kind: "group-meta", groupId: g.id, delegating: g.delegating });
 }
 function delegatingText(g: Group): string {
+  const { mode, wait } = delegatingStart(g);
   return { go: "handing over a task or decision starts at once", second: "one other member agrees before a task or decision is handed over",
-    vote: "the group votes before a task or decision is handed over" }[delegatingMode(g)];
+    wait: `one other member agrees, then ${waitText(wait ?? DAY)} without an objection, before a task or decision is handed over`,
+    vote: "the group votes before a task or decision is handed over" }[mode];
 }
 function ruleChangeText(mode: RuleChangeMode): string {
   return mode === "vote" ? "only a group vote changes how votes count" : "an admin records how votes count, or a group vote decides it";
@@ -16462,7 +16495,8 @@ function applyRuleVote(poll: Poll): void {
     govSetVoteWeights(g, value as VoteWeightRule, issue.id);
     addMessage("", `🏛 ${g.name}: the group voted — votes now count ${voteRuleText(value as VoteWeightRule)}`, "system");
   } else if (kind === "delegating") {
-    if (delegatingMode(g) === value) return;
+    const cur = delegatingStart(g);
+    if (cur.mode === value && (cur.wait ?? DAY) === DAY) return;
     govSetDelegating(g, value as DelegationMode, issue.id);
     addMessage("", `🏛 ${g.name}: the group voted — ${delegatingText(g)}`, "system");
   } else {

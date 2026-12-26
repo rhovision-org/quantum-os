@@ -8,13 +8,31 @@
 
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { DAY, isWait } from "./gov.js";
+export { DAY, isWait };
 
 export type DelegationKind = "task" | "decision";
-/** go: assigned at once. second: when another person agrees. vote: when the group votes for it. */
-export type DelegationMode = "go" | "second" | "vote";
-const STRICT: Record<DelegationMode, number> = { go: 0, second: 1, vote: 2 };
-/** Is `mode` easier to start than `than`? A group's setting is the loosest its items may be. */
-export const looser = (mode: DelegationMode, than: DelegationMode): boolean => STRICT[mode] < STRICT[than];
+/** go: assigned at once. second: when another person agrees. wait: then a set time also passes with no objection. vote: when the group votes for it. */
+export type DelegationMode = "go" | "second" | "wait" | "vote";
+/** How an item starts. `wait` is the time in milliseconds, there exactly when the mode is "wait". */
+export interface Start { mode: DelegationMode; wait?: number }
+const STRICT: Record<DelegationMode, number> = { go: 0, second: 1, wait: 2, vote: 3 };
+/** Is `a` easier to start than `than`? A group's setting is the loosest its items may be. */
+export const looser = (a: Start, than: Start): boolean =>
+  STRICT[a.mode] - STRICT[than.mode] < 0 || (a.mode === "wait" && than.mode === "wait" && (a.wait ?? 0) < (than.wait ?? 0));
+
+const UNIT = { m: 60_000, h: 3_600_000, d: 86_400_000 };
+/** "30m", "2h", "3d"; nothing said is a day. Null when it isn't a time we take. */
+export function parseWait(text: string): number | null {
+  if (!text.trim()) return DAY;
+  const m = /^(\d{1,5})\s*([mhd])$/i.exec(text.trim());
+  const ms = m ? Number(m[1]) * UNIT[m[2].toLowerCase() as keyof typeof UNIT] : 0;
+  return isWait(ms) ? ms : null;
+}
+export function waitText(ms: number): string {
+  const [n, unit] = ms % DAY === 0 ? [ms / DAY, "day"] : ms % UNIT.h === 0 ? [ms / UNIT.h, "hour"] : [Math.round(ms / UNIT.m), "minute"];
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
 
 /** One answer the group's vote gave, dated by when that vote closed. */
 export interface GroupAnswer { yes: boolean; at: number }
@@ -43,6 +61,8 @@ export interface Delegation {
   /** The only answers allowed, when the proposer listed some. */
   options?: string[];
   mode: DelegationMode;
+  /** With mode "wait": how long after somebody agrees it starts, in milliseconds. */
+  wait?: number;
   by: Person;
   at: number;
   /** The group it belongs to; absent for an item of the whole room. */
@@ -84,6 +104,8 @@ export interface View {
   decline?: Statement;
   /** Present only when status is done. */
   done?: Statement;
+  /** Agreed, and it starts at this time unless somebody objects first. */
+  startsAt?: number;
   /** The group's votes on it, if there were any. */
   vote?: GroupVote;
   /** Items that change or take over this one, oldest first. */
@@ -108,7 +130,7 @@ function personFrom(v: unknown): Person | null {
 }
 
 function idOf(d: Omit<Delegation, "id">): string {
-  const body = [d.kind, d.who.anchor, d.who.label, d.what, d.options ?? null, d.mode, d.by.anchor, d.by.label, d.at, d.group ?? null, d.from ?? null];
+  const body = [d.kind, d.who.anchor, d.who.label, d.what, d.options ?? null, d.mode, d.by.anchor, d.by.label, d.at, d.group ?? null, d.from ?? null, ...(d.wait ? [d.wait] : [])];
   return bytesToHex(sha256(utf8ToBytes(JSON.stringify(body)))).slice(0, 32);
 }
 
@@ -121,11 +143,13 @@ export function makeDelegation(d: Omit<Delegation, "id">): Delegation | null {
   if (!Object.hasOwn(STRICT, d.mode)) return null;
   if (d.group !== undefined && (typeof d.group !== "string" || !d.group)) return null;
   if (d.mode === "vote" && !d.group) return null;   // only a group can vote for it
+  if (d.mode === "wait" ? !isWait(d.wait) : d.wait !== undefined) return null;
   if (d.from !== undefined && !(typeof d.from === "string" && ID.test(d.from))) return null;
   const options = d.kind === "decision" && Array.isArray(d.options)
     ? [...new Set(d.options.map((o) => clean(o, 120)).filter(Boolean))].slice(0, MAX_OPTIONS) : [];
   const body: Omit<Delegation, "id"> = {
     kind: d.kind, who, what, mode: d.mode, by, at,
+    ...(d.wait ? { wait: d.wait } : {}),
     ...(options.length ? { options } : {}),
     ...(d.group ? { group: d.group } : {}),
     ...(d.from ? { from: d.from } : {}),
@@ -184,6 +208,8 @@ export class DelegationBook {
   readonly items = new Map<string, Delegation>();
   /** Where the group's votes on an item are looked up; the room sets it. */
   votes: (item: Delegation) => GroupVote | undefined = () => undefined;
+  /** The time now, for items that wait. */
+  now: () => number = Date.now;
   /** Items that name another as the one they came from. */
   private readonly after = new Map<string, Set<Delegation>>();
   private readonly said = new Map<string, Map<string, Statement>>();
@@ -243,9 +269,10 @@ export class DelegationBook {
     const done = stands === id && this.doneAt(item) !== undefined ? mine : undefined;
     const status: Status = stands === undefined ? "lapsed" : done ? "done" : stands !== id ? "replaced" : decline ? "open"
       : decided && !decided.yes ? "refused" : objections.length && !decided ? "stopped" : this.agreedAt(item) !== undefined ? "assigned" : "proposed";
+    const due = status === "proposed" && !decided ? this.dueAt(item) : undefined;
     const accepted = !decline && (item.by.anchor === item.who.anchor || !!mine
       || seconds.some((s) => s.by.anchor === item.who.anchor));
-    return { item, status, accepted, seconds, objections, ...(decline ? { decline } : {}), ...(done ? { done } : {}), ...(vote ? { vote } : {}), next };
+    return { item, status, accepted, seconds, objections, ...(decline ? { decline } : {}), ...(done ? { done } : {}), ...(due ? { startsAt: due } : {}), ...(vote ? { vote } : {}), next };
   }
 
   /**
@@ -264,7 +291,21 @@ export class DelegationBook {
   /** The times it was agreed without a vote. */
   private agreements(item: Delegation): number[] {
     if (item.mode === "go") return [item.at];
-    return item.mode === "second" ? this.statements(item.id).filter((s) => s.verb === "second").map((s) => s.at) : [];
+    if (item.mode === "second") return this.seconds(item);
+    // An objection made before the time was up, and still standing, means it never started.
+    const due = this.dueAt(item);
+    return due === undefined || due > this.now()
+      || this.statements(item.id).some((s) => s.verb === "objection" && s.on && s.at <= due) ? [] : [due];
+  }
+
+  private seconds(item: Delegation): number[] {
+    return this.statements(item.id).filter((s) => s.verb === "second").map((s) => s.at);
+  }
+
+  /** When an item that waits has waited long enough: counted from the first person to agree. */
+  private dueAt(item: Delegation): number | undefined {
+    const seconds = item.mode === "wait" ? this.seconds(item) : [];
+    return seconds.length ? Math.min(...seconds) + item.wait! : undefined;
   }
 
   /**
@@ -358,7 +399,8 @@ export function actionsFor(v: View, me: string): Action[] {
   const settled = !!v.vote?.answers.length;
   const byVote = v.item.mode === "vote" || settled;
   if (v.status === "refused") return v.vote?.open ? out : ["vote"];
-  if (v.status === "proposed" && !byVote && v.item.by.anchor !== me) out.push("second");
+  // Once one person has agreed to an item that waits, only the person named has more to say to it.
+  if (v.status === "proposed" && !byVote && v.item.by.anchor !== me && (!v.startsAt || (mine && !v.accepted))) out.push("second");
   if (mine && v.status === "assigned") out.push("done");
   if (mine && !v.accepted && v.status === "assigned") out.push("accept");
   if (mine && v.status !== "stopped") out.push("pass");
@@ -373,15 +415,17 @@ export function actionsFor(v: View, me: string): Action[] {
 
 export interface Request {
   who: string; kind: DelegationKind; what: string; options?: string[];
-  group?: string; go?: boolean; vote?: boolean;
+  group?: string; go?: boolean; vote?: boolean; wait?: number;
 }
 
 /**
  * "Ana to book the hall" · "Ana decides the hall | Oak Room, Library" ·
- * "in Garden: me to bring chairs" · --go starts it at once, --vote asks the group.
+ * "in Garden: me to bring chairs" · --go starts it at once, --wait 2h leaves time to object, --vote asks the group.
  */
 export function parseRequest(text: string): Request | null {
-  let rest = text.trim(), go = false, vote = false, group: string | undefined;
+  let rest = text.trim(), go = false, vote = false, group: string | undefined, wait: number | null | undefined;
+  rest = rest.replace(/(^|\s)--wait(?:[ =](\d+\s?[a-z]+))?(?=\s|$)/gi, (_m, _s, t) => { wait = parseWait(t ?? ""); return ""; }).trim();
+  if (wait === null) return null;
   rest = rest.replace(/(^|\s)--(go|vote)(?=\s|$)/g, (_m, _s, f) => { if (f === "go") go = true; else vote = true; return ""; }).trim();
   const g = /^in\s+([^:]+):\s*(.+)$/is.exec(rest);
   if (g) { group = g[1].trim(); rest = g[2]; }
@@ -395,7 +439,7 @@ export function parseRequest(text: string): Request | null {
     what = what.slice(0, bar).trim();
   }
   if (!what) return null;
-  return { who: m[1].trim(), kind, what, ...(options?.length ? { options } : {}), ...(group ? { group } : {}), ...(go ? { go } : {}), ...(vote ? { vote } : {}) };
+  return { who: m[1].trim(), kind, what, ...(options?.length ? { options } : {}), ...(group ? { group } : {}), ...(go ? { go } : {}), ...(vote ? { vote } : {}), ...(wait ? { wait } : {}) };
 }
 
 /** Wording from elsewhere, made safe to put in a one-line request: `|` starts the choices. */

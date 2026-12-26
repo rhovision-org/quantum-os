@@ -278,4 +278,16 @@ await runner.test("a vote delegated outside counts once, as one linked ballot (#
   assert(gov.isAsk(ask) && gov.mergeAsk(b, ask) && !gov.mergeAsk(b, { ...ask, at: 3 }));
 });
 
+await runner.test("how a group hands work over: a wait needs its time, and a voted one is always a day", () => {
+  const G = gov, day = 86_400_000;
+  assert(G.isDelegating({ mode: "wait", at: 5, wait: 7_200_000 }));
+  assert(!G.isDelegating({ mode: "wait", at: 5 }) && !G.isDelegating({ mode: "second", at: 5, wait: day }));
+  assert(G.isDelegating({ mode: "wait", at: 5, wait: day, byIssue: "i" }) && !G.isDelegating({ mode: "wait", at: 5, wait: 60_000, byIssue: "i" }));
+  const g = {};
+  assertEqual(G.delegatingStart(g), { mode: "second" });
+  G.mergeDelegating(g, { mode: "wait", at: 5, wait: day });
+  G.mergeDelegating(g, { mode: "go", at: 4 });
+  assertEqual(G.delegatingStart(g), { mode: "wait", wait: day });
+});
+
 runner.summary();
