@@ -95,6 +95,8 @@ import { ideationScope } from "./sealed-ideation.js";
 import { openLinkedConsent, hasDecisionLink, readDecisionLink, buildLinkedDecisionEvidence } from "./trial-decision-link.js";
 import { prepareTrialPublication, submitTrialPublication, savedTrialPublication, inspectTrialPublication } from "./trial-publication.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
+import { RoomDecisions } from "./room-decision-store.js";
+import { signingSeat } from "./room-decision.js";
 import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot,
          MEMBERSHIP_RECEIPT, membershipScope, membershipSigner, mergeMembership, mergeMembershipSnapshot,
          nextMembershipAction, pruneDelegations, signedGroupId, type MembershipEvent } from "./group-membership.js";
@@ -960,6 +962,7 @@ interface RoomContext {
   // Polls: the room's poll owner (persisted as one versioned record) and live
   // card DOM nodes (in-memory view state only).
   pollStore: PollStore;
+  decisions: RoomDecisions;   // signed issues' records (#484 step 7)
   pollCards: Map<string, HTMLElement>;
   // The current group estimate (persisted per room under qos-estimate-<room>)
   // and its live card DOM node. One round at a time, like the probe window.
@@ -1028,6 +1031,7 @@ function createRoom(roomId: string): RoomContext {
     pendingPersistRequests: new Map(),
     rhoquHandlers: [],
     pollStore: null as unknown as PollStore,
+    decisions: new RoomDecisions(roomId, localStorage),
     pollCards: new Map(),
     estimateRound: loadEstimateRound(roomId),
     estimateCards: new Map(),
@@ -5845,21 +5849,38 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       }
       if (gsub === "vote") {
         if (!isMember(g, meId, meAnchor)) { sys("only members can open a vote"); break; }
-        const bl = takeBlind(grest);
-        let rest = bl.text; let method: PollMethod = "approval";
+        const s1 = takeSigned(grest), bl = takeBlind(s1.text), s2 = takeSigned(bl.text);
+        const signed = s1.signed || s2.signed;
+        let rest = s2.text; let method: PollMethod = "approval";
         if (/\branked\b/i.test(rest)) { method = "ranked"; rest = rest.replace(/\branked\b/i, "").trim(); }
         let membersOnly = false;
         if (/\bmembers-only\b/i.test(rest)) { membersOnly = true; rest = rest.replace(/\bmembers-only\b/i, "").trim(); }
         const bar = rest.indexOf("|");
         const title = (bar === -1 ? rest : rest.slice(0, bar)).trim();
         const opts = bar === -1 ? [] : rest.slice(bar + 1).split(",").map((s) => s.trim()).filter(Boolean);
-        if (!title) { sys("usage: /gov vote <issue> | option1, option2 [ranked] [blind] [members-only]"); break; }
+        if (!title) { sys("usage: /gov vote <issue> | option1, option2 [ranked] [blind] [members-only] [signed]"); break; }
         if (opts.length < 2) { sys("provide at least two options after |"); break; }
+        if (signed && !(dyncapState && signingSeat(activeRoom.roomId, dyncapState.seed, g))) {
+          sys(`✗ ${g.name} can't hold a signed vote here: its members joined before membership was signed, or your seat isn't tied to this browser's identity. Open it without “signed”, or start a new group.`);
+          break;
+        }
         const issue = govNewIssue(g, title, undefined, undefined, undefined, membersOnly ? { membersOnly: true } : {});
         if (membersOnly) sys("kept for members: no vote delegated outside the group counts on it");
-        govOpenVote(g, issue, method, opts, bl.blind);
+        govOpenVote(g, issue, method, opts, bl.blind, signed);
+        if (signed) sys("✍ signed issue: each vote cast on it is signed, so anyone who has it can prove how that person voted, for good. The card says so before anyone votes.");
         sys(`🗳 vote opened on “${issue.title}” (${method}). Members vote on the poll card; non-voters' weight flows to their delegate.`);
         showGroupCard(g);
+        break;
+      }
+      if (gsub === "check") {
+        // #484 step 7: recount a signed issue from its records, in this browser.
+        const want = grest.trim().toLowerCase();
+        const voted = g.issues.filter((i) => i.pollId && pollStore.get(i.pollId)?.status === "closed").sort((a, b) => b.at - a.at);
+        const iss = want
+          ? voted.find((i) => i.id.toLowerCase().startsWith(want) || i.title.toLowerCase().includes(want))
+          : voted.find((i) => activeRoom.decisions.entryFor(pollStore.get(i.pollId!)!, g)) ?? voted[0];
+        if (!iss) { sys(want ? `no closed vote matching “${grest.trim()}” in ${g.name}` : `${g.name} has no closed votes to check`); break; }
+        checkDecision(g, iss, pollStore.get(iss.pollId!)!, sys);
         break;
       }
       if (gsub === "treasury") {
@@ -11158,6 +11179,16 @@ async function connect(): Promise<void> {
           refreshDecideCards();
           return;
         }
+        if (d.kind === "decision-records") {
+          // Each record is checked by its own signature, whoever passed it on.
+          if (!Array.isArray(d.records)) return;
+          const records = d.records.slice(0, 1000).filter((r) => !isRetracted("poll", RoomDecisions.pollOf(r)));
+          for (const id of ctx.decisions.receive(records)) {
+            const poll = ctx.pollStore.get(id);
+            if (poll && isUiActive()) refreshPollCard(poll);
+          }
+          return;
+        }
         if (d.kind === "ideation-route") {
           // Honored only from the peer it names, signed by the round's opener.
           ctx.ideation.acceptRoute(d.record, from);
@@ -12008,6 +12039,7 @@ async function connect(): Promise<void> {
         // than only what once existed.
         announceHeld(peerId);
         for (const group of groupStore.values()) signedSend(peerId, { kind: "sync-gov", groups: [group] });
+        for (const records of ctx.decisions.batches()) ctx.qpeer?.send(peerId, { kind: "decision-records", records });
         if (macroStore.size > 0) {
           const macros = Array.from(macroStore.values());
           signedSend(peerId, { kind: "sync-macros", macros });
@@ -14070,6 +14102,8 @@ function castVote(poll: Poll, choices: string[]): void {
   const member = linked?.group.members[peer];
   if (linked && !member) { addMessage("", "Only current group members can vote here.", "system"); return; }
   const admission = member?.admission;
+  // On a signed issue the vote is signed too; the card said so (#484 step 7).
+  if (linked && dyncapState) sendDecisionRecord(activeRoom.decisions.vote(dyncapState.seed, linked.group, current, choices));
   dispatchPoll({
     type: "ballot", source: "local", pollId: current.id, peer, choices,
     ...(admission ? { admission } : {}),
@@ -14105,8 +14139,55 @@ function closePoll(poll: Poll): Poll {
     ...(Object.keys(linkedBallots).length ? { linkedBallots } : {}),
   });
   const closed = pollStore.get(current.id) ?? current;
-  if (closed.status === "closed") applyRuleVote(closed);
+  if (closed.status === "closed") { signClosing(closed); applyRuleVote(closed); }
   return closed;
+}
+
+/** Send one of this browser's own signed decision records to the room. */
+function sendDecisionRecord(record: unknown): void {
+  if (!record) return;
+  qpeer?.broadcast({ kind: "decision-records", records: [record] });
+  if (!activeRoom.decisions.saved) addMessage("", "⚠ this browser refused to store the signed record; it lasts until you close the page", "system");
+}
+/** The asker of a signed issue signs its closing, once it checks. */
+function signClosing(poll: Poll): void {
+  const linked = groupPoll(poll);
+  if (!linked || !dyncapState) return;
+  const { record, reason } = activeRoom.decisions.close(dyncapState.seed, linked.group, poll);
+  if (reason) addMessage("", `⚠ the vote closed, but its closing couldn't be signed: ${reason}. It stands as an ordinary vote and can't be checked later.`, "system");
+  sendDecisionRecord(record);
+  if (record) refreshPollCard(poll);
+}
+/** Recount a closed signed issue from its records alone, and say what is and isn't proved. */
+function checkDecision(g: Group, issue: Issue, poll: Poll, say: (s: string) => void): void {
+  const title = `“${issue.title}”`;
+  const checked = activeRoom.decisions.check(poll, g);
+  if (!checked) {
+    say(activeRoom.decisions.entryFor(poll, g)
+      ? `${title} is a signed issue, but this browser has no signed closing for it, so there is nothing to recount yet.`
+      : `${title} wasn't a signed issue: its result is what this browser saw, and can't be checked. Add “signed” to /gov vote to ask one that can.`);
+    return;
+  }
+  const { report: r, question } = checked;
+  if (r.status === "invalid") { say(`✗ ${title} doesn't check: ${r.reason}.`); return; }
+  const named = (id: string) => poll.options.find((o) => o.id === id)?.text ?? id;
+  const outcome = (ids: string[]) => ids.length ? ids.map((id) => `“${named(id)}”`).join(" and ") : "no winner";
+  const who = (key: string) => { const m = Object.values(g.members).find((x) => x.roomKey === key); return m ? memberLabel(g, m.peerId) : `${key.slice(0, 8)}…`; };
+  const votes = `${r.signed} signed vote${r.signed === 1 ? "" : "s"}`;
+  if (r.verified) say(`✓ ${title} checks: ${votes} recounted to ${outcome(r.verified)}, each from a member admitted by a signed record.`);
+  else {
+    say(r.status === "contested" ? `⚠ ${title} is contested:` : `◐ ${title} adds up, but only part of it is proved.`);
+    for (const c of r.conflicts) say(`  · ${c}`);
+    const counts = Object.entries(r.signedCounts).filter(([, n]) => n > 0).map(([id, n]) => `“${named(id)}” ${n}`).join(", ");
+    say(`  proved: ${votes}${counts ? ` (${counts}; one each)` : ""}`);
+    if (r.stated.length) say(`  on the asker's word: ${r.stated.join("; ")}`);
+    if (r.reported) say(`  result the asker reported: ${outcome(r.reported.winners)}`);
+  }
+  if (r.uncounted.length) say(`  a signed vote by ${r.uncounted.map(who).join(", ")} isn't among the signed votes counted: it came late, was changed, or was left out`);
+  const winners = r.verified ?? r.reported?.winners ?? [];
+  if (question !== poll.question || [...winners].sort().join() !== [...(poll.result?.winners ?? [])].sort().join())
+    say("  ⚠ the signed record differs from what the vote's card shows here");
+  say("  This covers the records held here. It can't show that no vote was left out.");
 }
 
 // Drop a poll from local state and replace its live card with a "removed" note.
@@ -14115,6 +14196,7 @@ function closePoll(poll: Poll): Poll {
 function removePollLocal(poll: Poll): void {
   const commit = dispatchPoll({ type: "remove", source: "local", pollId: poll.id });
   if (!commit.changed) return;
+  activeRoom.decisions.forget(poll.id);
   const node = pollCards.get(poll.id);
   if (node && node.isConnected && isUiActive()) {
     const ph = document.createElement("span");
@@ -14177,6 +14259,12 @@ function takeBlind(text: string): { text: string; blind: boolean } {
   const m = /\s+blind\s*$/i.exec(" " + text);
   return m ? { text: (" " + text).slice(0, m.index).trim(), blind: true } : { text, blind: false };
 }
+/** Strip a trailing `signed` word (#484 step 7). Not after a comma or bar: there it is an option. */
+function takeSigned(text: string): { text: string; signed: boolean } {
+  const m = /[^\s,|]\s+signed\s*$/i.exec(text);
+  return m ? { text: text.slice(0, m.index + 1).trim(), signed: true } : { text, signed: false };
+}
+const SIGNED_NOTE = "signed issue: if you vote here your vote is signed, and anyone who has it can prove how you voted, for good";
 const BLIND_NOTE = "counts hidden until you vote — on screen only; ballots are not secret";
 function createPoll(question: string, optionTexts: string[], method: PollMethod, hideUntilVoted = false): Poll {
   const now = Date.now();
@@ -14197,7 +14285,8 @@ function createPoll(question: string, optionTexts: string[], method: PollMethod,
 }
 
 function buildPollCard(poll: Poll): HTMLElement {
-  const linkedIssue = groupPoll(poll)?.issue;
+  const linkedPoll = groupPoll(poll), linkedIssue = linkedPoll?.issue;
+  const signedEntry = linkedPoll && activeRoom.decisions.entryFor(poll, linkedPoll.group);
   const view = projectPollCard(poll, {
     viewerPeerId: myPeerId(),
     decisionRecorded: (name) => lemmaStore.has(name),
@@ -14223,7 +14312,19 @@ function buildPollCard(poll: Poll): HTMLElement {
     badge.textContent = badgeText;
     q.appendChild(badge);
   }
+  if (signedEntry) {
+    const badge = document.createElement("span");
+    badge.className = "poll-badge";
+    badge.textContent = "✍ signed";
+    q.appendChild(badge);
+  }
   card.appendChild(q);
+  if (signedEntry && poll.status === "open" && isMember(linkedPoll!.group, myPeerId(), dyncapState?.anchor)) {
+    const note = document.createElement("div");
+    note.className = "poll-you";
+    note.textContent = SIGNED_NOTE;
+    card.appendChild(note);
+  }
 
   const mine = poll.ballots[myPeerId()] ?? [];
   for (const opt of view.options) {
@@ -14353,6 +14454,14 @@ function buildPollCard(poll: Poll): HTMLElement {
       rec.addEventListener("click", () => { recordDecision(decision.text, decision.name); refreshPollCard(poll); });
       ctrls.appendChild(rec);
     }
+  }
+  if (signedEntry?.closes.size && linkedPoll && pollShownHere(poll) === "all") {
+    const ck = document.createElement("button");
+    ck.className = "poll-ctlbtn";
+    ck.textContent = "Check this decision";
+    ck.title = "Recount it in this browser from the signed votes, and say what is and isn't proved";
+    ck.addEventListener("click", () => checkDecision(linkedPoll.group, linkedPoll.issue, poll, (t) => addMessage("", t, "system")));
+    ctrls.appendChild(ck);
   }
   const rm = document.createElement("button");
   rm.className = "poll-ctlbtn poll-remove";
@@ -15794,9 +15903,10 @@ function govNewIssue(g: Group, title: string, rule?: RuleIssueKind, subject?: Ra
   }
   return iss;
 }
-function govOpenVote(g: Group, issue: Issue, method: PollMethod, optionTexts: string[], hideUntilVoted = false): void {
+function govOpenVote(g: Group, issue: Issue, method: PollMethod, optionTexts: string[], hideUntilVoted = false, signed = false): void {
   const poll = createPoll(`[${g.name}] ${issue.title}`, optionTexts, method, hideUntilVoted);
   issue.pollId = poll.id; issue.status = "open";
+  if (signed && dyncapState) sendDecisionRecord(activeRoom.decisions.ask(dyncapState.seed, g, poll));
   saveGroups(); renderGroups(); refreshGroupCard(g); refreshIssueCard(g, issue);
   refreshPollCard(poll);   // now linked to the issue, the card can say who sees what
   signedBroadcast({ kind: "group-vote", groupId: g.id, issueId: issue.id, pollId: poll.id });
@@ -16146,6 +16256,14 @@ function buildIssueCard(g: Group, issue: Issue): HTMLElement {
     const o = document.createElement("button"); o.className = "poll-ctlbtn"; o.textContent = "open vote";
     o.addEventListener("click", () => { setFocusedGroup(g.id); msgInput.value = `/gov vote ${issue.title} | `; msgInput.focus(); });
     ctrls.appendChild(o);
+    const f = document.createElement("button"); f.className = "poll-ctlbtn"; f.textContent = "open signed vote";
+    f.title = "for a formal issue: each vote is signed, so the decision can be checked later by someone who wasn't here";
+    f.addEventListener("click", () => {
+      setFocusedGroup(g.id);
+      const before = `/gov vote ${issue.title} | `;
+      msgInput.value = `${before} signed`; msgInput.focus(); msgInput.setSelectionRange(before.length, before.length);
+    });
+    ctrls.appendChild(f);
   }
   if (ctrls.childElementCount) card.appendChild(ctrls);
   const anchor = dyncapState?.anchor;

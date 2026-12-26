@@ -1,10 +1,19 @@
 # Room decision records
 
-**A design for review, not a shipped feature.** The checking code exists and is tested ([`room-decision.ts`](../packages/browser/src/room-decision.ts)), but nothing in the app calls it: no vote is signed this way today. This is step 7 of [#484](https://github.com/rhovision-org/quantum-os/issues/484). It uses the scoped Ed25519 exception recorded in [SECURITY.md](../SECURITY.md#architecture-decision-transferable-room-records-375--381).
+A formal issue can be opened as **signed**, so its decision can be checked later by someone who wasn't there. Issues are not signed unless the person asking chooses it. This is step 7 of [#484](https://github.com/rhovision-org/quantum-os/issues/484). It uses the scoped Ed25519 exception recorded in [SECURITY.md](../SECURITY.md#architecture-decision-transferable-room-records-375--381).
 
 ## What it is for
 
 Someone who missed a group's vote can recount it in their own browser and see which parts are proved. Today they have only what another peer hands them: a closed poll carries ballots by peer ID, and nothing in it shows who cast them. A decision made on a chain can already be checked with `/gov chain check`.
+
+## Using it
+
+1. **Open the issue as signed.** End the command with `signed`: `/gov vote Sell the land? | yes, no signed`. On an issue's card, **open signed vote** fills that in.
+2. **Vote.** Before you vote, the card says that a vote on this issue is signed, and that anyone who has it can prove how you voted, for good. Voting is how you agree to that. Someone who doesn't want a signed vote can leave this issue unanswered.
+3. **Close it.** The asker's browser signs the closing after checking that it adds up.
+4. **Check it.** Anyone holding the records can press **Check this decision** on the card, or type `/gov check <issue>`. Browsers in the room pass the records to each person who joins, so the asker needn't be there.
+
+On an ordinary issue nothing is signed, and `/gov check` says so. A group whose first members joined before membership was signed can't open a signed issue.
 
 ## The records
 
@@ -14,7 +23,7 @@ Three new kinds of signed record, beside the group's [membership records](../pac
 |---|---|---|
 | question | the person who asks | the group, the poll, the wording, the method, and the asker's admission receipt |
 | ballot | each voter | the question's signature, the choices, a sequence number, and the voter's admission receipt |
-| closing | the person who asked | the options, the signatures of the counted ballots, the roster's digest, the weights, how it was counted, and the result |
+| closing | the person who asked | the options, the signatures of the counted ballots and of the membership records, the weights, how it was counted, and the result |
 
 - **What is bound:** every record carries its kind, version, group and poll. Its signature also covers a scope made from a hash of the room, so the record never carries the room's capability.
 - **Which key signs:** the voter's group seat key, so a ballot belongs to one admitted seat. The scope differs from membership's, so a signature on one can't be used as the other.
@@ -31,7 +40,7 @@ Three new kinds of signed record, beside the group's [membership records](../pac
 
 A report also names any member whose signed vote this browser holds but the closing didn't count. There is no trusted clock, so it can't say whether that vote was late or left out.
 
-**What rests on the closer's word in version 1:** any vote its voter didn't sign, a linked group's ballot, and the weights when the group counts by trust or with assigned votes. Ratings and delegations aren't signed records yet, so those weights can't be recomputed.
+**What rests on the closer's word in version 1:** any vote on a signed issue that arrived without a signature (from an older app, say), a linked group's ballot, and the weights when the group counts by trust or with assigned votes. Ratings and delegations aren't signed records yet, so those weights can't be recomputed. An unsigned vote counts the same as a signed one, and the closing lists it without the voter's name.
 
 **Checked and reported stay apart.** Only a proved decision has a verified outcome. Otherwise the report gives the signed votes for each option, one each, which are checked, and separately the outcome and weights the closer reported, which are not.
 
@@ -39,7 +48,7 @@ A report also names any member whose signed vote this browser holds but the clos
 
 ## Replay, migration and compromised keys
 
-Each row marked *tested* is a case in [`room-decision.test.mjs`](../packages/browser/test/room-decision.test.mjs).
+Each row marked *tested* is a case in [`room-decision.test.mjs`](../packages/browser/test/room-decision.test.mjs). [`signed-issue.spec.mjs`](../packages/browser/test/ux/signed-issue.spec.mjs) runs the whole path in three browsers, with the asker gone before the last one joins.
 
 | Case | What happens | |
 |---|---|---|
@@ -53,7 +62,7 @@ Each row marked *tested* is a case in [`room-decision.test.mjs`](../packages/bro
 | The closer's key is stolen | A rewritten closing is contested where the first one is held. A reader with neither can't tell. | tested |
 | The closer uses an older membership list, hiding a later change | Not detected from the bundle alone. | limit |
 | A version this browser doesn't know | invalid, never read as version 1 | tested |
-| Decisions closed before this ships | They stay as they are: "as this browser saw it". Nothing is signed after the fact. | rule |
+| Issues not opened as signed, including all earlier ones | They stay as they are: "as this browser saw it". Nothing is signed after the fact. | rule |
 | Groups from before signed membership | Their first members were never signed for, so version 1 doesn't check them. | limit |
 
 **Changing a key.** A seat's key comes from the member's identity seed, so a new key means a new identity: an admin removes the old seat and invites the new one. Old decisions keep the old key.
@@ -66,11 +75,11 @@ Measured with the test's last case, in Node on a cloud machine. A phone will be 
 
 | Members, all voting | Whole bundle | Closing alone | Time to check |
 |---|---|---|---|
-| 5 | 9 KB | 1.6 KB | 15 ms |
-| 30 | 50 KB | 6.5 KB | 84 ms |
-| 100 | 165 KB | 20 KB | 280 ms |
+| 5 | 10 KB | 2.7 KB | 14 ms |
+| 30 | 58 KB | 14 KB | 79 ms |
+| 100 | 191 KB | 46 KB | 262 ms |
 
-One signed ballot is 0.6 KB. The signaling server's frame cap is 256 KB, so a group well past 100 needs its bundle sent in parts. A post-quantum signature of 8 KB or more would put 100 ballots over the cap by themselves, which is a cost for the separate evaluation to weigh.
+One signed ballot is 0.6 KB. The signaling server's frame cap is 256 KB, so the records are sent in batches of about 60 KB. A single record can be at most 110 KB, which a closing reaches at somewhat over 200 voting members; past that the vote closes as an ordinary one, and the asker is told. A post-quantum signature of 8 KB or more would put 100 ballots over the cap by themselves, which is a cost for the separate evaluation to weigh.
 
 ## Inside the room only, for now
 
@@ -78,6 +87,6 @@ Membership records are signed under a scope that contains the room's capability.
 
 ## Choices
 
-1. **Signing is each voter's choice.** A signed ballot is lasting proof of how someone voted, and anyone who has it can show it to others. An unsigned vote counts the same, and the report says how many were unsigned. Aria's review asks that signing be off until the voter, told what it means, turns it on. *Not settled: Jim has the question.* No vote is signed before it is.
-2. **Openness still applies.** A question that isn't open to non-members would keep its bundle among the members, as `/gov release` does now. This is a rule the app follows, not something signatures enforce.
-3. **Order of work.** Sign questions, ballots and closings, with a "check this decision" button on the closed card; then signed ratings and delegations, so weights are proved too; then checking from another room.
+1. **The issue is signed or not, and by default it is not** (Jim, 26 December: "signing should be opt in for formal issues"). A signed ballot is lasting proof of how someone voted, so the card says that before anyone votes. On a signed issue every vote is signed: Jim was asked whether a voter should also be able to vote unsigned there, as Aria's review proposed, and chose not. Someone who won't sign can leave the issue unanswered, and a vote they have assigned to another member still counts through that member.
+2. **Openness is a screen setting.** On an issue that isn't open to non-members, the card's check button is hidden from them. The records still reach every browser in the room, as the votes already do.
+3. **What comes next.** Signed ratings and delegations, so weights are proved too; then checking from another room. Room memory (`qos-daemon`, `--persist`) doesn't keep these records yet, so at least one browser that has them must be in the room when someone joins.
