@@ -29,6 +29,8 @@ Three new kinds of signed record, beside the group's [membership records](../pac
 - **Which key signs:** the voter's group seat key, so a ballot belongs to one admitted seat. The scope differs from membership's, so a signature on one can't be used as the other.
 - **The group's id is the anchor.** It is a hash of the founder's key and a nonce, so a reader who knows the id can check the founding record and replay the membership from there.
 
+**Version 2** adds two things for [associations](associations.md): a question can name the signed question it answers for another group, and a closing can list the groups whose answers it counted. A fourth record, **connection**, is one group's signed word that it is connected to another. Issues without linked votes keep version 1.
+
 ## What the reader is told
 
 | Report | Meaning |
@@ -40,7 +42,7 @@ Three new kinds of signed record, beside the group's [membership records](../pac
 
 A report also names any member whose signed vote this browser holds but the closing didn't count. There is no trusted clock, so it can't say whether that vote was late or left out.
 
-**What rests on the closer's word in version 1:** any vote on a signed issue that arrived without a signature (from an older app, say), a linked group's ballot, and the weights when the group counts by trust or with assigned votes. Ratings and delegations aren't signed records yet, so those weights can't be recomputed. An unsigned vote counts the same as a signed one, and the closing lists it without the voter's name.
+**What rests on the closer's word in version 1:** any vote on a signed issue that arrived without a signature (from an older app, say), and the weights when the group counts by trust or with assigned votes. Ratings and delegations aren't signed records yet, so those weights can't be recomputed. An unsigned vote counts the same as a signed one, and the closing lists it without the voter's name.
 
 **Checked and reported stay apart.** Only a proved decision has a verified outcome. Otherwise the report gives the signed votes for each option, one each, which are checked, and separately the outcome and weights the closer reported, which are not.
 

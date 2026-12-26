@@ -95,8 +95,8 @@ import { ideationScope } from "./sealed-ideation.js";
 import { openLinkedConsent, hasDecisionLink, readDecisionLink, buildLinkedDecisionEvidence } from "./trial-decision-link.js";
 import { prepareTrialPublication, submitTrialPublication, savedTrialPublication, inspectTrialPublication } from "./trial-publication.js";
 import { verifyRoomRecord, type RoomRecord } from "./room-signatures.js";
-import { RoomDecisions } from "./room-decision-store.js";
-import { signingSeat } from "./room-decision.js";
+import { RoomDecisions, type OtherGroups } from "./room-decision-store.js";
+import { signingSeat, type LinkedReport } from "./room-decision.js";
 import { bindMembershipPeer, createSignedGroup, delegationApplies, groupFromRoot,
          MEMBERSHIP_RECEIPT, membershipScope, membershipSigner, mergeMembership, mergeMembershipSnapshot,
          nextMembershipAction, pruneDelegations, signedGroupId, type MembershipEvent } from "./group-membership.js";
@@ -5599,14 +5599,17 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       if (gsub === "answer") {
         // /gov answer <question> — open a vote on a question a connected group asked (#484 step 10).
         if (!isMember(g, meId, meAnchor)) { sys("only members can open a vote"); break; }
-        const want = grest.trim().toLowerCase();
+        const { text: asked, signed } = takeSigned(grest);
+        const want = asked.trim().toLowerCase();
         const ask = [...(g.asked ?? [])].reverse().find((a) => a.title.toLowerCase().includes(want) || a.issueId.startsWith(want));
-        if (!want || !ask) { sys(`usage: /gov answer <question> — ${(g.asked ?? []).length ? `asked: ${(g.asked ?? []).map((a) => `“${a.title}” (${a.fromName})`).join(", ")}` : "no group has asked this one anything"}`); break; }
+        if (!want || !ask) { sys(`usage: /gov answer <question> [signed] — ${(g.asked ?? []).length ? `asked: ${(g.asked ?? []).map((a) => `“${a.title}” (${a.fromName})`).join(", ")}` : "no group has asked this one anything"}`); break; }
         const already = g.issues.find((i) => i.askedBy?.group === ask.from && i.askedBy.issueId === ask.issueId);
         if (already) { sys(`already answering “${already.title}”`); addIssueCard(g, already); break; }
+        if (signed && !canSign(g)) { sys(cantSign(g)); break; }
         const title = g.issues.some((i) => i.id === issueId(ask.title)) ? `${ask.title} (asked by ${ask.fromName})` : ask.title;
         const iss = govNewIssue(g, title, undefined, undefined, undefined, { askedBy: { group: ask.from, groupName: ask.fromName, issueId: ask.issueId } });
-        govOpenVote(g, iss, ask.method, ask.options);
+        govOpenVote(g, iss, ask.method, ask.options, false, signed);
+        if (signed) sys(SIGNED_OPENED);
         sys(`🗳 ${g.name} is deciding “${iss.title}”, asked by ${ask.fromName}. When it closes, an admin can /gov release it to ${ask.fromName}.`);
         showGroupCard(g);
         break;
@@ -5621,6 +5624,8 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         mergeLink(g, other.id, link);
         saveGroups(); renderGroups(); refreshGroupCard(g);
         signedBroadcast({ kind: "group-meta", groupId: g.id, link: { to: other.id, ...link } });
+        // Signed too, so a decision that counts the other group can show they were connected (#484 step 12).
+        if (dyncapState) sendDecisionRecord(activeRoom.decisions.link(dyncapState.seed, g, other.id, link.on, link.at));
         if (gsub === "disconnect") { sys(`🔗 ${g.name} is no longer connected to ${other.name}. Decisions already released stay with them.`); break; }
         sys(connected(g, other)
           ? `🔗 ${g.name} and ${other.name} are connected. An admin can now /gov release <issue> to ${other.name}.`
@@ -5860,14 +5865,11 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
         const opts = bar === -1 ? [] : rest.slice(bar + 1).split(",").map((s) => s.trim()).filter(Boolean);
         if (!title) { sys("usage: /gov vote <issue> | option1, option2 [ranked] [blind] [members-only] [signed]"); break; }
         if (opts.length < 2) { sys("provide at least two options after |"); break; }
-        if (signed && !(dyncapState && signingSeat(activeRoom.roomId, dyncapState.seed, g))) {
-          sys(`✗ ${g.name} can't hold a signed vote here: its members joined before membership was signed, or your seat isn't tied to this browser's identity. Open it without “signed”, or start a new group.`);
-          break;
-        }
+        if (signed && !canSign(g)) { sys(cantSign(g)); break; }
         const issue = govNewIssue(g, title, undefined, undefined, undefined, membersOnly ? { membersOnly: true } : {});
         if (membersOnly) sys("kept for members: no vote delegated outside the group counts on it");
         govOpenVote(g, issue, method, opts, bl.blind, signed);
-        if (signed) sys("✍ signed issue: each vote cast on it is signed, so anyone who has it can prove how that person voted, for good. The card says so before anyone votes.");
+        if (signed) sys(SIGNED_OPENED);
         sys(`🗳 vote opened on “${issue.title}” (${method}). Members vote on the poll card; non-voters' weight flows to their delegate.`);
         showGroupCard(g);
         break;
@@ -14153,15 +14155,39 @@ function sendDecisionRecord(record: unknown): void {
 function signClosing(poll: Poll): void {
   const linked = groupPoll(poll);
   if (!linked || !dyncapState) return;
-  const { record, reason } = activeRoom.decisions.close(dyncapState.seed, linked.group, poll);
+  const { record, reason } = activeRoom.decisions.close(dyncapState.seed, linked.group, poll, otherGroups());
   if (reason) addMessage("", `⚠ the vote closed, but its closing couldn't be signed: ${reason}. It stands as an ordinary vote and can't be checked later.`, "system");
   sendDecisionRecord(record);
   if (record) refreshPollCard(poll);
 }
+/** Other groups for a check: a group that doesn't show its votes to outsiders isn't checked for one. */
+function otherGroups(): OtherGroups {
+  const get = (id: string) => groupStore.get(id);
+  return { get, shows: (id, pollId) => {
+    const g = get(id), issue = g?.issues.find((i) => i.pollId === pollId);
+    return !!g && !!issue && shownTo(issue.openness, true, isMember(g, myPeerId(), dyncapState?.anchor)) === "all";
+  } };
+}
+/** One line for how far another group's counted answer could be checked. */
+function linkedLine(id: string, l: LinkedReport, named: (id: string) => string): string {
+  const name = groupStore.get(id)?.name ?? `${id.slice(0, 12)}…`;
+  const why = l.why.length ? `: ${l.why.join("; ")}` : "";
+  const how = {
+    verified: "proved by its own signed decision",
+    partly: `only partly proved. On its asker's word${why}`,
+    contested: `contested${why}`,
+    reported: "the group's word: it wasn't a signed issue",
+    private: "not checked: the group keeps its votes private",
+    missing: `not checked${why}`,
+  }[l.status];
+  const link = l.status === "private" ? "" : l.connected ? "" : ". That the groups were connected is on the asker's word";
+  const since = l.disconnected ? ". The groups have since disconnected, or had by then: this browser can't tell which came first" : "";
+  return `  ${l.status === "verified" ? "✓" : l.status === "contested" ? "⚠" : "·"} ${name} answered ${l.choices.map((c) => `“${named(c)}”`).join(" and ")}, ${how}${link}${since}`;
+}
 /** Recount a closed signed issue from its records alone, and say what is and isn't proved. */
 function checkDecision(g: Group, issue: Issue, poll: Poll, say: (s: string) => void): void {
   const title = `“${issue.title}”`;
-  const checked = activeRoom.decisions.check(poll, g);
+  const checked = activeRoom.decisions.check(poll, g, otherGroups());
   if (!checked) {
     say(activeRoom.decisions.entryFor(poll, g)
       ? `${title} is a signed issue, but this browser has no signed closing for it, so there is nothing to recount yet.`
@@ -14174,7 +14200,7 @@ function checkDecision(g: Group, issue: Issue, poll: Poll, say: (s: string) => v
   const outcome = (ids: string[]) => ids.length ? ids.map((id) => `“${named(id)}”`).join(" and ") : "no winner";
   const who = (key: string) => { const m = Object.values(g.members).find((x) => x.roomKey === key); return m ? memberLabel(g, m.peerId) : `${key.slice(0, 8)}…`; };
   const votes = `${r.signed} signed vote${r.signed === 1 ? "" : "s"}`;
-  if (r.verified) say(`✓ ${title} checks: ${votes} recounted to ${outcome(r.verified)}, each from a member admitted by a signed record.`);
+  if (r.verified) say(`✓ ${title} checks: ${votes} ${Object.keys(r.linked).length ? `and ${Object.keys(r.linked).length} group answer${Object.keys(r.linked).length === 1 ? "" : "s"} ` : ""}recounted to ${outcome(r.verified)}, each vote from a member admitted by a signed record.`);
   else {
     say(r.status === "contested" ? `⚠ ${title} is contested:` : `◐ ${title} adds up, but only part of it is proved.`);
     for (const c of r.conflicts) say(`  · ${c}`);
@@ -14182,6 +14208,12 @@ function checkDecision(g: Group, issue: Issue, poll: Poll, say: (s: string) => v
     say(`  proved: ${votes}${counts ? ` (${counts}; one each)` : ""}`);
     if (r.stated.length) say(`  on the asker's word: ${r.stated.join("; ")}`);
     if (r.reported) say(`  result the asker reported: ${outcome(r.reported.winners)}`);
+  }
+  for (const [id, l] of Object.entries(r.linked)) say(linkedLine(id, l, named));
+  const answered = activeRoom.decisions.entryFor(poll, g)?.question.signature ?? "";
+  for (const id of activeRoom.decisions.answeredBy(answered)) {
+    const other = groupStore.get(id);
+    if (other && connected(g, other) && !Object.hasOwn(r.linked, id)) say(`  a signed answer from ${other.name} wasn't counted: it came late, wasn't released, or was left out`);
   }
   if (r.uncounted.length) say(`  a signed vote by ${r.uncounted.map(who).join(", ")} isn't among the signed votes counted: it came late, was changed, or was left out`);
   const winners = r.verified ?? r.reported?.winners ?? [];
@@ -15903,10 +15935,19 @@ function govNewIssue(g: Group, title: string, rule?: RuleIssueKind, subject?: Ra
   }
   return iss;
 }
+const canSign = (g: Group): boolean => !!dyncapState && !!signingSeat(activeRoom.roomId, dyncapState.seed, g);
+const cantSign = (g: Group): string => `✗ ${g.name} can't hold a signed vote here: its members joined before membership was signed, or your seat isn't tied to this browser's identity. Open it without “signed”, or start a new group.`;
+const SIGNED_OPENED = "✍ signed issue: each vote cast on it is signed, so anyone who has it can prove how that person voted, for good. The card says so before anyone votes.";
+/** The signature of the signed question this issue answers for another group, if there is one. */
+function askedQuestion(issue: Issue): string | undefined {
+  const from = issue.askedBy && groupStore.get(issue.askedBy.group);
+  const poll = from && pollStore.get(from.issues.find((i) => i.id === issue.askedBy!.issueId)?.pollId ?? "");
+  return poll && activeRoom.decisions.entryFor(poll, from)?.question.signature;
+}
 function govOpenVote(g: Group, issue: Issue, method: PollMethod, optionTexts: string[], hideUntilVoted = false, signed = false): void {
   const poll = createPoll(`[${g.name}] ${issue.title}`, optionTexts, method, hideUntilVoted);
   issue.pollId = poll.id; issue.status = "open";
-  if (signed && dyncapState) sendDecisionRecord(activeRoom.decisions.ask(dyncapState.seed, g, poll));
+  if (signed && dyncapState) sendDecisionRecord(activeRoom.decisions.ask(dyncapState.seed, g, poll, askedQuestion(issue)));
   saveGroups(); renderGroups(); refreshGroupCard(g); refreshIssueCard(g, issue);
   refreshPollCard(poll);   // now linked to the issue, the card can say who sees what
   signedBroadcast({ kind: "group-vote", groupId: g.id, issueId: issue.id, pollId: poll.id });
