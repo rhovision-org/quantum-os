@@ -150,3 +150,39 @@ test("a group that votes on each one: its yes assigns, and a vote settles an obj
     expect([...a.errors, ...b.errors, ...c.errors]).toEqual([]);
   } finally { for (const u of [a, b, c]) await u?.context.close(); }
 });
+
+test("whoever was asked can pass it on, back to the person who asked or to someone else", async ({ browser }) => {
+  const a = await openUser(browser);
+  let b, c;
+  try {
+    b = await openPeerInRoom(browser, a.page);
+    await connectPair(a.page, b.page);
+    c = await openPeerInRoom(browser, a.page);
+    await connectSolo(c.page, "Cy");
+    await expect(b.page.locator("#peer-list")).toContainText("Cy");
+    await expect(c.page.locator("#peer-list")).toContainText("Bob");
+
+    await run(a.page, "/delegate Bob to book the hall");
+    await press(card(b.page, "Bob to book the hall"), "Pass it on");
+    await press(card(b.page, "Bob to book the hall"), "Cy");
+    await expect(card(a.page, "Bob to book the hall")).toContainText("Bob asked Cy to take it on");
+    await press(card(c.page, "Cy to book the hall"), "Pass it on");
+    await press(card(c.page, "Cy to book the hall"), "Bob (asked you)");
+    await press(card(b.page, "Bob to book the hall"), "I'll do it");
+    // Three versions were proposed; one is left.
+    for (const u of [a, b, c]) await expect(u.page.locator("#handoff-list li")).toHaveCount(1);
+    await expect(a.page.locator("#handoff-list")).toContainText("● Bob to book the hall");
+    await expect(card(a.page, "Cy to book the hall")).toContainText("replaced by a newer one");
+
+    // Two versions of one item, both agreed: the first stands, and every card says so.
+    await run(a.page, "/delegate Bob to bring tea");
+    await press(card(b.page, "Bob to bring tea"), "Pass it on");
+    await press(card(b.page, "Bob to bring tea"), "Cy");
+    await press(card(b.page, "Bob to bring tea"), "Pass it on");
+    await press(card(b.page, "Bob to bring tea"), "Alice (asked you)");
+    await expect(card(c.page, "Alice to bring tea")).toBeVisible();
+    await press(card(c.page, "Cy to bring tea"), "I'll do it");
+    for (const u of [a, b, c]) await expect(card(u.page, "Alice to bring tea")).toContainText("another version of this stands");
+    expect([...a.errors, ...b.errors, ...c.errors]).toEqual([]);
+  } finally { for (const u of [a, b, c]) await u?.context.close(); }
+});

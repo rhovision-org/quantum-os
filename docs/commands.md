@@ -92,7 +92,7 @@ QLF slash commands:
   /poll [sub]      — group vote: new <q> [| seeds] [ranked] · add · vote · status · lock · close · remove · list
   /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · export
   /estimate [sub]  — robust group numeric estimate: new <q> · <number> · status · close (median)
-  /delegate <name> to <task> — ask someone to do it; one other person agrees and it is theirs (<name> decides <question> [| choices] · in <group>: … · second · object · withdraw · accept · decline · done · take · change · list)
+  /delegate <name> to <task> — ask someone to do it; one other person agrees and it is theirs (<name> decides <question> [| choices] · in <group>: … · second · object · withdraw · accept · decline · done · take · pass · change · list)
   /gov [sub]       — liquid-democracy + liquid-trust groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · say · status
   /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list
   /rdv [sub]       — n-party atomic rendezvous (swap|counter|accept|reject|abort|list)
@@ -122,7 +122,8 @@ early votes don't steer later ones; it hides them on screen only, and every brow
 the ballots in the clear (for ballots nobody can read, see [secret-ballots.md](secret-ballots.md)). `/estimate` adds a
 whale-resistant **median** group estimate (`new <q>` · `<number>` · `status` · `close`).
 `/delegate Ana to book the hall` hands someone a task, and `/delegate Ana decides the hall | Oak Room, Library`
-a decision: it is theirs once one other person agrees, and an objection stops it ([delegation.md](delegation.md)).
+a decision: it is theirs once one other person agrees, and an objection stops it. A group can make its
+delegations start at once or need a vote (`/gov delegating go|second|vote`) ([delegation.md](delegation.md)).
 That is separate from `/gov delegate`, which moves only your own vote.
 See [Group_Decisions.md](../Group_Decisions.md) for the full family of decision processes the
 interface supports.
