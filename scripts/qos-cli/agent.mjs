@@ -80,9 +80,11 @@ Options:
   --cmd <c>          With --role person: the command it answers to.
   --signal <url>     Signaling server (default: ${DEFAULT_SIGNAL}).
   --state <dir>      State directory (default: ./.qos-agent).
-  --rate             Publish ratings, each with its reason (#484 step 11): today,
-                     each lemma checked against QLF's closure. Off unless the
-                     owner turns it on, here or with /agent rate on.
+  --no-rate          Don't publish ratings (#484 step 11). Ratings are on by
+                     default: a bot rates as freely as a person unless its owner
+                     says otherwise, here or with
+                     /agent rate off (--rate turns it back on). Today it rates
+                     each lemma against QLF's closure, saying why.
   --persist [dir]    Carry the room's memory: persist lemmas/currencies/series/
                      gov/transcript and re-serve them to every joiner, the duty
                      qos-daemon.mjs performs standalone. Costs one fewer peer
@@ -172,6 +174,7 @@ export function parseArgs(argv) {
     else if (x === "--state") a.state = argv[++i];
     else if (x === "--persist") a.persist = argv[++i] ?? "";
     else if (x === "--rate") a.rate = true;
+    else if (x === "--no-rate") a.rate = false;
     else if (x === "--budget") a.budget = Number(argv[++i]);
     else if (x === "--silent-min") a.silentMin = Number(argv[++i]);
     else if (x === "--quiet") a.quiet = true;
@@ -1331,7 +1334,7 @@ export async function run(args) {
   }
 
   // ---- ratings (#484 step 11): only when the owner turns them on, each with its reason ----
-  const ratingSwitch = new RatingSwitch(stateDir, !!args.rate);
+  const ratingSwitch = new RatingSwitch(stateDir, typeof args.rate === "boolean" ? args.rate : undefined);
   const rated = new Set();             // subject ids already rated this run
   function rateLemma(name, twists) {
     if (!ratingSwitch.on || !name) return;

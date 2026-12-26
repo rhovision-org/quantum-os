@@ -78,8 +78,8 @@ await runner.test("nobody rates themselves; a bot is named as one", () => {
   assertEqual(tv.heardFrom({ subject: person(ana, "Ana"), value: 5 }, ana, "Ana", "r"), null);
   const r = new tv.RatingStore(mem(), me);
   r.set(person(bo, "Helper"), 3);
-  // A bot gives the reason for each rating (#484 step 11): without one it is not heard.
-  assertEqual(tv.heardFrom({ subject: file, value: 4, at: 1 }, bo, "Helper", "r", true), null);
+  // A bot rates as freely as a person (Jim, 2026-12-26): a reason is shown when given, never required.
+  assert(tv.heardFrom({ subject: file, value: 4, at: 1 }, bo, "Helper", "r", true) !== null);
   const v = tv.viewOf(r.list(), [tv.heardFrom({ subject: file, value: 4, at: 1, reason: "checked it" }, bo, "Helper", "r", true)], me);
   assert(v.get(`file:${file.id}`).reason.includes("Helper (a bot)"));
   assert(v.get(`file:${file.id}`).reason.includes("“checked it”"));

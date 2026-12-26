@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // bot-ratings.mjs — what a room agent rates, and why (quantum-os#484 step 11).
 //
-// A bot rates only when its owner turns it on (`--rate`, or `/agent rate on`
-// from the owner's browser), and every rating it publishes carries the reason
-// it gave. The browser drops a bot's rating that has no reason. A rating is
-// the bot's own opinion, under its own name, counted in a person's view only as
-// far as that person trusts the bot — never a vote, never a permission.
+// A bot rates as freely as a person (Jim, 2026-12-26: "the owner controls what
+// the bot can do, not us"). It rates unless its owner turns that off
+// (`--no-rate`, or `/agent rate off` from the owner's browser), and it says why
+// when it can. A rating is the bot's own opinion, under its own name, counted
+// in a person's view only as far as that person trusts the bot — never a vote,
+// never a permission.
 //
 // What it rates is what it can check from the record alone: a lemma's twists,
 // against QLF's closure. Nothing here guesses.
@@ -45,14 +46,16 @@ export function lemmaRating(name, twistText) {
   return { subject, value: 1, reason: `not a closure: ${why}` };
 }
 
-/** The owner's on/off switch, kept in the agent's state directory. Off unless turned on. */
+/** The owner's on/off switch, kept in the agent's state directory. On unless the owner turns it off. */
 export class RatingSwitch {
-  constructor(stateDir, initial = false) {
+  /** `start`: the owner's choice at launch (true/false), or undefined to keep what they last set. */
+  constructor(stateDir, start = undefined) {
     this.file = stateDir ? path.join(stateDir, "rating.json") : null;
-    this.on = initial;
-    if (!initial && this.file) {
-      try { this.on = JSON.parse(fs.readFileSync(this.file, "utf8")).on === true; } catch { /* absent = off */ }
+    this.on = true;
+    if (this.file) {
+      try { this.on = JSON.parse(fs.readFileSync(this.file, "utf8")).on !== false; } catch { /* absent = on */ }
     }
+    if (typeof start === "boolean") this.set(start);
   }
   set(on) {
     this.on = !!on;
@@ -80,9 +83,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const env = ratingEnvelope(lemmaRating("a", "^v"), 7);
   ok(env.kind === "rating-publish" && env.reason && env.at === 7, "envelope carries the reason");
   const dir = fs.mkdtempSync(path.join((process.env.TMPDIR || "/tmp"), "botrate-"));
-  ok(new RatingSwitch(dir).on === false, "off by default");
-  new RatingSwitch(dir).set(true);
-  ok(new RatingSwitch(dir).on === true, "the owner's switch persists");
+  ok(new RatingSwitch(dir).on === true, "on by default: a bot rates as freely as a person");
+  new RatingSwitch(dir).set(false);
+  ok(new RatingSwitch(dir).on === false, "the owner's off persists");
+  ok(new RatingSwitch(dir, true).on === true && new RatingSwitch(dir).on === true, "the owner turns it back on");
   console.log(fail ? `bot-ratings: ${fail} failed` : "bot-ratings: all passed");
   process.exit(fail ? 1 : 0);
 }

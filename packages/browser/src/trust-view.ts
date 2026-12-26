@@ -43,7 +43,7 @@ export interface HeardRating extends Subject {
   raterKind?: "person" | "group";
   raterLabel: string;
   bot?: boolean;
-  /** Why, in the rater's words (#484 step 11). A bot must give one; a person may. */
+  /** Why, in the rater's words (#484 step 11), when they give one. */
   reason?: string;
   value: number;
   at: number;
@@ -83,7 +83,6 @@ export function heardFrom(body: Record<string, unknown>, rater: string, raterLab
   if (!s || value === null) return null;
   if (s.kind === "person" && s.id === rater) return null;        // nobody rates themselves
   const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 300) : "";
-  if (bot && !reason) return null;                               // a bot gives the reason for each rating
   const at = typeof body.at === "number" && Number.isFinite(body.at) ? body.at : Date.now();
   return { ...s, rater, raterLabel: raterLabel.slice(0, 120), bot, value, at, room, ...(reason ? { reason } : {}) };
 }

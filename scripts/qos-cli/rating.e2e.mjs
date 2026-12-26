@@ -1,11 +1,11 @@
-// e2e: an agent rates only when its owner turns it on, and gives the reason (#484 step 11).
+// e2e: an agent rates as freely as a person, and its owner controls that (#484 step 11).
 //
 // In-process relay + the real agent.mjs (skeptic, with an owner capability) +
 // an owner peer and a visitor peer:
-//   1. off by default: a lemma gets no rating;
-//   2. a visitor asking to turn it on is refused;
-//   3. the owner turns it on: the next lemma is rated, signed, with its reason;
-//   4. the owner turns it off again, and a further lemma gets no rating.
+//   1. on by default: a lemma is rated, signed, with its reason;
+//   2. a visitor asking to turn it off is refused;
+//   3. the owner turns it off: a further lemma gets no rating;
+//   4. the owner turns it back on, and the next lemma is rated.
 // Run: node rating.e2e.mjs
 import { startRelay } from "./mini-relay.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -47,29 +47,28 @@ try {
   await until(() => agent, 120);
   ok(!!agent, "the agent joined");
   await sleep(800);
-  owner.broadcast({ kind: "lemma", name: "one", twists: "^v", who: "owner" });
-  await sleep(1500);
-  ok(ratings.length === 0, "off by default: no rating");
-
-  visitor.send(agent, { kind: "agent-ctl", op: "rate", owner: generateCapability("owner"), on: true });
-  await until(() => visitorReplies.length);
-  ok(visitorReplies[0]?.ok === false, "a visitor can't turn rating on");
-
-  owner.send(agent, { kind: "agent-ctl", op: "rate", owner: OWNER, on: true });
-  await until(() => replies.length);
-  ok(replies[0]?.ok === true && /rating is on/.test(replies[0].text), "the owner turns it on");
   owner.broadcast({ kind: "lemma", name: "two", twists: "^^<<", who: "owner" });
   const r = await until(() => ratings[0]);
-  ok(!!r, "the lemma is rated");
+  ok(!!r, "on by default: the lemma is rated");
   ok(r && r.value === 2 && /pairwise/.test(r.reason ?? ""), `with its reason — "${r?.reason}"`);
   ok(r && r.subject?.kind === "claim" && r.subject.id === "lemma:two:^^<<", "the subject is the lemma, as the browser names it");
   ok(r && !!r.dyncap, "the rating is signed");
 
+  visitor.send(agent, { kind: "agent-ctl", op: "rate", owner: generateCapability("owner"), on: false });
+  await until(() => visitorReplies.length);
+  ok(visitorReplies[0]?.ok === false, "a visitor can't turn it off");
+
   owner.send(agent, { kind: "agent-ctl", op: "rate", owner: OWNER, on: false });
-  await until(() => replies.length > 1);
+  await until(() => replies.length);
+  ok(replies[0]?.ok === true && /rating is off/.test(replies[0].text), "the owner turns it off");
   owner.broadcast({ kind: "lemma", name: "three", twists: "^v", who: "owner" });
   await sleep(1500);
-  ok(ratings.length === 1, "off again: no further rating");
+  ok(ratings.length === 1, "off: no further rating");
+
+  owner.send(agent, { kind: "agent-ctl", op: "rate", owner: OWNER, on: true });
+  await until(() => replies.length > 1);
+  owner.broadcast({ kind: "lemma", name: "four", twists: "^v", who: "owner" });
+  ok(!!(await until(() => ratings[1])), "back on: the next lemma is rated");
 } finally {
   try { owner.disconnect(); visitor.disconnect(); } catch {}
   try { wss.close(); } catch {}

@@ -8531,7 +8531,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       if (sub === "rate") {
         // /agent rate on|off [agent] — the owner turns an agent's ratings on or off (#484 step 11).
         const owner = agentOwnerCap(false);
-        if (!owner) { sys("✗ only an agent's owner can turn its ratings on — the agent you add with /agent add is yours"); break; }
+        if (!owner) { sys("✗ only an agent's owner can turn its ratings on or off — the agent you add with /agent add is yours"); break; }
         const v = (restWords[0] ?? "").toLowerCase();
         const on = v === "on" ? true : v === "off" ? false : undefined;
         const target = pickAgentFor(on === undefined ? restWords[0] : restWords[1]);
