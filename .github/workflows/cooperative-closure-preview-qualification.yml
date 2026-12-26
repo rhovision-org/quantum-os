@@ -1,0 +1,79 @@
+name: Isolated cooperative closure synthetic preview qualification
+on:
+  push:
+    branches:
+      - aria/cooperative-closure-preview-ci-20261226
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source parent and bounded diff
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD^)" = "e3469e9de84fc51cf94e15aa6b23436c61743048"
+          git diff --name-status HEAD^ HEAD | sort > "$RUNNER_TEMP/actual"
+          printf '%s\n' \
+            'A	.github/workflows/cooperative-closure-preview-qualification.yml' \
+            'A	packages/browser/test/cooperative-closure-preview-browser.mjs' \
+            'A	scripts/cooperative-closure-preview.mjs' \
+            'A	scripts/cooperative-closure-preview.test.mjs' | sort > "$RUNNER_TEMP/expected"
+          cmp "$RUNNER_TEMP/actual" "$RUNNER_TEMP/expected"
+          echo "b14b8179f6196c3e9afd4a103a9211fe6c54dd525cc66d868f8fbcc0c074c661  packages/browser/src/cooperative-closure.js" | sha256sum -c -
+          echo "c5d48b0399f0e5808aee099a92501c78620b85389fcfe0f3ddbeaf49f0e7b952  scripts/qos-cli/data/cooperative-closure-items.json" | sha256sum -c -
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Existing engine and fixed preview tests
+        run: |
+          node packages/browser/src/cooperative-closure.js --selftest
+          node --test scripts/cooperative-closure-preview.test.mjs
+          node scripts/cooperative-closure-preview.mjs > "$RUNNER_TEMP/preview.html"
+          echo "61820e55c7f523ecfe761e15487cfdc0b8112ee814c5a3003306f14eabb9829c  $RUNNER_TEMP/preview.html" | sha256sum -c -
+      - name: Install frozen browser dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install locked Chromium through Playwright
+        run: pnpm --filter @quantum-os/browser exec playwright install --with-deps chromium
+      - name: Exercise offline synthetic preview in actual sandboxed Chromium
+        run: node packages/browser/test/cooperative-closure-preview-browser.mjs
+      - name: Write limited-scope receipt
+        run: |
+          node --input-type=module - <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          import { createHash } from "node:crypto";
+          import { previewData } from "./scripts/cooperative-closure-preview.mjs";
+          const data=previewData(), digest=p=>createHash("sha256").update(readFileSync(p)).digest("hex");
+          const receipt={
+            source:data.source,
+            candidate:process.env.GITHUB_SHA,
+            engineSha256:digest("packages/browser/src/cooperative-closure.js"),
+            frozenBankSha256:digest("scripts/qos-cli/data/cooperative-closure-items.json"),
+            previewSha256:digest(process.env.RUNNER_TEMP+"/preview.html"),
+            existingFixtureChecks:data.fixtures.length,
+            browserLifecycleExamples:data.examples.length,
+            browserIndependentIndicators:48,
+            browserStructuredReceipts:12,
+            browserExternalRequests:0,
+            qlfDerivedAvailable:false,
+            experimentEvaluated:false,
+            fullRoomExercised:false,
+            scope:"static offline synthetic preview only"
+          };
+          writeFileSync(process.env.RUNNER_TEMP+"/receipt.json",JSON.stringify(receipt,null,2)+"\n");
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cooperative-closure-preview-receipt
+          path: |
+            ${{ runner.temp }}/receipt.json
+            ${{ runner.temp }}/preview.html
+          if-no-files-found: error
