@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { transform } from "esbuild";
 import { parseCharterV2PreviewRule, CHARTER_V2_PREVIEW_USAGE } from "../src/charter-v2-preview.js";
+import { evaluateCharterPollGate } from "../src/charter-poll-gate.js";
 
 // Run the exact production slash-command branch with deterministic app ports.
 // The separate backend suite owns protocol, signature and journal coverage.
@@ -35,7 +36,9 @@ function setup() {
     local:{anchor,revAddr:wallet,role:"admin"},
     legacy:{anchor:legacyAnchor,role:"member"}, // No wallet: not a trusted signer.
   },chain:refs,issues:[{id:"issue",title:"Adopt charter",pollId:"poll"}]};
-  const poll={id:"poll",status:"closed",method:"approval",options:[{id:"yes",text:"Approve"},{id:"no",text:"Reject"}]};
+  const poll={id:"poll",status:"closed",method:"approval",
+    options:[{id:"yes",text:"Approve"},{id:"no",text:"Reject"},{id:"abstain",text:"Abstain"}],
+    ballots:{local:["yes"]}};
   const room={roomId:"origin"}, other={roomId:"other"};
   const log={outputs:[],prompts:[],archives:[],journal:[],metadata:[],submit:[],signature:[]};
   const rg={group:{members:{[wallet]:true},admins:{[wallet]:true}}};
@@ -47,7 +50,8 @@ function setup() {
     sys:(v)=>log.outputs.push([env.activeRoom.roomId,v]),
     addMessage:(_who,v)=>log.outputs.push([env.activeRoom.roomId,v]),
     loadNodeConfig:()=>cfg, myPeerId:()=>"local", isAdmin:()=>group.members.local.role==="admin",
-    memberKeyFor:()=>"local", revAddressOf:()=>wallet, govWeights:()=>({}), tallyApproval:()=>env.tally,
+    memberKeyFor:()=>"local", revAddressOf:()=>wallet, govWeights:()=>({local:2}), tallyApproval:()=>env.tally,
+    evaluateCharterPollGate,
     charterPreviewTarget:(cfg,refs,w)=>({nodeUrl:cfg.url,groupUri:refs.group,issueUri:refs.issue,wallet:w,
       phloLimit:cfg.phloLimit,phloPrice:cfg.phloPrice}),
     assertCharterPreviewTarget:(old,now)=>assert.deepEqual(now,old,"target changed"),
@@ -82,6 +86,11 @@ test("plain prepare signs the V2 preset, supports overrides and refuses malforme
   assert.match(log.outputs.at(-1)[1],/Signed rule: .*simple-majority/);
   run(send); await setImmediate();
   assert.deepEqual(log.submit[0].charter.charterRule,{id:"simple-majority",version:1,settings:{}});
+  assert.deepEqual(log.submit[0].charter.decisions[0].quorum,
+    {yes:2,no:0,abstain:0,total:2,cast:1,eligible:2,quorumMet:true,
+      ballotHash:log.submit[0].charter.decisions[0].quorum.ballotHash,
+      electorateHash:log.submit[0].charter.decisions[0].quorum.electorateHash,
+      weightHash:log.submit[0].charter.decisions[0].quorum.weightHash,method:"approval"});
   const next=setup();
   next.run(["charter","prepare",...prepare.slice(2)]); await setImmediate();
   assert.ok(next.log.outputs.at(-1)[1].includes(JSON.stringify(chosenRule)));
@@ -125,6 +134,154 @@ test("explicit V2 preview then hash-confirmed handoff selects one unchanged rule
   assert.equal(log.submit.length,1,"legacy handoff never submits");
 });
 
+test("abstention counts for quorum but is excluded from the approve/reject majority", async()=>{
+  const {env,run,log,poll,group}=setup();
+  group.members.third={anchor:"c".repeat(64),role:"member"};
+  poll.ballots={local:["yes"],legacy:["no"],third:["abstain"]};
+  env.govWeights=()=>({local:4,legacy:2,third:2});
+  run(["charter","prepare-v2","issue","--rule","majority-with-quorum","--quorum","1/2"]);
+  await setImmediate();
+  assert.match(log.outputs.at(-1)[1],/approve=4, reject=2, abstain=2, cast=3\/3/);
+  run(send); await setImmediate();
+  assert.equal(log.submit.length,1);
+  const evidence=log.submit[0].charter.decisions[0].quorum;
+  assert.deepEqual({yes:evidence.yes,no:evidence.no,abstain:evidence.abstain,total:evidence.total,
+    cast:evidence.cast,eligible:evidence.eligible,quorumMet:evidence.quorumMet,method:evidence.method},
+    {yes:4,no:2,abstain:2,total:8,cast:3,eligible:3,quorumMet:true,method:"approval"});
+  assert.match(evidence.ballotHash,/^[a-f0-9]{64}$/);
+  assert.match(evidence.electorateHash,/^[a-f0-9]{64}$/);
+  assert.match(evidence.weightHash,/^[a-f0-9]{64}$/);
+});
+
+const pollFixture = {
+  id:"p",status:"closed",method:"approval",
+  options:[{id:"y",text:"Approve"},{id:"n",text:"Reject"},{id:"a",text:"Abstain"}],
+};
+const simple = {id:"simple-majority",version:1,settings:{}};
+const unitWeights = direct => Object.fromEntries([...direct].map(peer => [peer,1]));
+
+test("missing ballots do not count as abstentions", ()=>{
+  const rule={id:"majority-with-quorum",version:1,settings:{quorum:{numerator:3,denominator:4}}};
+  const poll={...pollFixture,ballots:{one:["y"]}};
+  const members={one:{},two:{}};
+  const below=evaluateCharterPollGate(rule,poll,members,unitWeights);
+  assert.equal(below.passed,false);
+  assert.equal(below.reason,"quorum-not-met");
+  const abstained=evaluateCharterPollGate(rule,{...poll,ballots:{one:["y"],two:["a"]}},
+    members,unitWeights);
+  assert.equal(abstained.passed,true);
+  assert.equal(abstained.cast,2);
+});
+
+test("non-participating ballot records are omitted from the accepted snapshot", ()=>{
+  const members={one:{},two:{}};
+  for (const [ballots,reason] of [
+    [{one:["y"],two:[]},"empty"],
+    [{one:["y"],two:["y","n"]},"invalid"],
+    [{one:["y"],two:["unknown"]},"invalid"],
+    [{one:["y"],departed:["n"]},"ineligible"],
+  ]) {
+    const baseline=evaluateCharterPollGate(simple,{...pollFixture,ballots:{one:["y"]}},members,unitWeights);
+    const result=evaluateCharterPollGate(simple,{...pollFixture,ballots},members,direct=>{
+      assert.deepEqual([...direct],["one"]);
+      return unitWeights(direct);
+    });
+    assert.equal(result.cast,baseline.cast);
+    assert.equal(result.approve,baseline.approve);
+    assert.equal(result.reject,baseline.reject);
+    assert.equal(result.passed,baseline.passed);
+    assert.equal(result.ballotHash,baseline.ballotHash);
+    assert.equal(result.weightHash,baseline.weightHash);
+    assert.equal(result.omitted[reason],1);
+  }
+});
+
+test("current admissions govern accepted seat participation", ()=>{
+  const members={one:{admission:"seat-one"},two:{admission:"seat-two"}};
+  const ballots={one:["y"],two:["a"]};
+  const verified=evaluateCharterPollGate(simple,{...pollFixture,ballots,
+    ballotAdmissions:{one:"seat-one",two:"seat-two"}},members,unitWeights);
+  assert.equal(verified.cast,2);
+  assert.equal(verified.abstain,1);
+  const stale=evaluateCharterPollGate(simple,{...pollFixture,ballots,
+    ballotAdmissions:{one:"seat-one",two:"retired-seat"}},members,direct=>{
+      assert.deepEqual([...direct],["one"]);
+      return unitWeights(direct);
+    });
+  assert.equal(stale.cast,1);
+  assert.equal(stale.abstain,0);
+  assert.equal(stale.omitted.ineligible,1);
+});
+
+test("the resolver receives only accepted direct voters; delegated weight is not turnout", async()=>{
+  const members={one:{admission:"seat-one"},two:{admission:"seat-two"},three:{admission:"seat-three"}};
+  const source=readFileSync(new URL("../src/gov.ts",import.meta.url),"utf8");
+  const {code}=await transform(source,{loader:"ts",target:"es2022",format:"esm"});
+  const {resolveWeights,delegationMapFor,trustWeightsFor}=await import(
+    "data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+  const port=await transform(slice("function govWeights(", "function createGroup("),
+    {loader:"ts",target:"es2022"});
+  const productionWeights=new Function("resolveWeights","delegationMapFor","trustWeightsFor",
+    port.code+"\nreturn govWeights;")(resolveWeights,delegationMapFor,trustWeightsFor);
+  const group={members,delegations:{two:{delegate:"one"},three:{delegate:"one"}}};
+  const issue={id:"issue"};
+  const poll={...pollFixture,ballots:{one:["y"]},ballotAdmissions:{one:"seat-one"}};
+  const result=evaluateCharterPollGate(simple,poll,members,direct=>{
+    assert.deepEqual([...direct],["one"]);
+    return productionWeights(group,issue,poll,direct);
+  });
+  assert.equal(result.cast,1);
+  assert.equal(result.eligible,3);
+  assert.equal(result.approve,3);
+  assert.equal(result.totalWeight,3);
+});
+
+test("invalid rule, electorate, option mapping or weights still fail closed", ()=>{
+  const poll={...pollFixture,ballots:{one:["y"]}};
+  const members={one:{}};
+  assert.throws(()=>evaluateCharterPollGate({...simple,id:"unknown"},poll,members,unitWeights));
+  assert.throws(()=>evaluateCharterPollGate(simple,poll,{},unitWeights),/invalid charter poll electorate/);
+  assert.throws(()=>evaluateCharterPollGate(simple,{...poll,options:[]},members,unitWeights),/ratification poll/);
+  assert.throws(()=>evaluateCharterPollGate(simple,poll,members,()=>({one:-1})),/invalid vote weight/);
+  assert.throws(()=>evaluateCharterPollGate(simple,poll,members,()=>({})),/invalid vote weight/);
+});
+
+test("preview displays omitted ballots without changing the accepted evidence", async()=>{
+  const {env,run,log,poll}=setup();
+  poll.ballots.legacy=[];
+  env.govWeights=(_group,_issue,_poll,direct)=>{
+    assert.deepEqual([...direct],["local"]);
+    return {local:2};
+  };
+  run(prepare); await setImmediate();
+  assert.match(log.outputs.at(-1)[1],/Omitted ballot records: empty=1, invalid=0, ineligible=0/);
+  run(send); await setImmediate();
+  assert.equal(log.submit.length,1);
+  assert.equal(log.submit[0].charter.decisions[0].quorum.cast,1);
+});
+
+test("non-admin members remain refused under the admin default", async()=>{
+  const {run,log,group}=setup();
+  group.members.local.role="member";
+  run(prepare); await setImmediate();
+  assert.match(log.outputs.at(-1)[1],/charter handoff requires a group admin/);
+  assert.equal(log.signature.length,0);
+  assert.equal(log.submit.length,0);
+});
+
+test("signed quorum blocks a poll below threshold and accepts exact threshold", async()=>{
+  const below=setup();
+  below.run(["charter","prepare-v2","issue","--rule","majority-with-quorum","--quorum","3/4"]);
+  await setImmediate();
+  assert.match(below.log.outputs.at(-1)[1],/quorum-not-met/);
+  assert.equal(below.log.signature.length,0);
+  const exact=setup();
+  exact.run(["charter","prepare-v2","issue","--rule","majority-with-quorum","--quorum","1/2"]);
+  await setImmediate();
+  assert.match(exact.log.outputs.at(-1)[1],/V2 PREVIEW ONLY/);
+  assert.equal(exact.log.signature.length,1);
+});
+
 test("a changed poll or room prevents V2 signing/submission after async preflight", async()=>{
   const {env,run,log,poll,other}=setup();
   run(prepare); await setImmediate();
@@ -142,6 +299,54 @@ test("a changed poll or room prevents V2 signing/submission after async prefligh
   assert.equal(log.archives.length,0);
   assert.equal(log.journal.length,0);
   assert.ok(log.outputs.every(([room])=>room==="origin"),"no result/error enters the new room");
+});
+
+test("poll ballots changing after preview invalidate the handoff", async()=>{
+  const {run,log,poll}=setup();
+  run(prepare); await setImmediate();
+  poll.ballots={local:["no"]};
+  run(send); await setImmediate();
+  assert.equal(log.submit.length,0);
+  assert.equal(log.prompts.length,0);
+  assert.match(log.outputs.at(-1)[1],/ratification changed since preview/);
+});
+
+test("same aggregate tally with different voter ballots is rejected", async()=>{
+  const {env,run,log,poll,group}=setup();
+  group.members.third={anchor:"c".repeat(64),role:"member"};
+  group.members.fourth={anchor:"d".repeat(64),role:"member"};
+  poll.ballots={local:["yes"],legacy:["yes"],third:["no"],fourth:["abstain"]};
+  env.govWeights=()=>({local:1,legacy:1,third:1,fourth:1});
+  run(["charter","prepare-v2","issue","--rule","majority-with-quorum","--quorum","1/2"]);
+  await setImmediate();
+  poll.ballots={local:["no"],legacy:["yes"],third:["yes"],fourth:["abstain"]};
+  run(send); await setImmediate();
+  assert.equal(log.submit.length,0);
+  assert.match(log.outputs.at(-1)[1],/ratification changed since preview/);
+});
+
+test("weight changes invalidate the prepared charter even when aggregate tallies stay equal", async()=>{
+  const {env,run,log,poll,group}=setup();
+  group.members.third={anchor:"c".repeat(64),role:"member"};
+  group.members.fourth={anchor:"d".repeat(64),role:"member"};
+  poll.ballots={local:["yes"],legacy:["yes"],third:["no"],fourth:["abstain"]};
+  env.govWeights=()=>({local:2,legacy:1,third:1,fourth:1});
+  run(["charter","prepare-v2","issue","--rule","majority-with-quorum","--quorum","1/2"]);
+  await setImmediate();
+  env.govWeights=()=>({local:1,legacy:2,third:1,fourth:1});
+  run(send); await setImmediate();
+  assert.equal(log.submit.length,0);
+  assert.match(log.outputs.at(-1)[1],/ratification changed since preview/);
+});
+
+test("membership identity changes invalidate the prepared charter", async()=>{
+  const {run,log,group}=setup();
+  run(prepare); await setImmediate();
+  group.members.legacy.anchor="e".repeat(64);
+  run(send); await setImmediate();
+  assert.equal(log.submit.length,0);
+  assert.equal(log.prompts.length,0);
+  assert.match(log.outputs.at(-1)[1],/group membership changed since preview/);
 });
 
 test("unknown outcome never retries or mutates metadata", async()=>{

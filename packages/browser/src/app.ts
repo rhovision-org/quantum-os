@@ -69,6 +69,7 @@ import { RatingStore, HeardStore, viewOf, viewLine, heardFrom, subjectFrom, subj
 import { projectCharterInput, projectLegacySuccessCharterBody, type SuccessCharter } from "./success-charter.js";
 import { buildQosCharterV2, encodeQosCharterReferenceV2 } from "./charter-v2-consumer.js";
 import { parseCharterV2PreviewRule, CHARTER_V2_PREVIEW_USAGE } from "./charter-v2-preview.js";
+import { evaluateCharterPollGate } from "./charter-poll-gate.js";
 import { signCharterAuthorization, verifyCharterAuthorizations, charterProposalId,
          charterPreviewTarget, assertCharterPreviewTarget } from "./charter-chain.js";
 import { archiveCharter } from "./charter-policy.js";
@@ -1155,6 +1156,7 @@ let groupStore: Map<string, Group> = new Map();
 type SuccessCharterV2 = Omit<SuccessCharter, "schema" | "version"> & {
   schema: "success-charter/2"; version: 2; charterRule: ReturnType<typeof parseCharterV2PreviewRule>;
 };
+type CharterPollEvidence = { yes:number; no:number; abstain:number; total:number; cast:number; eligible:number; quorumMet:boolean; ballotHash:string; electorateHash:string; weightHash:string };
 type CharterV2Draft = {
   room: typeof activeRoom; charter: SuccessCharterV2; voters: string[];
   target: ReturnType<typeof charterPreviewTarget>;
@@ -6039,10 +6041,16 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
           const charterOrigin = activeRoom;
           const inCharterRoom = () => activeRoom === charterOrigin && dyncapState?.anchor === meAnchor;
           const requireV2Context = (target: ReturnType<typeof charterPreviewTarget>,
-              issueId: string, pollId: string, evidence: {yes?:number;no?:number;total?:number}) => {
+              issueId: string, pollId: string, evidence: CharterPollEvidence,
+              rule: ReturnType<typeof parseCharterV2PreviewRule>,
+              expectedMembers: Array<{anchor:string;role:"admin"|"member"}>) => {
             if (!inCharterRoom()) throw new Error("charter room or identity changed; prepare again");
             assertCharterPreviewTarget(target, currentTarget());
             const group = groupStore.get(g.id)!;
+            const currentMembers = Object.values(group.members).map(m => `${m.anchor ?? ""}:${m.role}`).sort();
+            const previewMembers = expectedMembers.map(m => `${m.anchor}:${m.role}`).sort();
+            if (JSON.stringify(currentMembers) !== JSON.stringify(previewMembers))
+              throw new Error("group membership changed since preview; prepare again");
             const peer = myPeerId();
             const own = memberKeyFor(group, peer, meAnchor);
             if (!meAnchor || !own || group.members[own]?.revAddr !== target.wallet)
@@ -6051,13 +6059,13 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
             const poll = issue?.pollId ? pollStore.get(issue.pollId) : undefined;
             if (!issue || !poll || poll.id !== pollId || poll.status !== "closed" || poll.method !== "approval")
               throw new Error("ratification evidence changed; prepare again");
-            const approve = poll.options.find(o => /^(approve|adopt|yes|ratify)$/i.test(o.text.trim()));
-            const reject = poll.options.find(o => /^(reject|no)$/i.test(o.text.trim()));
-            const tally = tallyApproval(poll, govWeights(group, issue, poll));
-            const y = approve ? tally.counts[approve.id] ?? 0 : 0;
-            const n = reject ? tally.counts[reject.id] ?? 0 : 0;
-            if (!approve || !reject || poll.options.length !== 2 || y !== evidence.yes || n !== evidence.no ||
-                tally.totalBallots !== evidence.total || tally.totalBallots <= 0 || y <= n || y * 2 <= tally.totalBallots)
+            const gate = evaluateCharterPollGate(rule, poll, group.members,
+              (direct: Set<string>) => govWeights(group, issue, poll, direct));
+            if (!gate.passed || gate.approve !== evidence.yes || gate.reject !== evidence.no ||
+                gate.abstain !== evidence.abstain || gate.totalWeight !== evidence.total ||
+                gate.cast !== evidence.cast || gate.eligible !== evidence.eligible || gate.quorumMet !== evidence.quorumMet ||
+                gate.ballotHash !== evidence.ballotHash || gate.electorateHash !== evidence.electorateHash ||
+                gate.weightHash !== evidence.weightHash)
               throw new Error("ratification changed since preview; prepare again");
             // Only the locally controlled, current dyncap/wallet admin is a
             // trusted signer here. Other synced rows need not have wallets.
@@ -6083,17 +6091,18 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
             if (!iss || !poll || poll.status !== "closed" || poll.method !== "approval") {
               sys(CHARTER_V2_PREVIEW_USAGE + "\nA linked closed approval poll is required."); break;
             }
-            const yes = poll.options.find((o) => /^(approve|adopt|yes|ratify)$/i.test(o.text.trim()));
-            const no = poll.options.find((o) => /^(reject|no)$/i.test(o.text.trim()));
-            if (!yes || !no || poll.options.length !== 2) {
-              sys("the ratification poll must contain exactly 'approve' and 'reject' options"); break;
+            let gate: ReturnType<typeof evaluateCharterPollGate>;
+            try {
+              gate = evaluateCharterPollGate(previewRule, poll, g.members,
+                (direct: Set<string>) => govWeights(g, iss, poll, direct));
+            } catch (e) { sys(String(e)); break; }
+            if (!gate.passed) {
+              sys("no ratified approval under the selected charter rule: " + gate.reason); break;
             }
-            const weights = govWeights(g, iss, poll);
-            const count = tallyApproval(poll, weights);
-            const y = count.counts[yes.id] ?? 0, n = count.counts[no.id] ?? 0;
-            if (count.totalBallots <= 0 || y <= n || y * 2 <= count.totalBallots) {
-              sys("no ratified approval: requires a closed poll with a strict approving majority"); break;
-            }
+            const y = gate.approve, n = gate.reject;
+            const evidence: CharterPollEvidence = { yes:y, no:n, abstain:gate.abstain,
+              total:gate.totalWeight, cast:gate.cast, eligible:gate.eligible, quorumMet:gate.quorumMet,
+              ballotHash:gate.ballotHash, electorateHash:gate.electorateHash, weightHash:gate.weightHash };
             const mine = memberKeyFor(g, meId, meAnchor);
             if (!mine || g.members[mine]?.revAddr !== revAddressOf(cfg.key)) {
               sys("first publish the current deploy-key's REV address with /gov chain push"); break;
@@ -6110,7 +6119,7 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
                   group: { id:g.id, name:g.name, ...(g.uri ? {uri:g.uri} : {}) },
                   objectives: [{ id:iss.id, title:iss.title, keyResults:[] }],
                   decisions: [{ issueId:iss.id, pollId:poll.id, result:"adopted",
-                    quorum:{yes:y, no:n, total:count.totalBallots, method:"approval"} }],
+                    quorum:{...evidence, method:"approval"} }],
                   members: membership.map((m) => ({anchor:m.anchor!,role:m.role})),
                   ratifiedAtSeq,
                   proposer:meAnchor,
@@ -6127,7 +6136,8 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
                     checkedIdentity.genesis !== identity.genesis)
                   throw new Error("chain identity changed during charter preview");
                 if (charterV2Selections.get(key) !== selection || !inCharterRoom()) return;
-                const trustedMembers = requireV2Context(target, iss.id, poll.id, {yes:y, no:n, total:count.totalBallots});
+                const trustedMembers = requireV2Context(target, iss.id, poll.id, evidence, previewRule,
+                  membership.map(m => ({anchor:m.anchor!,role:m.role})));
                 const signature = signCharterAuthorization(built.charterHash, meAnchor, cfg.key!);
                 const charter = {...built.content, charterHash:built.charterHash, signatures:[signature]} as SuccessCharterV2;
                 verifyCharterAuthorizations(charter, trustedMembers);
@@ -6141,7 +6151,12 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
                   + "\nTarget node: " + target.nodeUrl + "\nIssue/4: " + target.issueUri
                   + "\nGroup/4: " + target.groupUri + "\nWallet: " + target.wallet
                   + "\nD-1 network/shard/genesis: " + identity.networkId + " / " + identity.shardId + " / " + identity.genesis
-                  + "\nPoll evidence: " + iss.id + " / " + poll.id + " (yes=" + y + ", no=" + n + ")"
+                  + "\nPoll evidence: " + iss.id + " / " + poll.id + " (approve=" + y + ", reject=" + n
+                  + ", abstain=" + gate.abstain + ", cast=" + gate.cast + "/" + gate.eligible
+                  + ", weighted total=" + gate.totalWeight + ", quorum="
+                  + (previewRule.id === "majority-with-quorum" ? (gate.quorumMet ? "met" : "not met") : "not required") + ")"
+                  + "\nOmitted ballot records: empty=" + gate.omitted.empty + ", invalid=" + gate.omitted.invalid
+                  + ", ineligible=" + gate.omitted.ineligible
                   + "\nVoter-roll preview: " + voters.join(", ") + "\nPublic reference preview: " + plan.title
                   + "\nPhlo limit/price: " + target.phloLimit + "/" + target.phloPrice
                   + "\nSigned settings describe the pending proposal, not a live policy or ratification."
@@ -6163,12 +6178,13 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
             if (charterV2InFlight.has(key) || !cfg.key) { sys("v2 handoff already in progress or wallet unavailable"); break; }
             const {charter, target, voters, identity, locator} = prepared;
             const decision = charter.decisions[0];
-            const evidence = decision?.quorum as {yes?:number;no?:number;total?:number} | undefined;
+            const evidence = decision?.quorum as CharterPollEvidence | undefined;
             if (!decision?.pollId || !evidence || charter.proposer !== meAnchor || charter.group.id !== g.id) {
               sys("signed charter context changed; prepare-v2 again"); break;
             }
             const pollId = decision.pollId;
-            const check = () => requireV2Context(target, decision.issueId, pollId, evidence);
+            const check = () => requireV2Context(target, decision.issueId, pollId, evidence,
+              charter.charterRule, charter.members);
             let trustedMembers: ReturnType<typeof check>;
             try { trustedMembers = check(); } catch (e) { sys(String(e)); break; }
             if (op === "export-v2") {
@@ -15329,9 +15345,8 @@ function govDirect(g: Group, issue: Issue, poll: Poll): { direct: Set<string>; o
   const own = Object.fromEntries(linked.map((v) => [v, linkedOwnWeight(g, groupStore.get(v.slice("group:".length)))]));
   return { direct, own, deleg: delegationMapWithOutside(g, issue.id, Date.now()) };
 }
-function govWeights(g: Group, issue: Issue, poll: Poll): Record<string, number> {
+function govWeights(g: Group, issue: Issue, poll: Poll, acceptedDirect?: Set<string>): Record<string, number> {
   const members = Object.keys(g.members);
-  const { direct, own, deleg } = govDirect(g, issue, poll);
   // Trust-weighted liquid democracy: a member carries 1 + the affirmative trust
   // others place in them (flat 1 each when no ratings exist → plain one-vote).
   const trust = trustWeightsFor(g);
@@ -15341,6 +15356,11 @@ function govWeights(g: Group, issue: Issue, poll: Poll): Record<string, number> 
   // An equal group is unchanged (1² = 1), so it gets the plain RMS.
   const base = issue.subject && issue.ratingMethod === "rms" && trust
     ? Object.fromEntries(Object.entries(trust).map(([m, w]) => [m, w * w])) : trust;
+  // Charter ratification supplies its validated current-member ballot set.
+  // Keep this electorate local; ordinary group votes may include linked ballots.
+  if (acceptedDirect !== undefined)
+    return resolveWeights(members, delegationMapFor(g, issue.id), acceptedDirect, base).weightByVoter;
+  const { direct, own, deleg } = govDirect(g, issue, poll);
   const sq = base !== trust;
   return resolveWithLinked(members, deleg, direct, base, sq ? Object.fromEntries(Object.entries(own).map(([v, w]) => [v, w * w])) : own).weightByVoter;
 }
