@@ -17,6 +17,7 @@ Detail pages hang off this one:
 | [rholang.md](rholang.md) | the `$`/`+` macro language, the `%` capability-macro registry, the `/rholang` chain client |
 | [commands.md](commands.md) | every slash command |
 | [experience-tiers.md](experience-tiers.md) | Simple / Advanced / Expert progressive disclosure, feature packs, and what a tier is (and is not) |
+| [levels-and-trust.md](levels-and-trust.md) | why the level you see and the trust a group gives you are separate, how trust grows, and where FreeTrust fits |
 | [appearance.md](appearance.md) | Consumer / Standard / IDE styles, Light / Neutral / Dark schemes, the token system, and how appearance stays orthogonal to Experience |
 | [the-quantum.md](the-quantum.md) | why the pieces work: the a priori database of the possible, native active inference, strange loops (reflection) and history selection, each mapped to the code here, in rhogov and in rholo |
 | [qos-process.md](qos-process.md) | named QOS processes: the finite event contract, dyncap-attributed lifecycle, deterministic orchestration, failure modes, and the chain boundary (gate quantum-os#264) |
