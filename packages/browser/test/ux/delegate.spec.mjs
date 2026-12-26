@@ -238,3 +238,42 @@ test("a closed vote, a recorded decision and an open issue each offer to name so
     expect([...a.errors, ...b.errors]).toEqual([]);
   } finally { for (const u of [a, b]) await u?.context.close(); }
 });
+
+test("an item that waits says when it starts, stops on an objection, and starts by itself", async ({ browser }) => {
+  test.setTimeout(120_000);   // the shortest wait there is, in real time
+  const a = await openUser(browser);
+  let b;
+  try {
+    b = await openPeerInRoom(browser, a.page);
+    await connectPair(a.page, b.page);
+    await run(a.page, "/delegate Bob to sell the van --wait 2h");
+    const mine = card(a.page, "Bob to sell the van"), theirs = card(b.page, "Bob to sell the van");
+    await expect(theirs).toContainText("once agreed, it waits 2 hours for objections");
+    await press(theirs, "I'll do it");
+    await expect(mine).toContainText(/agreed — starts .* unless someone objects/);
+    await expect(theirs.getByRole("button", { name: "Done" })).toHaveCount(0);
+    await press(mine, "Object");
+    await expect(theirs).toContainText("stopped by an objection");
+    await press(mine, "Withdraw my objection");
+    await expect(theirs).toContainText("agreed — starts");
+    // Passing it on keeps the wait.
+    await press(theirs, "Pass it on");
+    await press(theirs, "Alice (asked you)");
+    await expect(card(a.page, "Alice to sell the van")).toContainText("waits 2 hours");
+
+    await run(a.page, "/gov new Garden");
+    await run(a.page, "/gov delegating wait 2h");
+    await expect(a.page.locator("#messages")).toContainText("then 2 hours without an objection");
+    await run(a.page, "/delegate in Garden: me to dig --wait 1h");
+    await expect(a.page.locator("#messages")).toContainText("give at least that long");
+
+    // The time passes while nobody touches anything.
+    await run(a.page, "/delegate Bob to wash up --wait 1m");
+    await press(card(b.page, "wash up"), "I'll do it");
+    await expect(card(a.page, "wash up")).toContainText("agreed — starts");
+    await expect(card(a.page, "wash up")).toContainText("under way", { timeout: 75_000 });
+    await press(card(b.page, "wash up"), "Done");
+    await expect(card(a.page, "wash up")).toContainText("✓ done");
+    expect([...a.errors, ...b.errors]).toEqual([]);
+  } finally { for (const u of [a, b]) await u?.context.close(); }
+});
