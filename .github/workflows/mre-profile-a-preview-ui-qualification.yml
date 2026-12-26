@@ -7,19 +7,20 @@ permissions:
   contents: read
 jobs:
   preview-ui:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify exact source parent and limited change scope
         run: |
           set -eu
-          test "$(git rev-parse HEAD^)" = "1a0df530519d9a11564c3ae58a8375a4bc58b531"
-          test "$(git rev-parse HEAD~2)" = "7dc78f0d569fd67fa92785871f2d44285080f043"
-          git diff --name-status HEAD~2 HEAD | sort > "$RUNNER_TEMP/actual"
+          test "$(git rev-parse HEAD^)" = "c7620aa5c73430df86ba5207067ba53a130d302f"
+          test "$(git rev-parse HEAD~2)" = "1a0df530519d9a11564c3ae58a8375a4bc58b531"
+          test "$(git rev-parse HEAD~3)" = "7dc78f0d569fd67fa92785871f2d44285080f043"
+          git diff --name-status HEAD~3 HEAD | sort > "$RUNNER_TEMP/actual"
           printf '%s\n' \
             'A	.github/workflows/mre-profile-a-preview-ui-qualification.yml' \
             'M	.gitignore' \
