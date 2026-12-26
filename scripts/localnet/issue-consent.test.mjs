@@ -29,7 +29,7 @@ test('both outcomes count distinct responders against the effective roll', () =>
   }
 });
 
-import { GROUP_RHO, GROUP_V5_RHO, GROUP_V6_RHO, installCouncilGroupProgram, installGroupProgram, installParentGroupProgram, installCouncilIssueProgram } from '../../packages/browser/src/rgov-core.js';
+import { GROUP_RHO, GROUP_V5_RHO, GROUP_V6_RHO, installCouncilGroupProgram, installGroupProgram, installParentGroupProgram, installCouncilIssueProgram, installIssueProgram, installOpenIssueProgram, ISSUE_V6_RHO, openIssueProgram } from '../../packages/browser/src/rgov-core.js';
 
 test('Council installers advertise only the supported version and verbs', () => {
   assert.doesNotMatch(GROUP_RHO, /exitSupported|adminReady/);
@@ -53,6 +53,20 @@ test('the parent check is only in Group/6, and earlier versions keep their exact
   assert.equal(sha(installCouncilGroupProgram()), 'e946a02b6a4d2b0afccd478dbcb8980ca896d831303b62d10b2f0b0178ac7123');
   for (const old of [GROUP_RHO, GROUP_V5_RHO]) assert.doesNotMatch(old, /parentOf|refuseCreate|parentAdminSupported/);
   assert.match(GROUP_V6_RHO, /refuseCreate!\(me, gid, s, \*refusal\)/);
+});
+
+test('a vote open to everyone is only in Issue/6, and earlier versions keep their exact bytes', () => {
+  const sha = s => createHash('sha256').update(s).digest('hex');
+  assert.equal(sha(installIssueProgram()), 'e9303632b315b0a2846d7716dac1555408cffb5ac1b9d19d841f07a96f392c1b');
+  assert.equal(sha(installCouncilIssueProgram()), '01375c922056bd9907de94882efbeaebed50f888565e766d0b9555b27c1cef42');
+  for (const old of [ISSUE_RHO, candidate]) assert.doesNotMatch(old, /anyone"|openToAll/);
+  assert.ok(installOpenIssueProgram().includes('("version", "Issue/6")'));
+  // Set when the issue is opened, read when a ballot arrives, changed by nothing.
+  assert.equal(ISSUE_V6_RHO.match(/"anyone"/g).length, 2);
+  assert.match(ISSUE_V6_RHO, /contains\(me\) or i\.getOrElse\("anyone", false\)\] \{/);
+  const args = ['rho:id:x', 'p', '~polls', 'Lunch?', 'approval', ['Soup'], []];
+  assert.match(openIssueProgram(...args), /"open"/);
+  assert.match(openIssueProgram(...args, { toAll: true }), /"openToAll"/);
 });
 
 test('exit removes both delegation directions and requires a willing successor', () => {
