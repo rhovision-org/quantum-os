@@ -42,22 +42,42 @@ The association's decision is **proved** only when its own votes, every linked a
 4. **A group can answer with a signed issue.** `/gov answer <question> signed` opens it, as `/gov vote … signed` does today. An ordinary answer stays the default.
 5. **Belonging is signed too.** Today a connection between two groups is ordinary room state. For the whole decision to be proved, the reader must also see that the group really was connected. So each side's `/gov connect` also makes a small signed record, by an admin whose role comes from the group's signed membership. Until both records are there, "this group was connected" stays on the asker's word, and the decision reads partly.
 
+### History stays as it was
+
+- **The closing pins what it relied on:** each side's connection record and each group's own closing, by signature, as it already pins the association's membership records. The check reads those, never the connection or the members as they are today.
+- **Disconnecting later changes nothing already decided.** It is a newer record, which ends the connection for questions closed after it. An earlier decision still checks, and the report can add that the groups are no longer connected.
+- **Connecting grants no membership.** It doesn't admit anyone to either group, give them a seat or let them vote there. It only lets one group's released answer count as one linked vote.
+- **There is no trusted clock.** If this browser holds a disconnection that the closing doesn't mention, the report says so, and can't say which came first.
+
+### Four kinds of evidence, kept apart
+
+| Kind | Meaning |
+|---|---|
+| verified | recomputed here from signed records |
+| reported | someone's word, shown with whose |
+| private or missing | the group keeps its votes private, or this browser doesn't hold the records; the report says which |
+| contradictory | signed records held here disagree; neither is chosen |
+
+Only verified evidence makes a decision proved. The other three are never merged into it or into each other.
+
 ## Choices
 
 - **Signing stays opt-in.** The association's issue is signed only if its asker chooses that. Each group separately chooses whether its answer is signed. The association can't require it.
 - **An unproved answer still counts, with its label.** The default is permissive. A group that wants to count only proved answers could be given that setting later, if someone asks for it.
 - **A group's privacy setting wins.** If a group doesn't show its votes to outsiders, its answer is never shown as proved to them. The browser says so rather than showing the votes.
 - **People can still vote in an association directly.** Whether it is for groups only is up to its members, and the app doesn't enforce it.
-- **Someone in two of its groups takes part in both answers.** Each group's answer is its own decision, so this isn't hidden or corrected. The report can't show that the groups have different members.
+- **Someone in two of its groups takes part in both answers.** Each group's answer is its own decision, so this isn't hidden or corrected.
 
 ## Limits
 
 - **One room, for now.** Every group has to be in the same room, because signed membership can be checked only there ([why](room-decision-records.md#inside-the-room-only-for-now)). Answers relayed from another room still count, as the group's word.
 - **Trust weights and delegated votes** aren't signed yet, so an association that counts by trust, or an answer that carries delegated votes, reads partly.
 - **Chain decisions.** `/gov chain check` already recounts one. Linking an association's vote to it needs the group's contract address and the block in the closing, and is left for later.
-- **A proof covers the records shown.** It can't show that every group was asked, or that an answer wasn't left out. The report lists connected groups whose answer wasn't counted when this browser holds one.
+- **A proof covers the records shown.** It can't show that everyone took part, that every group was asked, that an answer wasn't left out, or that the groups have different members. The report lists connected groups whose answer wasn't counted when this browser holds one.
 
 ## Order of work
+
+The two new record formats extend the exception in [SECURITY.md](../SECURITY.md#architecture-decision-transferable-room-records-375--381), so they are reviewed separately, with the code.
 
 1. The second version of the closing, `/gov answer … signed`, the one-level check and the report, with a test in a real browser: two groups and an association in one room.
 2. Signed connection records.
