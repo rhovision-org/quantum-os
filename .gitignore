@@ -3,6 +3,7 @@ node_modules/
 dist/
 pkg/
 packages/zfa-core-wasm/
+packages/browser/public/mre-profile-a/
 *.wasm
 .DS_Store
 # Playwright UX suite artifacts

@@ -1,0 +1,88 @@
+name: Isolated Profile A estimate preview qualification
+on:
+  push:
+    branches:
+      - aria/mre-profile-a-preview-ui-20261226
+permissions:
+  contents: read
+jobs:
+  preview-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source parent and limited change scope
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD^)" = "7dc78f0d569fd67fa92785871f2d44285080f043"
+          git diff --name-status HEAD^ HEAD | sort > "$RUNNER_TEMP/actual"
+          printf '%s\n' \
+            'A	.github/workflows/mre-profile-a-preview-ui-qualification.yml' \
+            'M	.gitignore' \
+            'M	docs/commands.md' \
+            'M	package.json' \
+            'M	packages/browser/src/app.ts' \
+            'A	packages/browser/src/mre-profile-a-preview.ts' \
+            'A	packages/browser/test/mre-profile-a-preview.test.mjs' | sort > "$RUNNER_TEMP/expected"
+          cmp "$RUNNER_TEMP/actual" "$RUNNER_TEMP/expected"
+          echo "99b85c395e792eed8b30708d493c03f87d778965634b6db449a04d77759d832f  crates/mre-core/tests/qlf_vectors.json" | sha256sum -c -
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned wasm-pack
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      - name: Build locked native test and web WASM bindings
+        run: |
+          cargo test --locked -p mre-core
+          wasm-pack build crates/zfa-core --target web --out-dir ../../packages/zfa-core-wasm --scope quantum-os -- --features wasm --locked
+          pnpm build:mre-profile-a-preview
+      - name: Install locked browser dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck and build browser without deployment
+        run: |
+          pnpm --filter @quantum-os/browser typecheck
+          pnpm build:browser
+          cmp packages/browser/public/mre-profile-a/mre_core_bg.wasm packages/browser/dist/mre-profile-a/mre_core_bg.wasm
+          cmp packages/browser/public/mre-profile-a/mre_core.js packages/browser/dist/mre-profile-a/mre_core.js
+          git diff --exit-code
+      - name: Install pinned Chromium through locked Playwright
+        run: pnpm --filter @quantum-os/browser exec playwright install --with-deps chromium
+      - name: Exercise local preview component fixture and actual 12-vector web WASM mode
+        run: |
+          set -eu
+          export MRE_CHROMIUM_BIN="$(cd packages/browser && node --input-type=module -e 'import { chromium } from "@playwright/test"; console.log(chromium.executablePath())')"
+          node packages/browser/test/mre-profile-a-preview.test.mjs
+          MRE_PROFILE_A_REAL_WASM=1 node packages/browser/test/mre-profile-a-preview.test.mjs
+      - name: Write successful limited-scope receipt
+        run: |
+          node --input-type=module - <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          import { createHash } from "node:crypto";
+          const digest=p=>createHash("sha256").update(readFileSync(p)).digest("hex");
+          const receipt={
+            source:"7dc78f0d569fd67fa92785871f2d44285080f043",
+            candidate:process.env.GITHUB_SHA,
+            vectorSha256:digest("crates/mre-core/tests/qlf_vectors.json"),
+            webWasmSha256:digest("packages/browser/public/mre-profile-a/mre_core_bg.wasm"),
+            browserBuild:true,
+            localComponentFixture:true,
+            actualComponentWebWasmVectors:12,
+            fullAppRoomExercised:false,
+            scope:"local mathematical component; no room data, governance, deployment or chain claims"
+          };
+          writeFileSync(process.env.RUNNER_TEMP+"/mre-preview-ui-receipt.json",JSON.stringify(receipt,null,2)+"\n");
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mre-preview-ui-receipt
+          path: ${{ runner.temp }}/mre-preview-ui-receipt.json
+          if-no-files-found: error
