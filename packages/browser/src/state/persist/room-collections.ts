@@ -97,6 +97,8 @@ export const chatRecordSpec = (room: string, now?: () => number) =>
   arrayRecordSpec<unknown>("qos.chat", `qos-chat-${room}`, "chat transcript projection for one room", () => true, now);
 export const estimateRecordSpec = (room: string, now?: () => number) =>
   objectRecordSpec("qos.estimate", `qos-estimate-${room}`, "estimate round for one room", isObject, now);
+export const delegationsRecordSpec = (room: string, now?: () => number) =>
+  objectRecordSpec("qos.delegations", `qos-delegations-${room}`, "delegated tasks and decisions for one room", isObject, now);
 export const ignoredSyncRecordSpec = (room: string, now?: () => number) =>
   arrayRecordSpec<string>("qos.ignored-sync", `qos-ignored-sync-${room}`, "probe ignored-for-sync peers for one room", stringArray, now);
 export const channelSubsRecordSpec = (room: string, now?: () => number) =>

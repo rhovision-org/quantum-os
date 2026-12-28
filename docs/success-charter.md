@@ -106,9 +106,19 @@ Group membership check.
 ### Interactive commands
 
 After `/gov show <group>`, `/gov chain install` (if necessary), and
-`/gov chain push`, hold a **closed** two-option approval poll linked to a
-group issue. The choices must be `approve` and `reject` (or their accepted
-synonyms) and approval must have a strict majority.
+`/gov chain push`, hold a **closed** approval poll linked to a group issue.
+Options must uniquely identify `approve`, `reject`, and optionally `abstain`
+(or accepted synonyms). Preparation applies the signed V2 rule: approval
+weight must strictly exceed rejection weight, and the configured quorum (if
+any) must be met, including equality at its threshold. Only direct, eligible
+current-seat ballots selecting exactly one recognized option count toward
+turnout. Abstention counts toward turnout but not the approve/reject
+denominator; a missing or withdrawn ballot does not count as abstention.
+Invalid choices and ballots outside the current electorate are omitted.
+Delegation contributes resolved weight, not additional direct turnout.
+Preparation and handoff re-evaluate the currently observed room membership
+and accepted ballots; this is not an independent closing-time snapshot.
+A per-group default override is not implemented.
 
 ```text
 /gov issue list
@@ -122,7 +132,8 @@ synonyms) and approval must have a strict majority.
 Choose one of the two preparation commands above. The first signs the default
 preset. The second signs an explicit quorum. Use `export-v2` for the exact signed JSON.
 The read-only preview shows the rule, content hash,
-Proposal ID, poll counts, target node and RhoGov Issue URI. It uses the
+Proposal ID, accepted poll counts and omitted ballot-record counts,
+target node and RhoGov Issue URI. It uses the
 signer's existing dyncap anchor and wallet, and validates the **secp256k1**
 wallet signature and its already published group REV address. The
 `ratifiedAtSeq` field is the signer's *observed* dyncap sequence at
@@ -162,7 +173,7 @@ Status recognizes a version 2 reference without treating it as verified policy.
 A hash-only read reports the proposal as pending and the signed charter as
 unverified. It does not publish a version 2 charter or establish ratification.
 
-### On-chain encoding
+### Legacy on-chain encoding (success-charter/1)
 
 The proposal id is `success-charter-<charterHash>`.
 
@@ -181,11 +192,15 @@ is reported as `hash-verified`. Missing bytes are reported as `unavailable`.
 Older full-title proposals require separate inspection and block a new
 submission under the same id.
 
-One explicit choice per voter counts toward turnout. Strictly more than half
+For legacy `success-charter/1` only, one explicit choice per voter counts
+toward turnout. Strictly more than half
 the frozen roll must cast approve, reject or abstain. Below that threshold the
 audit reports `no-quorum`. The current interpretation includes abstention weight
 in cast weight. Approval requires strictly more than half that weight and a
 matching native winner. A diagnostic never changes the chain-facing status.
+V2 instead evaluates the signed rule and excludes abstention weight from the
+approval denominator. Its matched native tally audit remains diagnostic and
+does not establish finality or independent ratification.
 A common deadline and a pinned settlement and native tally are outstanding.
 
 Signatures use `sc1:<anchor>:<compressed-secp256k1-pubkey>:<compact-signature>`

@@ -74,7 +74,7 @@ never depends on the UI tier.
 | Surface | Simple | Advanced | Expert |
 |---|---|---|---|
 | Chat, name, people, files, calls, room tabs | ✓ | ✓ | ✓ |
-| Polls, estimates, decisions, Ask (when an agent is present) | ✓ | ✓ | ✓ |
+| Polls, estimates, decisions, delegating tasks, Ask (when an agent is present) | ✓ | ✓ | ✓ |
 | Screen recording, full file management, `/share`, `/persist`, `/channel`, `/goal` | — | ✓ | ✓ |
 | Identity save/restore (Settings → Your account) | ✓ | ✓ | ✓ |
 | Currencies + notes | — | Value pack | ✓ |

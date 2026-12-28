@@ -57,8 +57,8 @@ startup. Commands marked **shared** broadcast their output to all peers in the r
 **Expert** (Settings → Experience; see [experience-tiers.md](experience-tiers.md)).
 `/help` lists the commands the current tier offers and `/help --all` lists everything;
 the tier filters *discovery*, not capability — every command below still runs when typed
-at any tier. Simple's click-through decision tools are `/poll`, `/estimate`, `/decide`
-and `/ask`.
+at any tier. Simple's click-through decision tools are `/poll`, `/estimate`, `/decide`,
+`/delegate` and `/ask`.
 
 ---
 ### `/help`
@@ -92,6 +92,7 @@ QLF slash commands:
   /poll [sub]      — group vote: new <q> [| seeds] [ranked] · add · vote · status · lock · close · remove · list
   /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · export
   /estimate [sub]  — robust group numeric estimate: new <q> · <number> · status · close (median)
+  /delegate <name> to <task> — ask someone to do it; one other person agrees and it is theirs (<name> decides <question> [| choices] · in <group>: … · second · object · withdraw · accept · decline · done · take · pass · change · list)
   /gov [sub]       — liquid-democracy + liquid-trust groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · say · status
   /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list
   /rdv [sub]       — n-party atomic rendezvous (swap|counter|accept|reject|abort|list)
@@ -124,6 +125,11 @@ Estimate cards can optionally include a local Profile A mathematical preview: ex
 probabilities, never room estimates or governance weights. Run `pnpm build:mre-profile-a-preview` before
 `pnpm build:browser` (or before starting Vite) to include the generated web assets. Without both generated
 assets, a clean browser build omits the preview button. The estimate median and IQR are unchanged.
+`/delegate Ana to book the hall` hands someone a task, and `/delegate Ana decides the hall | Oak Room, Library`
+a decision: it is theirs once one other person agrees, and an objection stops it. A group can make its
+delegations start at once, wait for objections or need a vote (`/gov delegating go|second|wait [2h]|vote`) ([delegation.md](delegation.md)).
+"Who will do this?" on a closed vote or a recorded decision, and "Let someone decide" on an open issue, fill the line in for you.
+That is separate from `/gov delegate`, which moves only your own vote.
 See [Group_Decisions.md](../Group_Decisions.md) for the full family of decision processes the
 interface supports.
 
@@ -157,7 +163,7 @@ capability-scoped groups, issues, and **liquid democracy** (`/gov delegate` — 
 transitive, revocable) with a deterministic joiner-local tally. It extends to **liquid
 *trust***: `/gov trust <member> <0–5>` confers a trust level *strictly below your own* in
 an admin-rooted hierarchy (vote weight = `1 + level`, only in a group that records
-`/gov weights trust`; a rating alone never changes the count, and `/gov weights by vote` lets only a group vote change that rule; `/gov outside on`, `/gov delegate <connected group> [on <issue>] [for <days>]`, `/gov ask <issue> to <group>` and `/gov answer <question>` delegate a vote outside the group, returned as one linked ballot; `/gov connect <group>` and `/gov release <issue> to <group>` connect two groups (both sides agree) and send one decided question to the other, after a preview; `/gov openness <while> [once]` sets how much non-members are shown (open by default; on screen only, and a chain push leaves out questions that weren't fully open); `/gov rate <target> [rms|median|max]` asks the group to rate something, worked out once its vote closes by the root mean square unless the asker picks the median or the highest rating), and `/gov censure` makes vouching a
+`/gov weights trust`; a rating alone never changes the count, and `/gov weights by vote` lets only a group vote change that rule; `/gov outside on`, `/gov delegate <connected group> [on <issue>] [for <days>]`, `/gov ask <issue> to <group>` and `/gov answer <question> [signed]` delegate a vote outside the group, returned as one linked ballot; `/gov connect <group>` and `/gov release <issue> to <group>` connect two groups (both sides agree) and send one decided question to the other, after a preview; `/gov openness <while> [once]` sets how much non-members are shown (open by default; on screen only, and a chain push leaves out questions that weren't fully open); `/gov vote <issue> \| a, b signed` opens a signed issue, where each vote is signed (never the default), and `/gov check [issue]` recounts one once closed ([room decision records](room-decision-records.md)), following each connected group's signed answer to that group's own decision ([associations](associations.md)); `/gov rate <target> [rms|median|max]` asks the group to rate something, worked out once its vote closes by the root mean square unless the asker picks the median or the highest rating), and `/gov censure` makes vouching a
 **stake** — a ⅔ quorum of eligible peers (even over an admin) discredits a member who holds
 undeserved trust and *slashes everyone who vouched for them*. By default, and with no ratings,
 it is exactly one-person-one-vote. See [Governance.md](../Governance.md), and [Room_Best_Practices.md](../Room_Best_Practices.md)

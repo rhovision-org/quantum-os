@@ -16,6 +16,8 @@
 //   … --council [--council-only]   the Council contracts, Group/5 and Issue/5
 //   … --group6 [--council-only]    the same walk on Group/6, with its own rule
 //   … --group6-only                just Group/6: leaving a group, and its own rule
+//   … --issue6 [--council-only]    the Council walk on Issue/6, with its own rule
+//   … --issue6-only                just Issue/6: a vote open to everyone
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as C from "../../packages/browser/src/rgov-core.js";
@@ -26,7 +28,8 @@ const arg = (flag, dflt) => {
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
 };
 const group6 = process.argv.includes("--group6") || process.argv.includes("--group6-only");
-const council = group6 || process.argv.includes("--council") || process.argv.includes("--council-only");
+const issue6 = process.argv.includes("--issue6") || process.argv.includes("--issue6-only");
+const council = group6 || issue6 || process.argv.includes("--council") || process.argv.includes("--council-only");
 const NODE = arg("--node", council ? "http://127.0.0.1:40403" : "https://rnodeapi.rhobot.net");
 if (council && !["127.0.0.1", "localhost", "[::1]"].includes(new URL(NODE).hostname)) {
   throw new Error("Council checks require a disposable loopback node");
@@ -132,7 +135,7 @@ console.log(`rgov-core check — ${NODE}\nalice ${A}\nbob   ${B}\n`);
 // ── install ──────────────────────────────────────────────────────────────────
 const iv = await write("install Inbox", alice, C.installInboxProgram());
 const gv = await write("install Group", alice, group6 ? C.installParentGroupProgram() : council ? C.installCouncilGroupProgram() : C.installGroupProgram());
-const sv = await write("install Issue", alice, council ? C.installCouncilIssueProgram() : C.installIssueProgram());
+const sv = await write("install Issue", alice, issue6 ? C.installOpenIssueProgram() : council ? C.installCouncilIssueProgram() : C.installIssueProgram());
 const INBOX = uriOf(iv), GROUP = uriOf(gv), ISSUE = uriOf(sv);
 console.log(`  Inbox ${INBOX}\n  Group ${GROUP}\n  Issue ${ISSUE}\n`);
 if (!INBOX || !GROUP || !ISSUE) { console.log("install failed — stopping"); process.exit(1); }
@@ -143,6 +146,44 @@ if (council) {
   const self = (uri, verb, args) => C.writeProgram(uri, "self", verb, args.map(q));
   for (const [uri, probe] of [[GROUP, "exit"], [ISSUE, "sealed"], [ISSUE, "commitments"], [ISSUE, "consent"], [ISSUE, "consentArgsPolicy"], [ISSUE, "consentPolicy"], [ISSUE, "consentCombinedPolicy"]]) {
     await read(probe, C.readProgram(uri, probe + "Supported", []), v => v[0] === true);
+  }
+  // ── Issue/6: a vote open to everyone (#516) ───────────────────────────
+  // Bob is on no roll here: what lets him vote is how the issue was opened.
+  if (issue6) {
+    const refused = why => vs => vs.some(v => Array.isArray(v) && v[0] === "gov-error" && String(v[1]).includes(why));
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const issueRead = (label, id, check) => read(label, C.readProgram(ISSUE, "issueOf", [q(id)]), ([i]) => check(i));
+    const open = (label, id, voters, toAll) =>
+      write(label, alice, C.openIssueProgram(ISSUE, id, "~polls", "Lunch?", "approval", ["Pizza", "Soup"], voters, { toAll }), has("opened"));
+    await read("openToAllSupported", C.readProgram(ISSUE, "openToAllSupported", []), v => v[0] === true);
+    await open("open a poll to everyone", "poll", [], true);
+    await write("someone on no roll votes", bob, C.castProgram(ISSUE, "poll", ["Pizza"]), has("cast"));
+    await write("and changes their mind", bob, C.castProgram(ISSUE, "poll", ["Soup"]), has("cast"));
+    await write("the opener votes too", alice, C.castProgram(ISSUE, "poll", ["Soup"]), has("cast"));
+    await issueRead("one ballot per key, and the roll is untouched", "poll",
+      i => i?.anyone === true && same(i.voters, {}) && Object.keys(i.ballots).length === 2 && same(i.ballots[B], ["Soup"]));
+    await read("the node counts one vote per key",
+      `new return, weigh(\`rho:gov:resolveWeights\`), tally(\`rho:gov:tally\`), w, t in {
+         weigh!([${q(A)}, ${q(B)}], {}, {}, *w) | for (@weights <- w) {
+           tally!({${q(A)}: ["Soup"], ${q(B)}: ["Soup"]}, weights, "approval", *t) | for (@won <- t) { return!((weights, won)) } } }`,
+      ([[weights, won]]) => weights[A] === 1 && weights[B] === 1 && JSON.stringify(won).includes("Soup"));
+    await write("a poll can't be opened again as a closed one", alice,
+      C.openIssueProgram(ISSUE, "poll", "~polls", "Lunch?", "approval", ["Pizza"], [A]), has("already"));
+    await write("changing the opener's list", alice, C.setRollProgram(ISSUE, "poll", [A]), has("roll"));
+    await write("doesn't shut anyone out", bob, C.castProgram(ISSUE, "poll", ["Pizza"]), has("cast"));
+    await write("a stranger can't close it", bob, C.closeIssueProgram(ISSUE, "poll"), refused("not the opener"));
+    await write("the opener closes it", alice, C.closeIssueProgram(ISSUE, "poll"), has("closed"));
+    await write("nobody votes after that", bob, C.castProgram(ISSUE, "poll", ["Soup"]), refused("not open"));
+    await issueRead("and the ballots stay as they were", "poll", i => i?.status === "closed" && same(i.ballots[B], ["Pizza"]));
+    await open("an ordinary vote keeps its list", "listed", [A], false);
+    await write("someone not on it is refused", bob, C.castProgram(ISSUE, "listed", ["Soup"]), refused("not on the roll"));
+    await issueRead("and wrote nothing", "listed", i => i?.anyone === undefined && same(i?.ballots, {}));
+    await write("until the opener adds them", alice, C.setRollProgram(ISSUE, "listed", [A, B]), has("roll"));
+    await write("then they vote", bob, C.castProgram(ISSUE, "listed", ["Soup"]), has("cast"));
+  }
+  if (process.argv.includes("--issue6-only")) {
+    console.log(`Issue/6 checks: ${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
   }
   const gid = "exit-test";
   await write("create exit group", alice, C.createGroupProgram(GROUP, gid, "Exit", "open"), has("created"));

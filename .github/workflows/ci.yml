@@ -305,6 +305,9 @@ jobs:
       - name: Voluntary group membership test
         run: node --test packages/browser/test/group-membership.test.mjs
 
+      - name: Room decision record test
+        run: node --test packages/browser/test/room-decision.test.mjs
+
       - name: Deliberation evidence test
         run: node --test packages/browser/test/deliberation-evidence.test.mjs
 
