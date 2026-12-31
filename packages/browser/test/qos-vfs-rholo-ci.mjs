@@ -82,7 +82,7 @@ if(mode==="publish"){
  const key=pk.split("\n").find(l=>l.startsWith("deployer="))?.split("=")[1]?.trim();
  assert.match(key??"",/^[0-9a-f]{64}$/i);
  configStore.set("qos-signing-authority",JSON.stringify({v:2,kind:"qos.signing-authority",data:{keys:{deploy:{id:"deploy",secretHex:key,createdAt:Date.now()}},reservations:[]}}));
- backend=new RholoRegistryMemory(network,{...cfg,key});
+ backend=new RholoRegistryMemory(network,{...cfg,key,legacyLoopbackFixture:true});
 }else{backend=new RholoRegistryMemory(network,{...cfg,url:readerLink.url});}
 const service=new QosMemoryBytes(cache,[{
  network,async publish(bytes,id){assert.equal(mode,"publish","reader must never deploy");publishes++;return backend.publish(bytes,id);},

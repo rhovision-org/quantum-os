@@ -19,7 +19,7 @@ if (!status.shardId || !status.networkId) stop("shard/network identity is missin
 const pk = readFileSync(new URL("./pk.txt", import.meta.url), "utf8");
 const key = pk.split("\n").find((line) => line.startsWith("deployer="))?.split("=")[1]?.trim();
 if (!/^[0-9a-f]{64}$/i.test(key ?? "")) stop("bundled disposable deployer key not available");
-const cfg = { ...DEFAULT_CONFIG, url: NODE, shard: status.shardId, key, phloLimit: 500_000 };
+const cfg = { ...DEFAULT_CONFIG, url: NODE, shard: status.shardId, key, phloLimit: 500_000, legacyLoopbackFixture: true };
 const start = new Date().toISOString();
 const response = await deployTerm(cfg, "return!(601)", { waitAttempts: 0 });
 if (!response.ok || typeof response.sig !== "string") {
