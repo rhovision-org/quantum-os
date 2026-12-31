@@ -2,9 +2,10 @@
 //
 // Publishing a trial decision needs the registry URI of a Channel/2 contract on
 // the Playground. RhoGov installs one per Playground chain and publishes its
-// URI in a pin file (rhogov docs/decision-records.md), re-checked every six
-// hours and reinstalled once after a Playground reset. Before this, a person
-// had to find that URI and type `/channel chain use <uri>` first.
+// URI in a pin file (rhogov docs/decision-records.md). A job there checks the
+// pin but does not repair it: after a Playground reset an operator reinstalls
+// the contract by hand. Before this, a person had to find that URI and type
+// `/channel chain use <uri>` first.
 //
 // The pin is a hint from a web page, not an authority, so it is used only when
 // it names this exact chain: the Playground endpoint, network and shard the
@@ -56,7 +57,8 @@ export function pinnedChannelFor(pin: DecisionPin,
   }
   if (pin.genesisBlockHash !== chain.genesis) {
     throw Error("The Playground was reset after RhoGov's decision registry was installed. "
-      + "RhoGov reinstalls it within six hours; try again then");
+      + "It works again once a RhoGov operator reinstalls it, which is not automatic; "
+      + "or set your own Channel/2 URI (/channel chain use <uri>)");
   }
   return pin.channels;
 }

@@ -24,6 +24,7 @@ test("a pin is used only for the chain it names",()=>{
   const p=readDecisionPin(pin);
   assert.equal(pinnedChannelFor(p,chain),"rho:id:abc123");
   assert.throws(()=>pinnedChannelFor(p,{...chain,genesis:"cd".repeat(32)}),/reset after RhoGov/);
+  assert.throws(()=>pinnedChannelFor(p,{...chain,genesis:"cd".repeat(32)}),/not automatic/);
   assert.throws(()=>pinnedChannelFor(p,{...chain,shardId:"/root"}),/different chain/);
   assert.throws(()=>pinnedChannelFor(p,{...chain,nodeUrl:"https://example.invalid"}),/different chain/);
 });
