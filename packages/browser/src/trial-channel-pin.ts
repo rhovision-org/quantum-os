@@ -2,8 +2,8 @@
 //
 // Publishing a trial decision needs the registry URI of a Channel/2 contract on
 // the Playground. RhoGov installs one per Playground chain and publishes its
-// URI in a pin file (rhogov docs/decision-records.md), re-checked every six
-// hours and reinstalled once after a Playground reset. Before this, a person
+// URI in a pin file (rhogov docs/decision-records.md). Scheduled checks are
+// read-only; restoring availability after a Playground reset needs operator action. Before this, a person
 // had to find that URI and type `/channel chain use <uri>` first.
 //
 // The pin is a hint from a web page, not an authority, so it is used only when
@@ -56,7 +56,7 @@ export function pinnedChannelFor(pin: DecisionPin,
   }
   if (pin.genesisBlockHash !== chain.genesis) {
     throw Error("The Playground was reset after RhoGov's decision registry was installed. "
-      + "RhoGov reinstalls it within six hours; try again then");
+      + "RhoGov's scheduled checks are read-only; try again after an operator publishes a current pin");
   }
   return pin.channels;
 }
