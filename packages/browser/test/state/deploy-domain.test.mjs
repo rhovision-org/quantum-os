@@ -1,5 +1,18 @@
-import { createRunner, loadModule, assert, assertEqual, FaultyStorage } from "./helpers/harness.mjs";
-import * as cli from "../../../../scripts/qos-cli/rholang-client.mjs";
+import { join } from "node:path";
+import { build } from "esbuild";
+import { createRunner, loadModule, assert, assertEqual, FaultyStorage, BROWSER_ROOT } from "./helpers/harness.mjs";
+
+// The state suite runs before standalone CLI dependencies are installed.
+// Use its existing mirror-parity bundling pattern to test the actual CLI
+// source with the already installed browser dependencies.
+const cliBundle = await build({
+  entryPoints: [join(BROWSER_ROOT, "..", "..", "scripts", "qos-cli", "rholang-client.mjs")],
+  nodePaths: [join(BROWSER_ROOT, "node_modules")],
+  bundle: true, format: "esm", platform: "node", write: false,
+});
+const cli = await import(
+  "data:text/javascript;base64," + Buffer.from(cliBundle.outputFiles[0].text).toString("base64")
+);
 
 const browser = await loadModule("./src/rholang.ts");
 const runner = createRunner("deploy-domain.test.mjs");
