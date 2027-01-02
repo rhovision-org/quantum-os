@@ -115,6 +115,44 @@ progress, cancellation, and a size limit set by measurement rather than by
 nerve. Resumable per chunk, because the hash names the whole file independently
 of who sends it.
 
+### Private resource-side proxies (#107)
+
+`/file proxy create <unique direct peer name or peer ID>` opens a file picker
+for up to eight nonempty files, at most 64 MiB total. The first file is the
+initial target. The bytes and resource-owned caretaker row are stored
+atomically in a separate, room-scoped IndexedDB database, not the public OPFS
+library. The selected peer receives a direct invitation. The holder uses
+`/file proxy get <owner peer> <proxy:token>`; the download is verified
+against the current content hash, never added to the room library or
+announced as a holder.
+
+The owner can use `/file proxy list`, `set <proxy:token> <allowed hash>`,
+`revoke <proxy:token>`, `enable <proxy:token>`, and
+`expire <proxy:token> <minutes>` under the same prefix. The target can only
+be one of the files deliberately selected at creation. Expiry can only
+narrow. Mutations check the local owner's identity and current version;
+the holder's token is unchanged. The resource checks its current caretaker
+revision before and after reading, and again before each chunk. A known
+revocation stops subsequent sends; already received bytes cannot be
+unshared. A refused or incomplete private transfer deletes its partial file.
+
+The private transfer uses the existing direct WebRTC channel, bounded
+chunks, OPFS partial writer and content digest. Flood and signaling-relayed
+requests are not admitted. Holder identity is the selected room peer lease,
+not independent global dyncap authentication; a changed peer lease is not
+silently treated as the same holder. Tokens in local invitation/list output
+are private and should not be shared as chat or screenshots. Raw private
+commands are excluded from room broadcasts, input history and the session
+dump. Private commands must be entered directly rather than embedded in
+shared macros.
+
+The same atomic resource adapter accepts an already independently admitted
+group-owned row and consumes the exact quorum receipt. No group row or
+approval set can be provisioned from unverified gossip. Live group genesis,
+membership transitions, kernel-wide group authority, inbox facets, consent
+sync and on-chain parity remain subject to #103, #104, #106 and the authorship
+decision in #388. These are not release claims.
+
 ## Layer 5 — the interface
 
 A library block in the sidebar: what the room has, by entry rather than by
