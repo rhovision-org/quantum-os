@@ -8,7 +8,7 @@ The model does not import ZFA, nor assert that balance implies authority.
 
 | Model element | Runtime correspondence | Boundary |
 | --- | --- | --- |
-| Scope process and rights | `attenuateScope`, `scopeAllows` | Event categories abstracted into six rights |
+| Scope process and rights | `attenuateScope`, `scopeAllows` | Event categories abstracted into eight rights |
 | Certified Path | `resolveCapability` grant recursion | Authenticity, grant hash resolution, global freshness and depth policy external |
 | Actor | grant target/source | authenticated principal is an assumption; dyncap TOFU is not a signature |
 | Live lineage | proposed revocation policy | not implemented by this research |
@@ -39,11 +39,11 @@ CI only. No room probes, deployment, or live infrastructure changes.
 
 ## Phase IV — bounded refinement witness
 
-The six effective rights are encoded independently in Lean. The executable
-enumerator emits all 64 × 64 pairs, for matching and nonmatching process
-identities (8,192 decisions), and 384 right decisions. The comparator evaluates
-the actual TypeScript exports on canonical scopes and maps all 11 event types
-to the six rights (704 checks). It also checks 576 cases where irrelevant raw
+The eight effective rights are encoded independently in Lean. The executable
+enumerator emits all 256 × 256 pairs, for matching and nonmatching process
+identities (131,072 decisions), and 2,048 right decisions. The comparator evaluates
+the actual TypeScript exports on canonical scopes and maps all 13 event types
+to the eight rights (3,328 checks). It also checks 2,304 cases where irrelevant raw
 privileged event fields are added to a child: the runtime deliberately rejects
 these despite unchanged effective rights. Thus equivalence is only on the
 canonical subset; the wider representation is stricter, not equivalent.
@@ -56,6 +56,11 @@ are executable observations, not a trace refinement proof. They do not
 establish cryptographic authentication, global request uniqueness, concurrency,
 or runtime revocation. CI records the exact tested merge and PR head, vector
 digest and results. No default runtime behavior changes.
+
+
+`syscall-request` and `syscall-result` are separate rights because a runtime
+scope lists each one separately. The lifecycle candidate below is a separate
+research reducer and still uses the first six rights.
 
 
 ## Phase V — serial authority lifecycle candidate

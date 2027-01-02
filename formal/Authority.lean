@@ -7,6 +7,7 @@ namespace QosAuthority
 
 inductive Right where
   | nomination | ballot | lifecycle | grant | close | anchor
+  | syscallRequest | syscallResult
   deriving DecidableEq, Repr
 
 structure Scope where

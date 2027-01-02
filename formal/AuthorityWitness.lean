@@ -10,9 +10,12 @@ def rightIndex : Right → Nat
   | .grant => 3
   | .close => 4
   | .anchor => 5
+  | .syscallRequest => 6
+  | .syscallResult => 7
 
 def allRights : List Right :=
-  [.nomination, .ballot, .lifecycle, .grant, .close, .anchor]
+  [.nomination, .ballot, .lifecycle, .grant, .close, .anchor,
+   .syscallRequest, .syscallResult]
 
 def maskAllows (mask : Nat) (r : Right) : Bool :=
   mask.testBit (rightIndex r)
@@ -40,8 +43,8 @@ end QosAuthority
 
 open QosAuthority
 def main : IO Unit := do
-  for p in List.range 64 do
-    for c in List.range 64 do
+  for p in List.range 256 do
+    for c in List.range 256 do
       let b := if subsetCheck p c then 1 else 0
       IO.println s!"scope,{p},{c},1,{b}"
       IO.println s!"scope,{p},{c},0,0"

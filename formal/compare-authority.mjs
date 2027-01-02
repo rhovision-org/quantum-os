@@ -19,25 +19,27 @@ for(const line of raw.trim().split('\n')){
   const values=v.map(Number),result=values.pop(),key=values.join(',');
   const dest=type==='scope'?scopes:rights;assert(!dest.has(key));assert(result===0||result===1);dest.set(key,result===1);
 }
-assert.equal(scopes.size,8192);assert.equal(rights.size,384);
-const events=[['nomination'],['ballot'],['process-start','process-suspend','process-resume','process-terminate'],['capability-grant'],['poll-open','poll-close','lemma'],['anchor']];
+assert.equal(scopes.size,131072);assert.equal(rights.size,2048);
+const events=[['nomination'],['ballot'],['process-start','process-suspend','process-resume','process-terminate'],['capability-grant'],['poll-open','poll-close','lemma'],['anchor'],['syscall-request'],['syscall-result']];
+// Rights the runtime reads from scope.events; the other four are can* flags.
+const LISTED=new Map([['nomination',0],['ballot',1],['syscall-request',6],['syscall-result',7]]);
 assert.deepEqual([...events.flat()].sort(),[...Q.QOS_EVENT_TYPES].sort());
 const has=(m,i)=>Boolean(m&(1<<i));
-const scope=(m,process='fixture')=>({process,events:['nomination','ballot'].filter((_,i)=>has(m,i)),canLifecycle:has(m,2),canGrant:has(m,3),canClose:has(m,4),canAnchor:has(m,5)});
+const scope=(m,process='fixture')=>({process,events:[...LISTED].filter(([,i])=>has(m,i)).map(([e])=>e),canLifecycle:has(m,2),canGrant:has(m,3),canClose:has(m,4),canAnchor:has(m,5)});
 let scopeCases=0,eventCases=0,strictCases=0;
-for(let p=0;p<64;p++){
- for(let c=0;c<64;c++){
+for(let p=0;p<256;p++){
+ for(let c=0;c<256;c++){
   for(const same of [1,0]){
    const key=[p,c,same].join(',');assert(scopes.has(key));
    assert.equal(Q.attenuateScope(scope(p),scope(c,same?'fixture':'other'))!==null,scopes.get(key),key);scopeCases++;
   }
  }
- for(let r=0;r<6;r++)for(const e of events[r]){
+ for(let r=0;r<events.length;r++)for(const e of events[r]){
   const key=[p,r].join(',');assert(rights.has(key));assert.equal(Q.scopeAllows(scope(p),e),rights.get(key),key+':'+e);eventCases++;
  }
  // These raw fields do not grant additional effective rights but attenuation
  // still rejects adding them to a child when absent from its parent.
- for(const e of events.slice(2).flat()){
+ for(const e of events.flat().filter(e=>!LISTED.has(e))){
   const parent=scope(p),child={...parent,events:[...parent.events,e]};
   assert.equal(Q.attenuateScope(parent,child),null);
   for(const kind of Q.QOS_EVENT_TYPES)assert.equal(Q.scopeAllows(parent,kind),Q.scopeAllows(child,kind));
