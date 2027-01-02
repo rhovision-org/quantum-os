@@ -28,7 +28,9 @@ export interface CaretakerRow {
   spent:string[];
   // The owner's own record of whom this was made for. Shown in the owner's
   // list and nothing else: access is decided by proxy.holder alone.
-  recipient?:{peer:string;label:string};
+  // `group`: made by sharing with that group, so it ends when they leave it.
+  // `sent`: false while the invitation still has to reach them.
+  recipient?:{peer:string;label:string;group?:string;sent?:boolean};
   // Name and type per allowed target. The bytes are stored once by hash.
   files?:Record<string,{name:string;mime:string}>;
 }

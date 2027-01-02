@@ -9,7 +9,7 @@ import { GroupProxyCaretaker, indexedDbCaretaker, type CaretakerRow, type ProxyC
 import { FETCH_MAX, type ProxySource } from "./library-fetch.js";
 
 const HEX=/^[0-9a-f]{64}$/;
-export const MAX_PROXIES=64;
+export const MAX_PROXIES=256;
 const MAX_TARGETS=8;
 const READ=1;
 const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,"0")).join("");
@@ -23,6 +23,8 @@ const complete=(tx:IDBTransaction)=>new Promise<void>((resolve,reject)=>{
   tx.onabort=()=>reject(tx.error??Error("private library transaction aborted"));
   tx.onerror=()=>reject(tx.error??Error("private library transaction failed"));
 });
+
+export type Recipient={peer:string;label:string;group?:string};
 
 export class LibraryProxyStore {
   private db?:Promise<IDBDatabase>;
@@ -48,34 +50,105 @@ export class LibraryProxyStore {
    * No arbitrary group roster can provision a group-owned row here.
    */
   async create(actor:string,peer:string,files:readonly File[],label=""):Promise<CaretakerRow>{
-    if(!HEX.test(actor)||!peer||peer.length>256||!files.length||files.length>MAX_TARGETS||
+    return (await this.share(actor,[{peer,label}],files))[0];
+  }
+
+  /** One proxy per recipient over the same files: a share with a group is a
+   * set of pair shares, each ended or changed alone. All commit together. */
+  async share(actor:string,to:readonly Recipient[],files:readonly File[]):Promise<CaretakerRow[]>{
+    if(!to.length||new Set(to.map(r=>r.peer)).size!==to.length)throw Error("nobody to share with");
+    if(!HEX.test(actor)||to.some(r=>!r.peer||r.peer.length>256)||!files.length||files.length>MAX_TARGETS||
       files.some(f=>f.size<=0)||files.reduce((n,f)=>n+f.size,0)>FETCH_MAX)throw Error("choose 1–8 nonempty files, at most 64 MiB total");
-    const holder=await holderFor(this.room,peer);
     const blobs=new Map<string,Blob>(),names:NonNullable<CaretakerRow["files"]>={};
     for(const file of files){
       const hash=await hashBlob(file);
       blobs.set(hash,file);names[hash]={name:file.name.slice(0,200),mime:file.type.slice(0,100)};
     }
     const targets=[...blobs.keys()];
-    const id=token();
-    const row:CaretakerRow={revision:0,proxy:{id,owner:{kind:"user",anchor:actor},holder,target:targets[0],
-      rights:READ,ceiling:READ,enabled:true,expires:null,version:0},targets,admission:null,spent:[],
-      recipient:{peer,label:label.slice(0,100)},files:names};
+    const made=await Promise.all(to.map(r=>this.row(actor,r,{targets,files:names,target:targets[0],expires:null})));
+    await this.insert(made,blobs);
+    return made;
+  }
+
+  /** The same files for one more person, from bytes already stored here. */
+  async add(actor:string,id:string,to:Recipient):Promise<CaretakerRow>{
+    const from=(await this.list(actor)).find(r=>r.proxy.id===id);
+    if(!from||!to.peer||to.peer.length>256)throw Error("no such proxy of yours");
+    const {target,expires}=from.proxy;
+    const made=await this.row(actor,to,{targets:from.targets,files:from.files,target,expires});
+    await this.insert([made],new Map(),id);
+    return made;
+  }
+
+  private async row(actor:string,to:Recipient,what:Pick<CaretakerRow,"targets"|"files">&{target:string;expires:number|null}):Promise<CaretakerRow>{
+    return {revision:0,proxy:{id:token(),owner:{kind:"user",anchor:actor},holder:await holderFor(this.room,to.peer),
+      target:what.target,rights:READ,ceiling:READ,enabled:true,expires:what.expires,version:0},
+      targets:[...what.targets],admission:null,spent:[],files:what.files,
+      recipient:{peer:to.peer,label:to.label.slice(0,100),sent:false,...(to.group?{group:to.group}:{})}};
+  }
+
+  /** `from`: the proxy whose bytes these rows reuse. It must still exist when
+   * they commit, or a delete in between would leave them naming nothing. */
+  private async insert(made:readonly CaretakerRow[],blobs:ReadonlyMap<string,Blob>,from?:string):Promise<void>{
     const db=await this.open(),tx=db.transaction(["proxy","bytes"],"readwrite");
     const done=complete(tx),rows=tx.objectStore("proxy"),bytes=tx.objectStore("bytes");
     // The quota check and all initial bytes/authority commit together.
     // Bytes are keyed by content hash, so one file shared with several people
     // is stored once; remove() drops it with the last proxy that names it.
-    let full=false;
-    const count=rows.count();
+    let why="";
+    const count=rows.getAllKeys();
     count.onsuccess=()=>{
-      if(count.result>=MAX_PROXIES){full=true;tx.abort();return;}
-      rows.add(row,id);
+      const room=MAX_PROXIES-count.result.length;
+      if(made.length>room){why="this needs "+made.length+" private proxies and the room has space for "+room+"; delete some first";tx.abort();return;}
+      if(from!==undefined&&!count.result.includes(from)){why="no such proxy of yours";tx.abort();return;}
+      for(const row of made)rows.add(row,row.proxy.id);
       for(const [hash,blob] of blobs)bytes.put(blob,hash);
     };
     try{await done;}
-    catch(e){throw full?Error("this room already holds "+MAX_PROXIES+" private proxies; delete one first"):e;}
-    return row;
+    catch(e){throw why?Error(why):e;}
+  }
+
+  /** Change the caller's own rows in one transaction. `edit` returns the new
+   * row, or null to leave it. Returns the rows it changed. */
+  private async edit(actor:string,edit:(row:CaretakerRow)=>CaretakerRow|null):Promise<CaretakerRow[]>{
+    const db=await this.open(),tx=db.transaction("proxy","readwrite");
+    const done=complete(tx),rows=tx.objectStore("proxy"),changed:CaretakerRow[]=[];
+    const all=rows.getAll();
+    all.onsuccess=()=>{
+      for(const row of all.result as CaretakerRow[]){
+        if(row?.proxy?.owner?.kind!=="user"||row.proxy.owner.anchor!==actor)continue;
+        const next=edit(row);
+        if(next){rows.put(next,next.proxy.id);changed.push(next);}
+      }
+    };
+    await done;
+    return changed;
+  }
+
+  /** End a group's shares with everyone not in `members` (everyone, for an
+   * empty set). Each row then stops following the group, so turning one back
+   * on by hand sticks. Only ever narrows: nobody is given access here. */
+  async endGroup(actor:string,group:string,members:ReadonlySet<string>):Promise<CaretakerRow[]>{
+    return this.edit(actor,row=>{
+      const to=row.recipient;
+      if(!to||to.group!==group||members.has(to.peer))return null;
+      const {group:_left,...recipient}=to;
+      return {...row,revision:row.revision+1,recipient,
+        proxy:{...row.proxy,enabled:false,version:row.proxy.version+1}};
+    });
+  }
+
+  /** The invitation reached them; not a change of access, so no revision. */
+  async markSent(actor:string,id:string):Promise<void>{
+    await this.edit(actor,row=>row.proxy.id===id&&row.recipient?{...row,recipient:{...row.recipient,sent:true}}:null);
+  }
+
+  /** Is there anything stored for this room? Asked before opening, so a
+   * browser that never shared a file privately never makes a database. */
+  static async exists(room:string):Promise<boolean>{
+    if(!indexedDB.databases)return true;
+    const name="qos-library-proxy-"+await sha256Hex(canonicalJson(["qos/library-proxy-db/1",room]));
+    return (await indexedDB.databases()).some(d=>d.name===name);
   }
 
   /** Forget a proxy for good: its row, and any bytes no other proxy names, in

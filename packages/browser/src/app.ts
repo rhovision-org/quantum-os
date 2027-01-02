@@ -1449,6 +1449,7 @@ function addLibraryEntry(raw: unknown): LibraryEntry | null {
 
 function saveGroups(): void {
   saveCollection(localStorage, groupsRecordSpec(activeRoom.roomId), Object.fromEntries(groupStore.entries()) as Record<string, unknown>);
+  followGroupShares(activeRoom);
 }
 
 function loadGroups(): void {
@@ -4172,6 +4173,73 @@ function privateLibrary(ctx:RoomContext){
   });
   service={store,fetch};privateLibraries.set(ctx.roomId,service);return service;
 }
+/** Hand a peer the invitations waiting for them. A direct link is needed, so
+ * without one this asks for it; the channel opening calls back here. */
+const invitesInHand=new Set<string>();   // one delivery at a time per peer, or they'd see it twice
+async function deliverProxyInvites(ctx:RoomContext,peerId:string):Promise<void>{
+  const key=ctx.roomId+"|"+peerId;
+  if(invitesInHand.has(key))return;
+  invitesInHand.add(key);
+  try{await sendProxyInvites(ctx,peerId);}finally{invitesInHand.delete(key);}
+}
+async function sendProxyInvites(ctx:RoomContext,peerId:string):Promise<void>{
+  const actor=dyncapState?.anchor;
+  if(!actor||!await LibraryProxyStore.exists(ctx.roomId))return;
+  const {store}=privateLibrary(ctx);
+  const due=(await store.list(actor)).filter(r=>r.recipient?.peer===peerId&&r.recipient.sent===false&&r.proxy.enabled);
+  if(!due.length||rooms.get(ctx.roomId)!==ctx||dyncapState?.anchor!==actor)return;
+  const peer=ctx.qpeer;
+  if(!peer?.directChannelIdentity(peerId)){if(ctx.peers.has(peerId))peer?.ensureConnected(peerId);return;}
+  for(const row of due)
+    if(peer.send(peerId,{kind:"lib-proxy-grant",id:row.proxy.id},{bulk:true}))await store.markSent(actor,row.proxy.id);
+}
+/** Group shares follow the group one way: whoever leaves loses access by
+ * itself, and whoever joins is only pointed out. A roster here can come from
+ * any peer's sync, so it may take access away but never give it. */
+const shareChecks=new Map<string,ReturnType<typeof setTimeout>>();
+const shareJoinersTold=new Set<string>();
+function followGroupShares(ctx:RoomContext):void{
+  clearTimeout(shareChecks.get(ctx.roomId));
+  shareChecks.set(ctx.roomId,setTimeout(()=>{
+    shareChecks.delete(ctx.roomId);
+    void checkGroupShares(ctx).catch(e=>console.warn("[private library] group shares not checked",e));
+  },300));
+}
+async function checkGroupShares(ctx:RoomContext):Promise<void>{
+  const actor=dyncapState?.anchor;
+  if(!actor||rooms.get(ctx.roomId)!==ctx||!await LibraryProxyStore.exists(ctx.roomId))return;
+  const {store}=privateLibrary(ctx);
+  const rows=await store.list(actor);
+  const say=(text:string)=>{
+    if(rooms.get(ctx.roomId)!==ctx)return;
+    const prev=activeRoom;setActiveRoom(ctx);
+    try{addMessage("",text,"system");}finally{setActiveRoom(prev);}
+  };
+  for(const gid of new Set(rows.flatMap(r=>r.recipient?.group??[]))){
+    const g=ctx.groupStore.get(gid);
+    if(!g)continue;   // not loaded, or forgotten here: no evidence anyone left
+    for(const row of await store.endGroup(actor,gid,new Set(Object.keys(g.members))))
+      say((row.recipient?.label||"Someone")+" is no longer in “"+g.name+"”, so their private access to "+proxyFileName(row)+" has ended.");
+    const shared=rows.filter(r=>r.recipient?.group===gid);
+    const have=new Set(shared.map(r=>r.recipient!.peer));
+    for(const m of Object.values(g.members)){
+      const told=ctx.roomId+"|"+gid+"|"+m.peerId;
+      if(m.peerId===myPeerId()||have.has(m.peerId)||shareJoinersTold.has(told))continue;
+      shareJoinersTold.add(told);
+      say("“"+g.name+"” now lists "+memberLabel(g,m.peerId)+", who doesn't have the files you shared with it. To share "+
+        proxyFileName(shared[0])+": /file proxy add "+m.peerId+" proxy:"+shared[0].proxy.id);
+    }
+  }
+}
+function proxyFileName(row:{proxy:{target:string};files?:Record<string,{name:string}>}):string{
+  return "“"+(row.files?.[row.proxy.target]?.name??"file")+"”";
+}
+/** A peer in this room by id or unique name, linked directly or not yet. */
+function roomPeer(ctx:RoomContext,name:string):string|null{
+  if(ctx.peers.has(name))return name;
+  const matches=[...ctx.peerNames].filter(([id,label])=>label.toLowerCase()===name.toLowerCase()&&ctx.peers.has(id));
+  return matches.length===1?matches[0][0]:null;
+}
 function privatePeer(ctx:RoomContext,name:string):string|null{
   if(ctx.qpeer?.hasChannel(name))return name;
   const matches=[...ctx.peerNames].filter(([id,label])=>
@@ -4191,6 +4259,8 @@ function privateLibraryCommand(ctx:RoomContext,arg:string,say:(text:string)=>voi
   const fail=()=>report("private library: operation refused or storage unavailable");
   if(op==="get"){
     const id=idOf(args.at(-1)),from=privatePeer(ctx,args.slice(0,-1).join(" "));
+    const waiting=id&&!from?roomPeer(ctx,args.slice(0,-1).join(" ")):null;
+    if(waiting){ctx.qpeer?.ensureConnected(waiting);say("Connecting directly to "+(ctx.peerNames.get(waiting)??shortId(waiting))+". Try again in a few seconds.");return;}
     if(!id||!from){say("usage: /file proxy get <unique peer name or id> <proxy:token> (direct peer required)");return;}
     service.fetch.wantProxy(id,from);return;
   }
@@ -4211,7 +4281,7 @@ function privateLibraryCommand(ctx:RoomContext,arg:string,say:(text:string)=>voi
       void service.store.create(actor,from,files,ctx.peerNames.get(from)??"").then(row=>{
         report("Private READ proxy created: proxy:"+row.proxy.id+" (local token; not room-published).");
         if(dyncapState?.anchor===actor&&ctx.qpeer===peer&&peer.directChannelIdentity(from)===session){
-          peer.send(from,{kind:"lib-proxy-grant",id:row.proxy.id},{bulk:true});
+          void deliverProxyInvites(ctx,from).catch(fail);
         }else report("Direct recipient changed; no token was sent.");
       }).catch(e=>report("private library: "+(e instanceof Error&&e.message||"operation refused or storage unavailable")));
     });
@@ -4223,10 +4293,59 @@ function privateLibraryCommand(ctx:RoomContext,arg:string,say:(text:string)=>voi
       for(const row of rows){
         const p=row.proxy,who=row.recipient;
         const state=!p.enabled?"revoked":p.expires===null?"enabled":p.expires<=Date.now()?"expired":"enabled until "+new Date(p.expires).toLocaleString();
-        report("proxy:"+p.id+" · for "+(who?(who.label||shortId(who.peer)):"unknown")+" · "+(row.files?.[p.target]?.name??"file")+" · "+state+
+        report("proxy:"+p.id+" · for "+(who?(who.label||shortId(who.peer)):"unknown")+
+          (who?.group?" in “"+(ctx.groupStore.get(who.group)?.name??"a group")+"”":"")+(who?.sent===false?" (not invited yet)":"")+" · "+(row.files?.[p.target]?.name??"file")+" · "+state+
         " · version "+p.version+" · target "+p.target+" · allowed "+row.targets.map(h=>h+(row.files?.[h]?" ("+row.files[h].name+")":"")).join(", "));
       }
     }).catch(fail);return;
+  }
+  if(op==="share"||op==="unshare"){
+    const g=findGroup(args.join(" "));
+    if(!g){say("usage: /file proxy "+op+" <group name>");return;}
+    const members=()=>{
+      const now=ctx.groupStore.get(g.id);
+      return now?Object.keys(now.members).filter(p=>p!==myPeerId()).map(peer=>({peer,label:memberLabel(now,peer),group:g.id})):[];
+    };
+    const moved=()=>dyncapState?.anchor!==actor||rooms.get(ctx.roomId)!==ctx;
+    if(op==="unshare"){
+      if(!window.confirm("End private access for everyone you shared files with through “"+g.name+"”?"))return;
+      if(moved())return;
+      void service.store.endGroup(actor,g.id,new Set()).then(rows=>
+        report(rows.length?"Ended "+rows.length+" private share(s) with “"+g.name+"”. Files already downloaded can't be taken back."
+          :"You have no private shares with “"+g.name+"”.")).catch(fail);
+      return;
+    }
+    const to=members();
+    if(!to.length){say("“"+g.name+"” has nobody else in it yet.");return;}
+    const input=document.createElement("input");input.type="file";input.multiple=true;
+    input.addEventListener("change",()=>{
+      const files=[...(input.files??[])];
+      if(!files.length)return;
+      const same=members().map(r=>r.peer).sort().join()===to.map(r=>r.peer).sort().join();
+      if(moved()||!same){report("private library: your identity or the group changed; run it again");return;}
+      // The names are the check: the roster is this browser's copy.
+      if(!window.confirm("Share "+files.map(f=>f.name).join(", ")+" privately with "+to.map(r=>r.label).join(", ")+"?"))return;
+      if(moved())return;
+      void service.store.share(actor,to,files).then(async rows=>{
+        report("Shared privately with "+rows.length+" member(s) of “"+g.name+"”. Each has their own access, so you can end one alone (/file proxy list). "+
+          "Anyone who leaves the group loses access. Anyone not here now is invited when they are next in the room with you.");
+        for(const r of to)await deliverProxyInvites(ctx,r.peer);
+      }).catch(e=>report("private library: "+(e instanceof Error&&e.message||"operation refused or storage unavailable")));
+    });
+    input.click();return;
+  }
+  if(op==="add"){
+    const source=idOf(args.at(-1)),to=roomPeer(ctx,args.slice(0,-1).join(" "));
+    if(!source||!to){say("usage: /file proxy add <peer name or id> <proxy:token>");return;}
+    void service.store.list(actor).then(async rows=>{
+      const gid=rows.find(r=>r.proxy.id===source)?.recipient?.group;
+      const group=gid&&ctx.groupStore.get(gid)?.members[to]?gid:undefined;
+      const label=ctx.peerNames.get(to)??shortId(to);
+      const row=await service.store.add(actor,source,{peer:to,label,group});
+      report("Shared "+proxyFileName(row)+" privately with "+label+".");
+      await deliverProxyInvites(ctx,to);
+    }).catch(e=>report("private library: "+(e instanceof Error&&e.message||"operation refused or storage unavailable")));
+    return;
   }
   const id=idOf(args[0]);
   if(id&&op==="delete"&&args.length===1){
@@ -4252,7 +4371,7 @@ function privateLibraryCommand(ctx:RoomContext,arg:string,say:(text:string)=>voi
       report(result.ok?"Private proxy updated; holder token unchanged.":"Private proxy refused: "+result.reason)).catch(fail);
     return;
   }
-  say("/file proxy create <peer> · list · get <peer> <proxy:token> · set <proxy:token> <allowed hash> · revoke/enable/delete <proxy:token> · expire <proxy:token> <minutes> · cancel");
+  say("/file proxy create <peer> · share/unshare <group> · add <peer> <proxy:token> · list · get <peer> <proxy:token> · set <proxy:token> <allowed hash> · revoke/enable/delete <proxy:token> · expire <proxy:token> <minutes> · cancel");
   say("Private bytes are not indexed or announced. Access is bound to the selected direct peer lease, not an independently verified global UID. Previously downloaded bytes cannot be unshared.");
 }
 
@@ -12167,6 +12286,7 @@ async function connect(): Promise<void> {
         if (unreachableWarned.delete(peerId)) {
           addMessage("", `✓ connected to ${peerLabel(peerId)} after all`, "system");
         }
+        void deliverProxyInvites(ctx, peerId).catch(() => {});
         renderPeers();
       } finally { setActiveRoom(prev); }
     },
@@ -12181,6 +12301,7 @@ async function connect(): Promise<void> {
         renderPeers();
         announceGroupIdentity(ctx, peerId);
         signedSend(peerId, { kind: "name", name: myName, qosRecovery: 1 });
+        void deliverProxyInvites(ctx, peerId).catch(() => {});
         // Ratings you published to this room, so a joiner sees them too. Only
         // your own: nobody relays someone else's.
         const pubHere = ratingsForIdentity()?.list().filter((r) => r.publishedTo?.includes(ctx.roomId)) ?? [];
