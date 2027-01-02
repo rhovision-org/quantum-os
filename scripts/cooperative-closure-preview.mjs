@@ -2,6 +2,7 @@ import { ProvenanceGraph, sealCertificate, deriveState, certificateIntact,
   CLOSURE_KINDS, CONSTRUCTIVE_STEPS, QLF_CC4_AVAILABLE,
   runFixtures, zfaClosesForSelftest } from "../packages/browser/src/cooperative-closure.js";
 
+// The engine commit this preview was first qualified against, not the engine it is running.
 const source = "e3469e9de84fc51cf94e15aa6b23436c61743048";
 const pass = kind => ({ kind, outcome: "pass" });
 const graph = new ProvenanceGraph();
@@ -58,7 +59,7 @@ export function previewHtml(data = previewData()) {
   return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<title>Cooperative closure — synthetic preview</title><style>body{font:16px system-ui;max-width:75rem;margin:2rem auto;padding:0 1rem}article{border:1px solid #999;padding:1rem;margin:1rem 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}li{margin:.3rem 0}</style>' +
     '<h1>Cooperative closure — fixed synthetic preview</h1><p>Offline presentation only. No real observations, actions, room data or empirical claims. A positive indicator is not a current verdict, especially when the lifecycle is rejected or superseded. Unknown or absent evidence is not established. Undetermined within a budget does not mean impossible.</p>' +
-    '<p>QLF-derived: unavailable (CC4 open). Five-arm experiment: not evaluated; mock harness only. No E-arm result.</p><p>Engine source: ' +
+    '<p>QLF-derived: unavailable (CC4 open). Five-arm experiment: not evaluated; mock harness only. No E-arm result.</p><p>Engine originally qualified at: ' +
     escape(data.source) + '</p><p>Existing shared fixture checks: ' + data.fixtures.filter(x=>x.ok).length + '/' + data.fixtures.length + ' passed.</p>' +
     rows + '</html>';
 }

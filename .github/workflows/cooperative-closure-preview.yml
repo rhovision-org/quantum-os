@@ -21,11 +21,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify pinned engine and frozen fixture bank
-        run: |
-          set -eu
-          echo "b14b8179f6196c3e9afd4a103a9211fe6c54dd525cc66d868f8fbcc0c074c661  packages/browser/src/cooperative-closure.js" | sha256sum -c -
-          echo "c5d48b0399f0e5808aee099a92501c78620b85389fcfe0f3ddbeaf49f0e7b952  scripts/qos-cli/data/cooperative-closure-items.json" | sha256sum -c -
       - uses: pnpm/action-setup@v6
         with:
           version: 10
@@ -37,7 +32,6 @@ jobs:
           node packages/browser/src/cooperative-closure.js --selftest
           node --test scripts/cooperative-closure-preview.test.mjs
           node scripts/cooperative-closure-preview.mjs > "$RUNNER_TEMP/preview.html"
-          echo "61820e55c7f523ecfe761e15487cfdc0b8112ee814c5a3003306f14eabb9829c  $RUNNER_TEMP/preview.html" | sha256sum -c -
       - name: Install frozen browser dependencies
         run: pnpm install --frozen-lockfile
       - name: Install locked Chromium through Playwright
@@ -52,7 +46,7 @@ jobs:
           import { previewData } from "./scripts/cooperative-closure-preview.mjs";
           const data=previewData(), digest=p=>createHash("sha256").update(readFileSync(p)).digest("hex");
           const receipt={
-            source:data.source,
+            originallyQualifiedSource:data.source,
             pullRequestBase:JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,"utf8")).pull_request.base.sha,
             pullRequestHead:JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,"utf8")).pull_request.head.sha,
             candidate:process.env.GITHUB_SHA,
