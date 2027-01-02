@@ -1711,7 +1711,7 @@ const openVerb = (verb, extra) => `        ["${verb}", [iid, gid, title, mode, o
 // votes keep their list.
 const OPEN_TO_ALL = `
 ${openVerb("openToAll", ', "anyone": true')}`;
-const issueVerbs = (v5, v6 = false) => `contract doSelf(@me, @verb, @args, ret) = {
+const issueVerbs = (v5, v6 = false, v7 = false) => `contract doSelf(@me, @verb, @args, ret) = {
     for (@s <- state; @idx <- ownerIdx) {
       match [verb, args] {
 ${v5 ? COUNCIL_DISPATCH : ""}${openVerb("open", "")}${v6 ? OPEN_TO_ALL : ""}
@@ -1873,7 +1873,7 @@ ${v5 ? ROUND_GUARD : ""}            i => {
       state!(s) | ownerIdx!(idx) |
       match [verb, args] {
         // -> rho:gov:tally arg 1
-${v5 ? '        ["sealedSupported", []] => { ret!(true) }\n        ["secretSupported", []] => { ret!(true) }\n        ["secretOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("secret", {})) }\n        ["commitmentsSupported", []] => { ret!(true) }\n        ["consentSupported", []] => { ret!(true) }\n        ["consentArgsPolicySupported", []] => { ret!(true) }\n        ["consentPolicySupported", []] => { ret!(true) }\n        ["consentCombinedPolicySupported", []] => { ret!(true) }\n' : ""}${v6 ? '        ["openToAllSupported", []] => { ret!(true) }\n' : ""}        ["ballotsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("ballots", {})) }
+${v5 ? '        ["sealedSupported", []] => { ret!(true) }\n        ["secretSupported", []] => { ret!(true) }\n        ["secretOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("secret", {})) }\n        ["commitmentsSupported", []] => { ret!(true) }\n        ["consentSupported", []] => { ret!(true) }\n        ["consentArgsPolicySupported", []] => { ret!(true) }\n        ["consentPolicySupported", []] => { ret!(true) }\n        ["consentCombinedPolicySupported", []] => { ret!(true) }\n' : ""}${v6 ? '        ["openToAllSupported", []] => { ret!(true) }\n' : ""}${v7 ? '        ["tallierKeysSupported", []] => { ret!(true) }\n' : ""}        ["ballotsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("ballots", {})) }
         ["votersOf",  [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("voters", {}).keys().toList()) }
         ["guestsOf",  [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("guests", {}).keys().toList()) }
         ["optionsOf", [iid]] => { ret!(s.getOrElse(iid, {}).getOrElse("options", [])) }
@@ -1895,13 +1895,51 @@ export const ISSUE_RHO = preamble("Issue/4")
   .replace("state!({}) |", "state!({}) | ownerIdx!({}) |")
   .replace("VERBS", issueVerbs(false));
 
-const councilIssue = (version, v6) => preamble(version)
+// Issue/7 (#504): TALLIER KEYS AND AGREED WEIGHTS for a secret round. Experimental; only
+// /ballot uses it, and /ballot is off by default. Two additions to the secret round, in a
+// new version because Issue/5 and Issue/6 keep their exact bytes:
+//   key      a tallier records the SHA-256 fingerprint of its share-delivery key itself,
+//            once, while open, so the key is bound to the tallier's own derived address
+//            rather than to whoever announced it in a room.
+//   weights  a tallier publishes the weights it read; it may re-read until any nonce is posted.
+const TALLIER_KEY_VERB = String.raw`        ["key", [fingerprint /\ String]] => {
+          match [
+            r != {} and i.get("status") == "open",
+            r.getOrElse("committee", []).toSet().contains(me),
+            fingerprint.length() == 64 and r.getOrElse("keys", {}).contains(me) == false
+          ] {
+            [true, true, true] => {
+              ret!((i.set("secret", r.set("keys", r.getOrElse("keys", {}).set(me, fingerprint))), ("secret-key", iid, me)))
+            }
+            _ => { ret!((i, ("gov-error", "only a tallier records its key fingerprint, once, while the issue is open", iid))) }
+          }
+        }
+`;
+const SECRET_V7 = [
+  ['        ["commit", [digests', TALLIER_KEY_VERB + '        ["commit", [digests'],
+  [`["nonce", "round1", "round2", "sums"].toSet().contains(kind)
+                and mine.contains(kind) == false and payload.length() > 0 and payload.length() <= 65536`,
+   `["weights", "nonce", "round1", "round2", "sums"].toSet().contains(kind)
+                and (mine.contains(kind) == false or (kind == "weights" and r.getOrElse("nonced", false) == false))
+                and payload.length() > 0 and payload.length() <= 65536`],
+  [`.set(me, mine.set(kind, payload)))), ("secret-published", iid, me, kind)))`,
+   `.set(me, mine.set(kind, payload)))
+                  .set("nonced", r.getOrElse("nonced", false) or kind == "nonce")), ("secret-published", iid, me, kind)))`],
+  ['"only a tallier publishes, once per kind, after close"', '"only a tallier publishes, once per kind (weights may be re-read until a nonce is posted), after close"'],
+];
+const withTallierKeys = (helpers) => SECRET_V7.reduce((text, [from, to]) => {
+  const at = text.indexOf(from);
+  if (at < 0 || text.indexOf(from, at + 1) >= 0) throw new Error(`Issue/7: expected exactly one: ${from}`);
+  return text.slice(0, at) + to + text.slice(at + from.length);
+}, helpers);
+const councilIssue = (version, v6, v7 = false) => preamble(version)
   .replace("HELPERS", "councilSeal, councilSecret, councilCommitment, sealHash(`rho:crypto:sha256Hash`), councilConsent, councilArgsSnapshot, councilArgsDigest, pickCouncilAction, sealBlock(`rho:block:data`),")
   .replace("new state, ownerCh,", "new state, ownerIdx, ownerCh,")
   .replace("state!({}) |", "state!({}) | ownerIdx!({}) |")
-  .replace("VERBS", COUNCIL_HELPERS + issueVerbs(true, v6));
+  .replace("VERBS", () => (v7 ? withTallierKeys(COUNCIL_HELPERS) : COUNCIL_HELPERS) + issueVerbs(true, v6, v7));
 export const ISSUE_V5_RHO = councilIssue("Issue/5", false);
 export const ISSUE_V6_RHO = councilIssue("Issue/6", true);
+export const ISSUE_V7_RHO = councilIssue("Issue/7", true, true);
 
 // ---------------------------------------------------------------------------
 // 4. Channel — publish and subscribe that outlive the room (quantum-os#78)
@@ -2322,6 +2360,7 @@ export const installCouncilGroupProgram = () => installFor(GROUP_V5_RHO, "Group"
 export const installParentGroupProgram = () => installFor(GROUP_V6_RHO, "Group");
 export const installCouncilIssueProgram = () => installFor(ISSUE_V5_RHO, "Issue");
 export const installOpenIssueProgram = () => installFor(ISSUE_V6_RHO, "Issue");
+export const installSecretIssueProgram = () => installFor(ISSUE_V7_RHO, "Issue");
 export const installIssueProgram = () => installFor(ISSUE_RHO, "Issue");
 export const installChannelProgram = () => installFor(CHANNEL_RHO, "Channel");
 
@@ -2461,9 +2500,13 @@ export const secretCommitProgram = (uri, iid, commitments) => {
   if (!Array.isArray(commitments) || !commitments.length || !commitments.every((c) => HEX64.test(c))) throw new Error("one 64-hex commitment per tallier");
   return writeProgram(uri, "self", "secret", [q(iid), q("commit"), `[${q(commitments.join(""))}]`]);
 };
+export const secretKeyProgram = (uri, iid, fingerprint) => {
+  if (!HEX64.test(String(fingerprint))) throw new Error("fingerprint: the 64-hex SHA-256 of the tallier's public key");
+  return writeProgram(uri, "self", "secret", [q(iid), q("key"), `[${q(fingerprint)}]`]);
+};
 export const secretWithdrawProgram = (uri, iid) => writeProgram(uri, "self", "secret", [q(iid), q("withdraw"), "[]"]);
 export const secretPublishProgram = (uri, iid, kind, payload) => {
-  if (!["nonce", "round1", "round2", "sums"].includes(kind)) throw new Error("kind is nonce, round1, round2 or sums");
+  if (!["weights", "nonce", "round1", "round2", "sums"].includes(kind)) throw new Error("kind is weights, nonce, round1, round2 or sums");
   const text = typeof payload === "string" ? payload : JSON.stringify(payload, (_, v) => (typeof v === "bigint" ? v.toString(16) : v));
   // A rholang string has no escapes, so a quote in JSON cannot be carried as
   // typed. Base64 has no quote or backslash; secretPostOf reads it back.
@@ -2482,6 +2525,62 @@ export const secretPostOf = (stored) => {
   if (typeof stored !== "string") return null;
   const text = new TextDecoder().decode(Uint8Array.from(atob(stored), (c) => c.charCodeAt(0)));
   try { return JSON.parse(text); } catch { return text; }
+};
+/**
+ * The weights a secret ballot counts with, from the natives: the given voters
+ * are the direct voters and delegation flows to them; under rule "trust" the
+ * base weight is trust after censure, under "equal" it is 1 (as /gov chain
+ * check recounts an open vote). Read-only. A tallier publishes the answer as its "weights" post.
+ */
+export const secretWeightsProgram = (groupUri, gid, iid, voters, rule = "trust") => {
+  const list = `[${voters.map(q).join(", ")}]`;
+  return `new return, lookup(\`rho:registry:lookup\`), stored,
+    trustLevels(\`rho:gov:trustLevels\`), censure(\`rho:gov:censure\`),
+    resolveWeights(\`rho:gov:resolveWeights\`), r1, r2, r3, r4, lv, cs, trustCh, w in {
+  lookup!(\`${groupUri}\`, *stored) |
+  for (@record <- stored) {
+    new capsCh in {
+      ${unwrapLookup} |
+      for (@caps <- capsCh) {
+        match caps {
+          {"read": gRead, ..._} => {
+            @gRead!("ratingsOf", [${q(gid)}], *r1) |
+            @gRead!("adminsOf", [${q(gid)}], *r2) |
+            @gRead!("censuresOf", [${q(gid)}], *r3) |
+            @gRead!("delegationsOf", [${q(gid)}, ${q(iid)}], *r4) |
+            for (@ratings <- r1; @admins <- r2; @censures <- r3; @deleg <- r4) {
+              trustLevels!(ratings, admins, *lv) |
+              for (@levels <- lv) {
+                censure!(censures, levels, ratings, *cs) |
+                for (@(_, levels2) <- cs) {
+                  match ${rule === "trust" ? "ratings.length() == 0" : "true"} {
+                    true  => { trustCh!({}) }
+                    false => { trustCh!(levels2) }
+                  } |
+                  for (@trust <- trustCh) {
+                    resolveWeights!(${list}, deleg, trust, *w) |
+                    for (@weights <- w) { return!({"weights": weights}) }
+                  }
+                }
+              }
+            }
+          }
+          _ => { return!(("gov-error", "no facet", "read", ${q(groupUri)})) }
+        }
+      }
+    }
+  }
+}`;
+};
+/** The weights query's answer, as { voter: weight }; null if it isn't one. */
+export const secretWeightsOf = (v) => {
+  if (!v || typeof v !== "object" || Array.isArray(v) || !v.weights || typeof v.weights !== "object") return null;
+  const out = {};
+  for (const [k, n] of Object.entries(v.weights)) {
+    const x = typeof n === "bigint" ? Number(n) : n;
+    if (Number.isSafeInteger(x) && x >= 0) out[k] = x;
+  }
+  return out;
 };
 export const secretOfProgram = (uri, iid) => readProgram(uri, "secretOf", [q(iid)]);
 /** Split a stored commitment string back into one digest per tallier. */
@@ -2684,7 +2783,7 @@ export function selftest() {
     else { fail++; console.log(`  FAIL ${label}${detail ? `  (${String(detail).slice(0, 220)})` : ""}`); }
   };
   const URI = "rho:id:abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqr";
-  const ALL = { Inbox: INBOX_RHO, Group: GROUP_RHO, "Group/6": GROUP_V6_RHO, Issue: ISSUE_RHO, "Issue/6": ISSUE_V6_RHO, Channel: CHANNEL_RHO };
+  const ALL = { Inbox: INBOX_RHO, Group: GROUP_RHO, "Group/6": GROUP_V6_RHO, Issue: ISSUE_RHO, "Issue/6": ISSUE_V6_RHO, "Issue/7": ISSUE_V7_RHO, Channel: CHANNEL_RHO };
 
   const balanced = (s) => {
     const st = [];

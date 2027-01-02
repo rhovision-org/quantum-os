@@ -32,7 +32,8 @@ const keyOf = (n) => pk.split("\n").find((l) => l.startsWith(`${n}=`))?.split("=
 const names = ["alice", "bob", "carol", "dave"];
 const key = Object.fromEntries(names.map((n) => [n, keyOf(n)]));
 const addr = Object.fromEntries(names.map((n) => [n, revAddressOf(key[n])]));
-const cfg = (k) => ({ ...DEFAULT_CONFIG, url: NODE, key: k, phloLimit: 8_000_000 });
+// The shipped bin/rnode reports no shard genesis; only the loopback fixture may sign without it.
+const cfg = (k) => ({ ...DEFAULT_CONFIG, url: NODE, key: k, phloLimit: 8_000_000, legacyLoopbackFixture: NODE === "http://127.0.0.1:40403" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let pass = 0, fail = 0;
 

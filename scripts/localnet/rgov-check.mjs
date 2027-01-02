@@ -249,7 +249,8 @@ async function tier2() {
   const keyLine = readFileSync(join(import.meta.dirname, "pk.txt"), "utf8")
     .split("\n").find((l) => l.startsWith(`${KEY_NAME}=`));
   if (!keyLine) { console.error(`no ${KEY_NAME}= in scripts/localnet/pk.txt`); process.exit(2); }
-  const cfg = { ...DEFAULT_CONFIG, url: NODE, key: keyLine.split("=")[1].trim(), phloLimit: PHLO };
+  const cfg = { ...DEFAULT_CONFIG, url: NODE, key: keyLine.split("=")[1].trim(), phloLimit: PHLO,
+    legacyLoopbackFixture: NODE === "http://127.0.0.1:40403" };
 
   if (GENESIS) {
     const readcap = GENESIS_READCAP;
