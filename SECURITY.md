@@ -207,7 +207,7 @@ Rust source: [`crates/zfa-core/src/capability.rs`](crates/zfa-core/src/capabilit
 
 Room decision and membership records may carry a room-specific **Ed25519** signature so that a peer who was not present can verify the author after relay or reload. This is an exception to the hash-only core, **not a quantum-security upgrade**. Its scope:
 
-- **Which records:** only the enumerated transferable room records, meaning decision records (ballots, closures) and membership records. Capability tokens, dyncap, the identity vault and every other authority path stay as they are.
+- **Which records:** only the enumerated transferable room records, meaning decision records (questions, ballots, closures), membership records, and connection records between two groups ([associations](docs/associations.md), #484 step 12). Capability tokens, dyncap, the identity vault and every other authority path stay as they are.
 - **What a signed record binds:** its canonical bytes bind the record type, the room and decision context, the author's key, and a scheme and schema version. Admission still checks the authorization and membership policy that applies, independently of the signature.
 - **What a signature proves:** control of a key over those bytes, nothing more. It does not prove a person's identity, authorized consent, completeness, ordering, finality or revocation. Those remain reducer, policy and availability obligations.
 - **What versioning does:** historical bytes keep the meaning they had under their original assumptions. Versioning does not turn an old classical signature into post-quantum evidence, and it grants no lasting authority. Existing direct-observation and trusted-checkpoint evidence is kept as it is, never silently upgraded or re-signed.

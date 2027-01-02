@@ -89,7 +89,7 @@ async function main() {
   report.networkId=st.networkId;
   report.shardId=st.shardId;
   stage("actual-disposable-rholo-http", "PASS",{nodeSource:st.version?.node||null});
-  const cfg={...DEFAULT_CONFIG,url:nodeUrl,key,shard:st.shardId,phloLimit:8_000_000};
+  const cfg={...DEFAULT_CONFIG,url:nodeUrl,key,shard:st.shardId,phloLimit:8_000_000,legacyLoopbackFixture:true};
 
   const deploy=async(program,label)=>{
     const reply=await deployTerm(cfg,program,{waitAttempts:0});

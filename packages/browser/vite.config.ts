@@ -1,6 +1,6 @@
 import { defineConfig } from "vite";
 import basicSsl from "@vitejs/plugin-basic-ssl";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 
 // The #601 harness can reuse an existing Rholo HTTP API without changing the
@@ -39,6 +39,7 @@ const build = (() => {
 // bypassing the interstitial grants one; the app starts normally after that.
 export default defineConfig({
   define: {
+    __MRE_PROFILE_A_AVAILABLE__: JSON.stringify(["mre_core.js", "mre_core_bg.wasm"].every(name => existsSync(new URL("./public/mre-profile-a/" + name, import.meta.url)))),
     __APP_VERSION__: JSON.stringify(version),
     __APP_BUILD__: JSON.stringify(build),
     // The signaling server a room uses unless `?signal=` or the sidebar says

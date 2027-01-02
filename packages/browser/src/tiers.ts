@@ -135,6 +135,8 @@ export const FEATURES: ReadonlyMap<FeatureId, FeatureDef> = new Map<FeatureId, F
   ["invite", { minTier: "simple", dom: ["#invite-btn", "#hide-btn"] }],
   ["polls", { minTier: "simple", dom: ["#poll-list"] }],
   ["estimates", { minTier: "simple" }],
+  // Handing over a task or a decision; "delegation" below is assigning a vote.
+  ["handoff", { minTier: "simple" }],
   ["decisions", { minTier: "simple", dom: ["#lemma-list"] }],
   // Sealed ideation and reasoned objections are the trial flow (quantum-os#420 A2).
   ["ideation", { minTier: "simple" }],
@@ -218,6 +220,7 @@ export const COMMAND_FEATURE: Readonly<Record<string, FeatureId>> = {
   search: "qlf",
   solve: "qlf",
   estimate: "estimates",
+  delegate: "handoff",
   dump: "dump",
   lemma: "claims",
   request: "claims",

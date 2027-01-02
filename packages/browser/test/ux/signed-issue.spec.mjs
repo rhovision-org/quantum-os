@@ -72,3 +72,57 @@ test("a signed issue: the card says so first, and a later joiner recounts it wit
     expect([...b.errors, ...c.errors]).toEqual([]);
   } finally { for (const u of [a, b, c]) await u?.context.close().catch(() => {}); }
 });
+
+test("an association: one group's signed answer is counted by another, and a later joiner sees both proved", async ({ browser }) => {
+  const a = await openUser(browser);
+  let b, c;
+  const named = (page, name) => page.evaluate((n) => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith("qos-groups-"));
+    const raw = JSON.parse(localStorage.getItem(k) ?? "{}");
+    return Object.values(raw.data ?? raw).find((g) => g.name === n) ?? null;
+  }, name);
+  try {
+    b = await openPeerInRoom(browser, a.page);
+    await connectPair(a.page, b.page);
+    await run(a.page, "/gov new Garden");
+    await run(b.page, "/gov new Pond");
+    await expect.poll(async () => !!(await named(a.page, "Pond")) && !!(await named(b.page, "Garden"))).toBe(true);
+    await run(a.page, "/gov outside on");
+    await run(a.page, "/gov connect Pond");
+    await run(b.page, "/gov connect Garden");
+    await expect.poll(async () => (await records(a.page)).filter((k) => k === "link").length).toBe(2);
+
+    await run(a.page, "/gov vote Share the well? | yes, no signed");
+    await run(a.page, "/gov ask Share to Pond");
+    await expect.poll(async () => (await named(b.page, "Pond")).asked?.length).toBe(1);
+    await run(b.page, "/gov answer Share signed");
+    const answer = pollCard(b.page, "[Pond] Share the well");
+    await expect(answer).toContainText("if you vote here your vote is signed");
+    await answer.locator(".poll-opt button").first().click();
+    await run(b.page, `/poll close ${(await named(b.page, "Pond")).issues[0].pollId}`);
+    await run(b.page, "/gov release Share to Garden confirm");
+    await expect.poll(async () => (await named(a.page, "Garden")).received?.length).toBe(1);
+
+    await pollCard(a.page, "[Garden] Share the well").locator(".poll-opt button").first().click();
+    await run(a.page, `/poll close ${(await named(a.page, "Garden")).issues[0].pollId}`);
+    await expect.poll(async () => (await records(b.page)).filter((k) => k === "close").length).toBe(2);
+    await a.context.close();
+
+    c = await openPeerInRoom(browser, b.page);
+    await connectSolo(c.page, "Carol");
+    await expect.poll(async () => (await records(c.page)).length).toBe(8);   // two questions, votes, closings and connections
+    await run(c.page, "/gov show Garden");
+    await run(c.page, "/gov check Share");
+    const log = c.page.locator("#messages");
+    await expect(log).toContainText("checks: 1 signed vote and 1 group answer recounted to “yes”");
+    await expect(log).toContainText("✓ Pond answered “yes”, proved by its own signed decision");
+    // Disconnecting afterwards doesn't rewrite it.
+    await run(b.page, "/gov show Pond");
+    await run(b.page, "/gov disconnect Garden");
+    await expect.poll(async () => (await records(c.page)).length).toBe(9);
+    await run(c.page, "/gov check Share");
+    await expect(log).toContainText("The groups have since disconnected");
+    await expect(log).not.toContainText("only part of it is proved");
+    expect([...b.errors, ...c.errors]).toEqual([]);
+  } finally { for (const u of [a, b, c]) await u?.context.close().catch(() => {}); }
+});

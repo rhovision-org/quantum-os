@@ -208,3 +208,121 @@ test("size and time, for the design's table", () => {
     console.log(`SIZE ${n} members: bundle ${size(bundle)} KB, closing ${size(bundle.close)} KB, one ballot ${size(bundle.ballots[0])} KB, checked in ${ms.toFixed(0)} ms`);
   }
 });
+
+const join2 = (g, n) => {   // P2, not P1, is Pond's admin
+  const admin = membershipSigner(ROOM, seed(2)), who = membershipSigner(ROOM, seed(n)), next = nextMembershipAction(g, who.author);
+  const invite = admin.sign({ op: "invite", group: g.id, seq: next.seq, target: who.author, peer: "p" + n, label: "P" + n, role: "member", after: "" });
+  assert(mergeMembership(g, ROOM, [invite, who.sign({ op: "accept", group: g.id, seq: next.seq + 1, invite: invite.signature })]));
+};
+// Associations (#484 step 12, docs/associations.md): Garden (P1) and Pond (P2)
+// are connected; Garden asks, Pond answers, and the answer counts as one vote.
+function association({ signedAnswer = true, signLinks = true, pondWeight = 1, unsignedVoter = false } = {}) {
+  const mem = () => { const x = new Map(); return { getItem: (k) => x.get(k) ?? null, setItem: (k, v) => void x.set(k, v) }; };
+  const garden = createSignedGroup(ROOM, seed(1), "p1", "P1", "Garden"), pond = createSignedGroup(ROOM, seed(2), "p2", "P2", "Pond");
+  const all = new Map([[garden.id, garden], [pond.id, pond]]);
+  const groups = { get: (id) => all.get(id), shows: () => true };
+  const store = new RoomDecisions(ROOM, mem());
+  const poll = (id, creator) => ({ id, question: id, method: "approval", creator, creatorLabel: "", createdAt: 1, status: "open",
+    options: [{ id: YES, text: "Yes", by: "", at: 0 }, { id: NO, text: "No", by: "", at: 1 }], ballots: {} });
+  const finish = (p, countedBy, weights = {}) => { p.status = "closed"; p.countedBy = countedBy;
+    p.groupWeights = { ...Object.fromEntries(Object.keys(p.ballots).map((k) => [k, 1])), ...weights }; p.result = tally(p, p.groupWeights); };
+  if (signLinks) { store.link(seed(1), garden, pond.id, true, 10); store.link(seed(2), pond, garden.id, true, 11); }
+  const asked = poll("asked", "p1"), answer = poll("answer", "p2");
+  const question = store.ask(seed(1), garden, asked);
+  if (signedAnswer) store.ask(seed(2), pond, answer, question.signature);
+  store.vote(seed(2), pond, answer, [YES]); answer.ballots.p2 = [YES];
+  if (unsignedVoter) { join2(pond, 5); answer.ballots.p5 = [YES]; }
+  finish(answer, "democratic");
+  if (signedAnswer) assert(store.close(seed(2), pond, answer).record);
+  store.vote(seed(1), garden, asked, [YES]);
+  asked.ballots = { p1: [YES], ["group:" + pond.id]: [YES] };
+  finish(asked, "delegated", { ["group:" + pond.id]: pondWeight });
+  const close = () => store.close(seed(1), garden, asked, groups);
+  const reader = () => { const r = new RoomDecisions(ROOM, mem()); for (const b of store.batches()) r.receive(structuredClone(b)); return r; };
+  const read = (who = reader(), g = groups) => who.check(asked, garden, g).report;
+  return { garden, pond, groups, store, asked, answer, question, close, reader, read };
+}
+
+test("association: an answer is followed to the group's own signed decision, by someone who wasn't there", () => {
+  const c = association(), { record } = c.close();
+  assert.equal(record.data.v, 2);
+  const r = c.read(), l = r.linked[c.pond.id];
+  assert.deepEqual([r.status, r.verified, l.status, l.connected, l.disconnected, l.why], ["proved", [YES], "verified", true, false, []], JSON.stringify(r));
+  assert.deepEqual(c.reader().answeredBy(c.question.signature), [c.pond.id]);
+});
+
+test("association: an ordinary answer, an unsigned connection and a weight above one still count, and are named", () => {
+  const ordinary = association({ signedAnswer: false }); assert(ordinary.close().record);
+  let r = ordinary.read();
+  assert.deepEqual([r.status, r.verified, r.reported.winners, r.linked[ordinary.pond.id].status], ["partly", null, [YES], "reported"]);
+  const loose = association({ signLinks: false }); assert(loose.close().record);
+  r = loose.read();
+  assert.deepEqual([r.status, r.linked[loose.pond.id].status, r.linked[loose.pond.id].connected], ["partly", "verified", false]);
+  const mixed = association({ unsignedVoter: true }); assert(mixed.close().record);
+  r = mixed.read();
+  assert.deepEqual([r.status, r.linked[mixed.pond.id].status, r.linked[mixed.pond.id].why], ["partly", "partly", ["1 vote not signed by the voter"]]);
+  const heavy = association({ pondWeight: 2 }); assert(heavy.close().record);
+  r = heavy.read();
+  assert.deepEqual([r.status, r.stated], ["partly", ["how much each vote weighed"]]);
+});
+
+test("association: a private group's answer and one whose records are gone aren't called proved", () => {
+  const c = association(); assert(c.close().record);
+  const hidden = c.read(undefined, { ...c.groups, shows: () => false });
+  assert.deepEqual([hidden.status, hidden.linked[c.pond.id].status, hidden.linked[c.pond.id].why], ["partly", "private", []]);
+  const reader = c.reader(); reader.forget("answer");
+  assert.deepEqual([c.read(reader).status, c.read(reader).linked[c.pond.id].status], ["partly", "missing"]);
+});
+
+test("association: a counted answer that isn't the group's decision, or is its decision on something else, doesn't check", () => {
+  const c = association();
+  c.asked.ballots["group:" + c.pond.id] = [NO];
+  c.asked.result = tally(c.asked, c.asked.groupWeights);
+  assert.match(c.close().reason, /isn't the answer that was counted/);
+  // A signed decision of Pond's on another question, pinned as if it were the answer.
+  const d = association(), { record } = d.close();
+  const other = { ...d.answer, id: "older", status: "open", ballots: {} };
+  d.store.ask(seed(2), d.pond, other); d.store.vote(seed(2), d.pond, other, [YES]);
+  const old = d.store.close(seed(2), d.pond, { ...other, status: "closed", ballots: { p2: [YES] } }).record;
+  const forged = signer(1).sign({ ...record.data, at: 0, linked: { [d.pond.id]: { ...record.data.linked[d.pond.id], close: old.signature } } });
+  const reader = d.reader(); reader.receive([forged]);
+  assert.match(d.read(reader).reason, /for another question/);
+  // The same group can't be counted under its id twice, or count itself.
+  const self = signer(1).sign({ ...record.data, linked: { [d.garden.id]: record.data.linked[d.pond.id] } });
+  assert.equal(m.isClose(decisionScope(ROOM), self), false);
+});
+
+test("association: a group that signed two closings is contested, and neither is chosen", () => {
+  const c = association(); assert(c.close().record);
+  const reader = c.reader(), pondClose = c.store.entryFor(c.answer, c.pond).closes.values().next().value;
+  reader.receive([signer(2).sign({ ...pondClose.data, at: pondClose.data.at + 5 })]);
+  const r = c.read(reader);
+  assert.deepEqual([r.status, r.verified, r.linked[c.pond.id].status], ["contested", null, "contested"]);
+});
+
+test("association: disconnecting later doesn't rewrite the decision, and a connection admits nobody", () => {
+  const c = association(); assert(c.close().record);
+  const before = Object.keys(c.garden.members);
+  for (let at = 100; at < 110; at++) c.store.link(seed(2), c.pond, c.garden.id, at % 2 === 1, at);
+  c.store.link(seed(2), c.pond, c.garden.id, false, 200);
+  const r = c.read();
+  assert.deepEqual([r.status, r.linked[c.pond.id].connected, r.linked[c.pond.id].disconnected], ["proved", true, true]);
+  assert.deepEqual(Object.keys(c.garden.members), before);
+  assert.equal(c.store.link(seed(3), c.garden, c.pond.id, true, 1), null, "someone with no seat can't sign a connection");
+  // A stranger's record of a disconnection says nothing about either group.
+  const d = association(); assert(d.close().record);
+  const reader = d.reader();
+  reader.receive([signer(9).sign({ v: 1, kind: "link", group: d.pond.id, to: d.garden.id, on: false, admission: "0".repeat(128), at: 999 })]);
+  assert.equal(d.read(reader).linked[d.pond.id].disconnected, false);
+});
+
+test("association: a member who isn't an admin can't sign a connection", () => {
+  const c = association({ signLinks: false });
+  join(c.garden, 4);
+  assert.equal(c.store.link(seed(4), c.garden, c.pond.id, true, 1), null);
+  const member = c.garden.members.p4;
+  c.store.receive([signer(4).sign({ v: 1, kind: "link", group: c.garden.id, to: c.pond.id, on: true, admission: member.admission, at: 5 })]);
+  c.store.link(seed(2), c.pond, c.garden.id, true, 6);
+  assert(c.close().record);
+  assert.equal(c.read().linked[c.pond.id].connected, false);
+});

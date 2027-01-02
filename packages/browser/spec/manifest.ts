@@ -51,7 +51,7 @@ export const MANIFEST: SpecManifest = {
       scope: "per-room",
       stateClass: "persisted-replica",
       records: [
-        "qos.lemmas", "qos.groups", "qos.retracted", "qos.chat", "qos.estimate",
+        "qos.lemmas", "qos.groups", "qos.retracted", "qos.chat", "qos.estimate", "qos.delegations",
         "qos.ignored-sync", "qos.channel-subs", "qos.dyncap-chains",
         "qos.library-ledger", "qos.wiki-ledger",
       ],
@@ -147,6 +147,7 @@ export const MANIFEST: SpecManifest = {
       ["qos.retracted", "qos-retracted-*", "export const retractedRecordSpec", "retraction tombstones for one room"],
       ["qos.chat", "qos-chat-*", "export const chatRecordSpec", "chat transcript projection for one room"],
       ["qos.estimate", "qos-estimate-*", "export const estimateRecordSpec", "estimate round for one room"],
+      ["qos.delegations", "qos-delegations-*", "export const delegationsRecordSpec", "delegated tasks and decisions for one room"],
       ["qos.ignored-sync", "qos-ignored-sync-*", "export const ignoredSyncRecordSpec", "probe ignored-for-sync peers for one room"],
       ["qos.channel-subs", "qos-channel-subs-*", "export const channelSubsRecordSpec", "channel subscriptions for one room"],
       ["qos.dyncap-chains", "qos-dyncap-chains-*", "export const dyncapChainsRecordSpec", "dyncap TOFU chains for one room"],

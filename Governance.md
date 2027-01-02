@@ -83,6 +83,10 @@ the closer records its single winner as `voteWeights` or `Group.ruleChange =
 copy of that closed vote, counted with the group's weights, has that winner
 (`mayChangeRule`). A tie or a vote with no ballots changes nothing.
 
+**How the group hands work over** is set the same way: **`/gov delegating go|second|wait [2h]|vote`** (`Group.delegating`,
+default `second`). `wait` needs a second and then a set time with no objection (a day unless an admin records another). With `vote`, each `/delegate` in the group opens a Yes/No group vote and is assigned
+when it closes on Yes. See [docs/delegation.md](docs/delegation.md).
+
 **Ask the group to rate something** (#484 step 5): **`/gov rate <person|file|group|@lemma>`**,
 or *Ask <group> to rate this* in the ☆ dialog, opens a group vote with fixed options (1 to 5
 stars, `RATING_OPTIONS`). Any member may ask. While it is open its running figure is shown as
@@ -165,6 +169,12 @@ it, and frozen with the weights when the question closes, never a viewer's own r
 between browsers; and a question one group asked can't be asked onward, so no answer
 returns through a chain or a cycle. Where a member has both, the more specific delegation wins (one
 question over standing), and at the same scope the later one.
+
+**Associations** (#484 step 12). A group whose connected groups answer its questions is an association.
+When the question is a signed issue and a group opens its answer with **`/gov answer <question>
+signed`**, `/gov check` follows that answer to the group's own signed decision and says whether it is
+proved. `/gov connect` is signed too, so the check can show the groups were connected. An ordinary
+answer counts the same and reads as the group's word ([docs/associations.md](docs/associations.md)).
 
 **Counts hidden until you vote, an option for trials** (#484): votes are transparent by default,
 and a group's running votes are shown to everyone (Jim, 25 December). Hiding them is an opt-in

@@ -107,10 +107,15 @@ test("a revoked permit is checked at the deploy POST after async preparation", a
       f.advance(1);
       assert.ok(grants.handleCtl(request("role-revoke", f.now(), { action: "faucet" })).ok);
     }
-    return new Response(JSON.stringify({ latestBlockNumber: 10, shardId: "fixture" }));
+    const genesis = "ab".repeat(32);
+    if (url.endsWith("/api/v1/shards"))
+      return new Response(JSON.stringify({ primaryShard: "/fixture", shards: [{ shardId: "/fixture", genesisHash: genesis }] }));
+    if (url.endsWith("/api/blocks/0/0"))
+      return new Response(JSON.stringify([{ blockNumber: 0, blockHash: genesis }]));
+    return new Response(JSON.stringify({ latestBlockNumber: 10, shardId: "/fixture", networkId: "fixture" }));
   };
   const out = await deployTerm({ url: "https://fixtures.invalid", key: "0".repeat(63) + "1",
-    shard: "fixture", phloPrice: 1, phloLimit: 100 }, "return!(1)",
+    shard: "/fixture", phloPrice: 1, phloLimit: 100 }, "return!(1)",
   { waitAttempts: 0, canSubmit: () => grants.allows("faucet", permit) });
   assert.equal(out.ok, false);
   assert.match(out.message, /before submission/);

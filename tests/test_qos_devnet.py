@@ -45,7 +45,10 @@ class OperatorContract(unittest.TestCase):
             state_dir = Path(tmp) / "foreign-owned"
             state_dir.mkdir()
             real_stat = Path.stat
-            foreign_stat = type("ForeignStat", (), {"st_uid": os.getuid() + 1})()
+            foreign_stat = type("ForeignStat", (), {
+                "st_uid": os.getuid() + 1,
+                "st_mode": real_stat(state_dir).st_mode,
+            })()
 
             def stat_with_foreign_owner(path, *args, **kwargs):
                 if path == state_dir:

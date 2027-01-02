@@ -4,23 +4,27 @@
 import type { Group } from "./gov.js";
 import type { Poll } from "./polls.js";
 import type { RoomRecord } from "./room-signatures.js";
-import { decisionScope, isBallot, isClose, isQuestion, latestBallots, signBallot, signClose, signQuestion,
-  verifyDecision, type BallotData, type CloseData, type DecisionReport, type QuestionData } from "./room-decision.js";
+import { byAdmin, decisionScope, isBallot, isClose, isLink, isQuestion, latestBallots, signBallot, signClose, signLink, signQuestion,
+  verifyDecision, type BallotData, type CloseData, type DecisionBundle, type DecisionReport, type LinkData, type LinkedEvidence, type QuestionData } from "./room-decision.js";
 
-type AnyRecord = RoomRecord<QuestionData | BallotData | CloseData>;
+type AnyRecord = RoomRecord<QuestionData | BallotData | CloseData | LinkData>;
 export interface DecisionEntry {
   question: RoomRecord<QuestionData>;
   ballots: Map<string, RoomRecord<BallotData>>;
   closes: Map<string, RoomRecord<CloseData>>;
 }
-const MAX_QUESTIONS = 200, MAX_BALLOTS = 1000, MAX_PER_VOTER = 4, MAX_CLOSES = 4;
+const MAX_QUESTIONS = 200, MAX_BALLOTS = 1000, MAX_PER_VOTER = 4, MAX_CLOSES = 4, MAX_LINKS = 500, MAX_PER_SIDE = 2;
 /** Room for about 60 ballots, well under the relay's 256 KB frame cap. */
 const BATCH_CHARS = 60_000;
+/** The other groups in the room, and whether one shows this reader the votes on a poll of its own. */
+export interface OtherGroups { get(id: string): Group | undefined; shows(id: string, poll: string): boolean }
+const NO_GROUPS: OtherGroups = { get: () => undefined, shows: () => true };
 
 export class RoomDecisions {
   private readonly scope: string;
   private readonly key: string;
   private readonly entries = new Map<string, DecisionEntry>();
+  private readonly links = new Map<string, RoomRecord<LinkData>>();
   /** False when this browser refused to store the records: they last until the page closes. */
   saved = true;
 
@@ -35,7 +39,7 @@ export class RoomDecisions {
 
   /** The poll a record is about, before it is checked. */
   static pollOf(record: unknown): string {
-    const poll = (record as AnyRecord | null)?.data?.poll;
+    const poll = (record as RoomRecord<{ poll?: unknown }> | null)?.data?.poll;
     return typeof poll === "string" ? poll : "";
   }
 
@@ -53,7 +57,20 @@ export class RoomDecisions {
     return asker ? all.find((e) => e.question.author === asker) : all.length === 1 ? all[0] : undefined;
   }
 
-  ask(seed: Uint8Array, group: Group, poll: Poll): AnyRecord | null { return this.keep(signQuestion(this.room, seed, group, poll)); }
+  /** `answers` is the signed question another group asked, when this vote answers it. */
+  ask(seed: Uint8Array, group: Group, poll: Poll, answers?: string): AnyRecord | null {
+    return this.keep(signQuestion(this.room, seed, group, poll, answers));
+  }
+
+  /** This group's side of a connection, or its end, when an admin's seat can sign it. */
+  link(seed: Uint8Array, group: Group, to: string, on: boolean, at: number): AnyRecord | null {
+    return this.keep(signLink(this.room, seed, group, to, on, at));
+  }
+
+  /** Groups that hold a signed decision answering this question. */
+  answeredBy(question: string): string[] {
+    return [...new Set([...this.entries.values()].filter((e) => e.question.data.answers === question && e.closes.size).map((e) => e.question.data.group))];
+  }
 
   vote(seed: Uint8Array, group: Group, poll: Poll, choices: string[], now = Date.now()): AnyRecord | null {
     const e = this.entryFor(poll, group);
@@ -64,29 +81,58 @@ export class RoomDecisions {
   }
 
   /** Signs the closing only if it checks: a record that doesn't add up is never sent. */
-  close(seed: Uint8Array, group: Group, poll: Poll, now = Date.now()): { record: AnyRecord | null; reason?: string } {
+  close(seed: Uint8Array, group: Group, poll: Poll, groups = NO_GROUPS, now = Date.now()): { record: AnyRecord | null; reason?: string } {
     const e = this.entryFor(poll, group);
     if (!e) return { record: null };
-    const record = signClose(this.room, seed, group, poll, e.question, e.ballots.values(), now);
+    const record = signClose(this.room, seed, group, poll, e.question, e.ballots.values(), now, (id) => this.answerOf(group, groups.get(id), e.question.signature));
     if (!record) return { record: null, reason: "this identity can't sign for the group" };
-    const report = this.report(group, e, record);
+    // The asker's own check looks at every answer: it only refuses to sign one that doesn't match.
+    const report = this.report(group, e, record, { get: groups.get, shows: () => true });
     return report.status === "invalid" ? { record: null, reason: report.reason } : { record: this.keep(record) };
   }
 
   /** Recount a closed poll from its records, or null when no closing is held. */
-  check(poll: Poll, group: Group): { report: DecisionReport; question: string } | null {
+  check(poll: Poll, group: Group, groups = NO_GROUPS): { report: DecisionReport; question: string } | null {
     const e = this.entryFor(poll, group);
-    const close = e && [...e.closes.values()].sort((a, b) => a.data.at - b.data.at || (a.signature < b.signature ? -1 : 1))[0];
-    return close ? { report: this.report(group, e, close), question: e.question.data.question } : null;
+    const close = e && firstClose(e);
+    return close ? { report: this.report(group, e, close, groups), question: e.question.data.question } : null;
   }
 
-  private report(group: Group, e: DecisionEntry, close: RoomRecord<CloseData>): DecisionReport {
-    const root = group.membership?.root;
-    if (!root) return { status: "invalid", reason: "the group's membership isn't signed" };
-    const roster = new Set(close.data.roster);
-    return verifyDecision(this.room, { root, question: e.question, close, ballots: [...e.ballots.values()],
-      membership: group.membership!.records.filter((r) => roster.has(r.signature)) },
-      { closes: [...e.closes.values()], ballots: [...latestBallots(e.ballots.values()).values()] });
+  private report(group: Group, e: DecisionEntry, close: RoomRecord<CloseData>, groups: OtherGroups): DecisionReport {
+    const bundle = this.bundle(group, e, close);
+    if (!bundle) return { status: "invalid", reason: "the group's membership isn't signed" };
+    const answers: Record<string, LinkedEvidence> = {};
+    for (const [id, vote] of Object.entries(close.data.linked ?? {})) {
+      const other = groups.get(id), found = vote.close ? this.closedBy(vote.close) : undefined;
+      answers[id] = { links: [...this.links.values()].filter((l) => between(l, group.id, id)),
+        ...(other && found ? { bundle: this.bundle(other, found.entry, found.close), held: heldOf(found.entry),
+          private: !groups.shows(id, found.close.data.poll) } : {}) };
+    }
+    return verifyDecision(this.room, bundle, heldOf(e), answers);
+  }
+
+  private bundle(group: Group, e: DecisionEntry, close: RoomRecord<CloseData>): DecisionBundle | undefined {
+    const root = group.membership?.root, roster = new Set(close.data.roster);
+    return root && { root, question: e.question, close, ballots: [...e.ballots.values()],
+      membership: group.membership!.records.filter((r) => roster.has(r.signature)) };
+  }
+
+  private closedBy(signature: string): { entry: DecisionEntry; close: RoomRecord<CloseData> } | undefined {
+    for (const entry of this.entries.values()) {
+      const close = entry.closes.get(signature);
+      if (close) return { entry, close };
+    }
+  }
+
+  /** What the closing pins for one group's answer: its own signed closing, and the newest word of each side. */
+  private answerOf(group: Group, other: Group | undefined, question: string): { close: string | null; links: string[] } {
+    if (!other) return { close: null, links: [] };
+    const entry = [...this.entries.values()].find((e) => e.question.data.group === other.id && e.question.data.answers === question
+      && e.closes.size && Object.values(other.members).some((m) => m.roomKey === e.question.author));
+    const side = (from: Group, to: Group) => [...this.links.values()]
+      .filter((l) => l.data.group === from.id && l.data.to === to.id && byAdmin(from, l)).sort((a, b) => b.data.at - a.data.at)[0];
+    const links = [side(group, other), side(other, group)].filter((l) => l?.data.on).map((l) => l.signature).sort();
+    return { close: entry ? firstClose(entry).signature : null, links };
   }
 
   /** Every record, in envelopes that fit the relay's frame, each question before its ballots. */
@@ -108,7 +154,8 @@ export class RoomDecisions {
   }
 
   private records(): AnyRecord[] {
-    return [...this.entries.values()].flatMap((e) => [e.question, ...e.ballots.values(), ...e.closes.values()]);
+    // Connections last: which old ones to keep depends on the closings.
+    return [...[...this.entries.values()].flatMap((e) => [e.question, ...e.ballots.values(), ...e.closes.values()]), ...this.links.values()];
   }
 
   private keep<T extends AnyRecord>(record: T | null): T | null {
@@ -119,6 +166,7 @@ export class RoomDecisions {
   private ingest(r: unknown): boolean {
     const d = (r as AnyRecord | null)?.data, signature = (r as AnyRecord | null)?.signature;
     if (!d || typeof d !== "object" || typeof signature !== "string") return false;
+    if (d.kind === "link") return this.ingestLink(r, signature);
     if (d.kind === "question") {
       if (this.entries.has(signature) || this.entries.size >= MAX_QUESTIONS || !isQuestion(this.scope, r)) return false;
       this.entries.set(signature, { question: r, ballots: new Map(), closes: new Map() });
@@ -143,7 +191,28 @@ export class RoomDecisions {
     return true;
   }
 
+  /** Keep each signer's newest two words per side, and any a closing relied on. */
+  private ingestLink(r: unknown, signature: string): boolean {
+    if (this.links.has(signature) || !isLink(this.scope, r)) return false;
+    const pinned = new Set([...this.entries.values()].flatMap((e) => [...e.closes.values()])
+      .flatMap((c) => Object.values(c.data.linked ?? {})).flatMap((v) => v.links));
+    const older = [...this.links.values()].filter((l) => l.author === r.author && l.data.group === r.data.group && l.data.to === r.data.to
+      && !pinned.has(l.signature)).sort((a, b) => a.data.at - b.data.at);
+    if (older.length >= MAX_PER_SIDE && !pinned.has(signature)) {
+      if (older[0].data.at >= r.data.at) return false;
+      this.links.delete(older[0].signature);
+    } else if (this.links.size >= MAX_LINKS) return false;
+    this.links.set(signature, r);
+    return true;
+  }
+
   private save(): void {
     try { this.storage.setItem(this.key, JSON.stringify(this.records())); this.saved = true; } catch { this.saved = false; }
   }
 }
+
+const firstClose = (e: DecisionEntry): RoomRecord<CloseData> =>
+  [...e.closes.values()].sort((a, b) => a.data.at - b.data.at || (a.signature < b.signature ? -1 : 1))[0];
+const heldOf = (e: DecisionEntry) => ({ closes: [...e.closes.values()], ballots: [...latestBallots(e.ballots.values()).values()] });
+const between = (l: RoomRecord<LinkData>, a: string, b: string): boolean =>
+  (l.data.group === a && l.data.to === b) || (l.data.group === b && l.data.to === a);
