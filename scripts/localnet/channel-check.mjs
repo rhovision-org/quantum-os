@@ -23,7 +23,8 @@ const pk = readFileSync(join(import.meta.dirname, "pk.txt"), "utf8");
 const keyOf = (n) => pk.split("\n").find((l) => l.startsWith(`${n}=`))?.split("=")[1].trim();
 const alice = keyOf("alice"), bob = keyOf("bob");
 const A = revAddressOf(alice), B = revAddressOf(bob);
-const cfg = (k) => ({ ...DEFAULT_CONFIG, url: NODE, key: k, phloLimit: 8_000_000 });
+// The shipped bin/rnode reports no shard genesis; only the loopback fixture may sign without it.
+const cfg = (k) => ({ ...DEFAULT_CONFIG, url: NODE, key: k, phloLimit: 8_000_000, legacyLoopbackFixture: NODE === "http://127.0.0.1:40403" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let pass = 0, fail = 0;
 

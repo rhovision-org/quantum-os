@@ -16,6 +16,9 @@ importers:
       '@noble/hashes':
         specifier: ^2.3.0
         version: 2.3.0
+      '@noble/post-quantum':
+        specifier: 0.8.1
+        version: 0.8.1
       '@quantum-os/zfa-core':
         specifier: workspace:*
         version: link:../zfa-core-wasm
@@ -215,8 +218,20 @@ packages:
     resolution: {integrity: sha512-v7cY+4oWYPQszRj6ZFGzTVL7uP2TaLo1xMhWHzYC5wj0ZhOXQ5x+sBre8rF3hi8cAoi0bh1qXoovoOkdFtvqEg==}
     engines: {node: '>= 20.19.0'}
 
+  '@noble/curves@2.5.2':
+    resolution: {integrity: sha512-3bU/EFdhd0MOqZOtnbY3LleUMT4ZFoGJxSWo8vZkmDnsxcQ3iUPHJ0F9PV6nQHo3RAaAG9VGy/OJYQUCk93meQ==}
+    engines: {node: '>= 20.19.0'}
+
   '@noble/hashes@2.3.0':
     resolution: {integrity: sha512-oN+QwyX7VSHotibwubG3kpzbwKrfnyR6OOO+3Nk/53ADL7FmgHHz4TgrbaYKvvOw09u6QTx0oiH1cNCIOuN0CQ==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/hashes@2.5.1':
+    resolution: {integrity: sha512-mhnBGOEFngMqupzVZ3fN0kiDrb5SMM9mXnG3FE4FlUSR+wRlaUr1P5GGvTc7aaiZfW5ZtDwPMILuy7IyNpIE4g==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/post-quantum@0.8.1':
+    resolution: {integrity: sha512-Z0xcFaLfURnLVOv5cr2a++ISaHxYd8a61lJAYjwMYfEWZvhC6tdaacSK5mIuLTnDEjVNq63CHJv9Y4Xm4rDdvg==}
     engines: {node: '>= 20.19.0'}
 
   '@playwright/test@1.66.0':
@@ -612,7 +627,18 @@ snapshots:
     dependencies:
       '@noble/hashes': 2.3.0
 
+  '@noble/curves@2.5.2':
+    dependencies:
+      '@noble/hashes': 2.5.1
+
   '@noble/hashes@2.3.0': {}
+
+  '@noble/hashes@2.5.1': {}
+
+  '@noble/post-quantum@0.8.1':
+    dependencies:
+      '@noble/curves': 2.5.2
+      '@noble/hashes': 2.5.1
 
   '@playwright/test@1.66.0':
     dependencies:

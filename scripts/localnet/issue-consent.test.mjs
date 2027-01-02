@@ -29,7 +29,7 @@ test('both outcomes count distinct responders against the effective roll', () =>
   }
 });
 
-import { GROUP_RHO, GROUP_V5_RHO, GROUP_V6_RHO, installCouncilGroupProgram, installGroupProgram, installParentGroupProgram, installCouncilIssueProgram, installIssueProgram, installOpenIssueProgram, ISSUE_V6_RHO, openIssueProgram } from '../../packages/browser/src/rgov-core.js';
+import { GROUP_RHO, GROUP_V5_RHO, GROUP_V6_RHO, installCouncilGroupProgram, installGroupProgram, installParentGroupProgram, installCouncilIssueProgram, installIssueProgram, installOpenIssueProgram, installSecretIssueProgram, ISSUE_V6_RHO, ISSUE_V7_RHO, openIssueProgram } from '../../packages/browser/src/rgov-core.js';
 
 test('Council installers advertise only the supported version and verbs', () => {
   assert.doesNotMatch(GROUP_RHO, /exitSupported|adminReady/);
@@ -87,7 +87,7 @@ test('only active grants accept withdrawal or execution', () => {
   assert.ok(candidate.includes('["use", "active", _, true]'));
 });
 
-import { secretStartProgram, secretCommitProgram, secretPublishProgram, secretPostOf, splitCommitments } from '../../packages/browser/src/rgov-core.js';
+import { secretStartProgram, secretCommitProgram, secretKeyProgram, secretPublishProgram, secretPostOf, splitCommitments } from '../../packages/browser/src/rgov-core.js';
 
 test('secret ballots exist only in Issue/5 and refuse open ballots and new options', () => {
   assert.doesNotMatch(ISSUE_RHO, /councilSecret|secretSupported|secret ballot: commit instead/);
@@ -113,4 +113,17 @@ test('secret ballot call sites validate before they reach the chain', () => {
   const b64 = prog.match(/"sums", "([A-Za-z0-9+/=]+)"/)[1];
   assert.deepEqual(secretPostOf(b64), post, 'a quote or backslash survives the trip');
   assert.throws(() => secretPublishProgram('rho:id:x', 'i', 'other', 'x'), /kind/);
+  assert.match(secretPublishProgram('rho:id:x', 'i', 'weights', { rule: 'trust', weights: { a: 4 } }), /"weights", "/);
+  assert.throws(() => secretKeyProgram('rho:id:x', 'i', 'abc'), /fingerprint/);
+  assert.match(secretKeyProgram('rho:id:x', 'i', 'c'.repeat(64)), new RegExp('"key", \\["' + 'c'.repeat(64) + '"\\]'));
+});
+
+test('a tallier key fingerprint is recorded by the tallier itself, once, while open', () => {
+  assert.doesNotMatch(candidate + ISSUE_V6_RHO, /tallierKeysSupported|"nonced"|\["key", \[fingerprint/, 'Issue/5 and Issue/6 do not have it');
+  assert.ok(installSecretIssueProgram().includes('("version", "Issue/7")'));
+  assert.ok(ISSUE_V7_RHO.includes('["tallierKeysSupported", []] => { ret!(true) }'));
+  const body = ISSUE_V7_RHO.split('["key", [fingerprint /\\ String]] => {')[1].split('["commit",')[0];
+  assert.match(body, /i.get\("status"\) == "open"/);
+  assert.match(body, /getOrElse\("committee", \[\]\).toSet\(\).contains\(me\)/, 'only a tallier');
+  assert.match(body, /fingerprint.length\(\) == 64 and r.getOrElse\("keys", \{\}\).contains\(me\) == false/, 'once');
 });

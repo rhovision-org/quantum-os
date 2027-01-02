@@ -51,6 +51,7 @@ import { installProgram, registerProgram, bindProgram, resolveProgram,
 // The three on-chain governance contracts. `readProgram` is already taken by
 // the locker's, so rgov-core's call-site builders come in under a namespace.
 import * as rgov from "./rgov-core.js";
+import { parseRendered } from "./chain-channel.js";
 import { firstValue, errorOf, postsOf, infoOf, channelIdFrom, validName, channelLabel, authorLabel, answerError, policyFrom, cursorKey, cursorsIn, type ChannelVerb, type CursorScope } from "./chain-channel.js";
 import { recountProgram, readRecount, compareRecount } from "./chain-recount.js";
 import { parseDefinition, parseInvocation, expandCommand, expandCallSites,
@@ -1606,6 +1607,61 @@ async function loadDyncap(): Promise<void> {
     dyncapState = await newDynCapState();
     localStorage.setItem("qos-dyncap-state", serializeState(dyncapState));
   }
+}
+
+// `/ballot` (experimental, #504) is OFF until this browser runs `/ballot on`:
+// while off its code and the ML-KEM dependency are never loaded, and inbound
+// ballot envelopes are dropped unread. SECURITY.md lists the open gates.
+const BALLOT_ON = "qos-ballot:on";
+function ballotOn(): boolean {
+  try { return localStorage.getItem(BALLOT_ON) === "1"; } catch { return false; }
+}
+function setBallotOn(on: boolean): boolean {
+  try { if (on) localStorage.setItem(BALLOT_ON, "1"); else localStorage.removeItem(BALLOT_ON); } catch { /* storage refused */ }
+  return ballotOn();
+}
+// Bound to the room it was called from, since every step awaits the chain.
+// Storage is per identity: a tallier key opens the shares sent to it, so it
+// must not follow a different person on this browser.
+async function ballots(ctx: RoomContext) {
+  const { createBallotCommand } = await import("./ballot-command.js");
+  const inRoom = (f: () => void) => { if (rooms.get(ctx.roomId) !== ctx) return; const prev = activeRoom; setActiveRoom(ctx); try { f(); } finally { setActiveRoom(prev); } };
+  const anchor = dyncapState?.anchor ?? "";
+  const cfg = () => loadNodeConfig();
+  return createBallotCommand({
+    get me() { const k = cfg().key; return k ? revAddressOf(k) : undefined; },
+    async deploy(program) {
+      const r = await deployTerm(cfg(), program);
+      if (!r.ok || !r.sig) throw new Error(r.message);
+      const out = await deployVerdict(cfg(), r.sig);
+      if (!out) throw new Error("deployed, but no status came back yet — check before repeating it");
+      if (!out.ok) throw new Error(`the deploy failed on chain — ${out.error}`);
+      return out.values.map(parseRendered);
+    },
+    async read(program) { return (await evalTerm(cfg(), program)).values.map(parseRendered); },
+    broadcast: (e) => inRoom(() => signedBroadcast(e)),
+    say: (t) => inRoom(() => addMessage("", t, "system")),
+    // The group's rule is the room's record of it (#498), as for /gov chain check;
+    // under "trust" the natives compute the weights from the group on chain.
+    async weightsOf(gid, iid, voters) {
+      const g = [...ctx.groupStore.values()].find((x) => x.id === gid);
+      if (!g) return null;
+      const rule = voteWeightRule(g).rule === "trust" ? "trust" : "equal";
+      const groupUri = g.chain?.group;
+      if (!groupUri) {
+        if (rule === "trust") throw new Error(`${g.name} counts by trust, but no group contract is recorded for it — an admin: /gov chain install`);
+        return { rule, weights: null }; // one vote each; /ballot says delegations won't count
+      }
+      // Delegation applies under both rules, as in an open vote; trust only under "trust".
+      const w = rgov.secretWeightsOf(firstValue((await evalTerm(cfg(), rgov.secretWeightsProgram(groupUri, gid, iid, voters, rule))).values));
+      if (!w) throw new Error("the chain gave no weights for this group");
+      return { rule, weights: w as Record<string, number> };
+    },
+    store: {
+      get(key) { try { const v = localStorage.getItem(`qos-ballot:${anchor}:${key}`); return v ? JSON.parse(v) : undefined; } catch { return undefined; } },
+      set(key, value) { try { if (value === null || value === undefined) localStorage.removeItem(`qos-ballot:${anchor}:${key}`); else localStorage.setItem(`qos-ballot:${anchor}:${key}`, JSON.stringify(value)); } catch { /* storage refused */ } },
+    },
+  });
 }
 
 // Sign-and-broadcast: enqueues the signing so seq order is preserved across
@@ -7499,6 +7555,24 @@ function handleCommand(raw: string, commandOptions: { directInput?: boolean; rec
       break;
     }
 
+    case "ballot": {
+      const words = arg.split(/\s+/).filter(Boolean);
+      const verb = (words[0] ?? "").toLowerCase();
+      if (verb === "on" || verb === "off") {
+        const on = setBallotOn(verb === "on");
+        sys(on ? "🧪 Secret ballots are on in this browser. Experimental: use them for trials, not for decisions that matter."
+          : verb === "on" ? "This browser refused to save the setting, so secret ballots stay off." : "Secret ballots are off in this browser.");
+        if (on) sys("  /ballot shows the steps. Everyone voting or tallying needs to turn them on too.");
+      } else if (!ballotOn()) {
+        sys("Secret ballots are experimental and off in this browser. Their security review isn't finished.");
+        sys("  /ballot on turns them on here · what is still open: SECURITY.md, docs/secret-ballots.md");
+      } else {
+        const ctx = activeRoom;
+        void ballots(ctx).then((b) => b.run(words, arg)).catch((e) => sys(`✗ /ballot could not load: ${(e as Error).message}`));
+      }
+      break;
+    }
+
 
     case "conj": {
       let ctwists: Uint8Array | null = null;
@@ -11877,6 +11951,15 @@ async function connect(): Promise<void> {
           }
           return;
         }
+        if (d.kind === "ballot-key" || d.kind === "ballot-share") {
+          if (!ballotOn()) return;
+          // A tallier key must be signed: whoever swaps it reads that tallier's shares.
+          if (d.kind === "ballot-key" && !d.dyncap) return;
+          const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
+          if (status.startsWith("  · refused")) return;
+          await (await ballots(ctx)).onEnvelope(from, d);
+          return;
+        }
         if (d.kind === "group-vote") {
           const status = await verifyDyncapIfPresent(from, d); if (!scopeCurrent()) return; setActiveRoom(ctx);
           if (status.startsWith("  · refused")) return;
@@ -12370,7 +12453,7 @@ function send(): void {
     if (cmd !== "help" && cmd !== "dump") {
       sessionLog.push({ who: myName || "you", cmd, arg, summary: lines[0] ?? "" });
     }
-    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "rate" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "delegate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset") {
+    if (lines.length > 0 && cmd !== "help" && cmd !== "grant" && cmd !== "lemma" && cmd !== "wiki" && cmd !== "decide" && cmd !== "decision" && cmd !== "note" && cmd !== "rdv" && cmd !== "forget" && cmd !== "remove" && cmd !== "retract" && cmd !== "rm" && cmd !== "gov" && cmd !== "dyncap" && cmd !== "qos" && cmd !== "ask" && cmd !== "agent" && cmd !== "agents" && cmd !== "goal" && cmd !== "rate" && cmd !== "ps" && cmd !== "kill" && cmd !== "probe" && cmd !== "room" && cmd !== "share" && cmd !== "channel" && cmd !== "script" && cmd !== "persist" && cmd !== "rhoqu" && cmd !== "macro" && cmd !== "macros" && cmd !== "rholang" && cmd !== "estimate" && cmd !== "delegate" && cmd !== "facil" && cmd !== "facilitator" && cmd !== "scribe" && cmd !== "skeptic" && cmd !== "observer" && cmd !== "greeter" && cmd !== "password" && cmd !== "login" && cmd !== "name" && cmd !== "render" && cmd !== "animate" && cmd !== "record" && cmd !== "ice" && cmd !== "conn" && cmd !== "socket" && cmd !== "search" && cmd !== "solve" && cmd !== "reset" && cmd !== "ballot") {
       qpeer.broadcast({ kind: "qlf", cmd, arg, lines });
     }
     return;

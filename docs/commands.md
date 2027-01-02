@@ -93,6 +93,7 @@ QLF slash commands:
   /wiki [sub]      — Federated Wiki pages, every voice kept: new · show · add · edit · fork · diff · import · export
   /estimate [sub]  — robust group numeric estimate: new <q> · <number> · status · close (median)
   /delegate <name> to <task> — ask someone to do it; one other person agrees and it is theirs (<name> decides <question> [| choices] · in <group>: … · second · object · withdraw · accept · decline · done · take · pass · change · list)
+  /ballot [sub]    — secret ballot (experimental, off until /ballot on; #504): on · off · use · start · key · vote · tally · result · status
   /gov [sub]       — liquid-democracy + liquid-trust groups: new · member · issue · delegate · trust · censure · vote · treasury · kudos · say · status
   /forget <sub>    — remove an item: poll <id> · lemma <name> · note <token|cur denom> · group <name> · list
   /rdv [sub]       — n-party atomic rendezvous (swap|counter|accept|reject|abort|list)

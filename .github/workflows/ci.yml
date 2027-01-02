@@ -212,6 +212,10 @@ jobs:
       - name: Secret ballot selftest
         run: node packages/browser/src/secret-ballot.js --selftest
 
+      # /ballot is experimental and off by default: nothing loads it until `/ballot on`.
+      - name: Secret ballot share delivery and off-by-default tests (#504)
+        run: node --test packages/browser/test/share-delivery.test.mjs packages/browser/test/ballot-isolation.test.mjs
+
       # Totals from the shared tally give the same counts, IRV rounds and
       # winners in polls.ts `tally` as the plain ballots would.
       - name: Secret ballot tally equivalence test
