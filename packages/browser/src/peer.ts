@@ -66,7 +66,8 @@ export interface PeerConfig {
   onPeerReady?: (peerId: string) => void;
   onSignalingClose?: () => void;                      // fires when WS drops (before retry)
   onSignalingError?: (message: string) => void;       // the server refused something
-  onMessage?: (from: string, data: unknown) => void;
+  // Only an unrelayed frame on the current WebRTC channel is direct.
+  onMessage?: (from: string, data: unknown, direct?: boolean) => void;
   onPeerJoined?: (peerId: string) => void;
   onPeerLeft?: (peerId: string) => void;
   onChannelOpen?: (peerId: string) => void;
@@ -681,6 +682,12 @@ export class QOSPeer {
     return this.channels.get(peerId)?.readyState === "open";
   }
 
+  /** Opaque identity of this particular direct channel; never a durable UID. */
+  directChannelIdentity(peerId: string): object | null {
+    const channel = this.channels.get(peerId);
+    return channel?.readyState === "open" ? channel : null;
+  }
+
   /// Is a posix-net socket channel of this kind open to this peer? Unlike
   /// hasChannel/isReachable there is no flood/relay fallback for sockets —
   /// they are point-to-point by definition (see docs/connection.md's
@@ -802,7 +809,7 @@ export class QOSPeer {
       if (obj === null) { console.warn(`[qos-peer] dropped a frame from ${msg.from.slice(-8)} that did not open`); return; }
       if(!this.syncIngressBudget.admit(msg.from,obj))return;
       if (this._disconnected) return;
-      this.config.onMessage?.(msg.from, obj);
+      this.config.onMessage?.(msg.from, obj, false);
     }).catch((e) => console.warn("[qos-peer] open failed", e));
   }
 
@@ -1498,7 +1505,10 @@ export class QOSPeer {
       }
     };
     ch.onclose = () => {
+      // A stale connection or channel must not remove its replacement.
       if (this.connections.get(peerId) !== owner) return;
+      const current = this.channels.get(peerId);
+      if (current && current !== ch) return;
       this.channels.delete(peerId);
       console.log(`[qos-peer] data channel closed with ${peerId}`);
       // A closed data channel is a direct link gone, not a person gone: who is
@@ -1514,9 +1524,10 @@ export class QOSPeer {
       this.declarePeerGone(peerId);
     };
     ch.onmessage = (event) => {
+      if (this.channels.get(peerId) !== ch || ch.readyState !== "open") return;
       let data: unknown;
       try { data = JSON.parse(event.data); }
-      catch { this.config.onMessage?.(peerId, event.data); return; }
+      catch { this.config.onMessage?.(peerId, event.data, true); return; }
       // A tagged flood — either a broadcast, or a directed send() to a peer
       // we have no direct link to. Anything untagged is a direct message
       // exactly as before (old build or new, on either end) — unchanged.
@@ -1528,7 +1539,7 @@ export class QOSPeer {
         this.handleRelay(peerId, data as Record<string, unknown>);
         return;
       }
-      this.config.onMessage?.(peerId, data);
+      this.config.onMessage?.(peerId, data, true);
     };
   }
 
@@ -1563,7 +1574,7 @@ export class QOSPeer {
     this.lastHeardVia.set(from, Date.now());
 
     if (relayTo === undefined || relayTo === this.peerId) {
-      this.config.onMessage?.(from, cleaned);
+      this.config.onMessage?.(from, cleaned, false);
     }
 
     if (hopsLeft > 0) {
