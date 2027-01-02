@@ -132,13 +132,37 @@ The owner can use `/file proxy list`, `set <proxy:token> <allowed hash>`,
 prefix. The list names whom each proxy is for. `delete` removes the proxy and,
 unless another proxy uses the same file, the stored bytes; the holder's token
 then reads as gone. Bytes are stored once per content hash, and a room holds at
-most 64 proxies per browser. The target can only
+most 256 proxies per browser. The target can only
 be one of the files deliberately selected at creation. Expiry can only
 narrow. Mutations check the local owner's identity and current version;
 the holder's token is unchanged. The resource checks its current caretaker
 revision before and after reading, and again before each chunk. A known
 revocation stops subsequent sends; already received bytes cannot be
 unshared. A refused or incomplete private transfer deletes its partial file.
+
+#### Sharing with a group
+
+A pair is the smallest group, and a larger one is shared with pair by pair.
+`/file proxy share <group>` picks files once and makes one proxy per other
+member, after naming them for confirmation. Each member has their own token,
+so one can be revoked, expired or deleted without touching the rest.
+`/file proxy unshare <group>` ends them all, and
+`/file proxy add <peer> <proxy:token>` gives the same files to one more person
+from the stored copy.
+
+- **Leaving ends access by itself.** When the owner's record of the group no
+  longer lists somebody, their proxy is revoked. That needs the owner's browser
+  to be in the room, as every private fetch does.
+- **Joining does not grant it.** The owner is told who joined and given the
+  `add` line. An older group's roster can be changed by any peer's sync, so a
+  roster may take access away but never give it.
+- **Invitations wait.** A member who is away, or not directly linked yet, is
+  invited when a direct link to them opens.
+- A member who comes back with a new peer ID counts as having left and joined.
+
+This is the owner sharing with each member, not the group owning the file.
+Members acting together, so that the creator alone cannot withdraw it, still
+needs an agreed roster and agreed approvals (see the end of this section).
 
 The private transfer uses the existing direct WebRTC channel, bounded
 chunks, OPFS partial writer and content digest. Flood and signaling-relayed

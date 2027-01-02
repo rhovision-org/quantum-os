@@ -215,12 +215,44 @@ try{
     const cs=await s.source(c.proxy.id,"peer-c");out.cAfter=[cs.file.name,await cs.file.text()];out.kept=await stored();
     await s.remove(me,c.proxy.id);out.left=await stored();
     out.again=(await s.remove(me,c.proxy.id)).reason;
-    for(let i=0;i<64;i++)await s.create(me,"peer-b",[file("x")]);
-    out.full=await s.create(me,"peer-b",[file("x")]).catch(e=>e.message);
+    await s.share(me,Array.from({length:m.MAX_PROXIES-1},(_,i)=>({peer:"p"+i,label:""})),[file("x")]);
+    out.full=await s.share(me,[{peer:"b",label:""},{peer:"c",label:""}],[file("x")]).catch(e=>e.message);
+    out.rows=(await s.list(me)).length;
     await s.close();return out;
   });
   assert.deepEqual(deleted,{same:true,copies:1,to:["Bea","Cy"],stranger:"owner",nameB:"for-b.txt",first:{ok:true},inFlight:"gone",
-    bAfter:"gone",cAfter:["for-c.txt","shared bytes"],kept:1,left:0,again:"gone",full:"this room already holds 64 private proxies; delete one first"});
+    bAfter:"gone",cAfter:["for-c.txt","shared bytes"],kept:1,left:0,again:"gone",full:"this needs 2 private proxies and the room has space for 1; delete some first",rows:255});
   console.log("PASS: delete ends access, keeps bytes another proxy uses, and frees them with the last one");
+
+  // A group share is a set of pair shares: leaving ends one, the rest stand.
+  const group=await page.evaluate(async()=>{
+    const m=globalThis.ProxyWitness,me="a".repeat(64),s=new m.LibraryProxyStore("cap:room:group-witness");
+    const out={before:await m.LibraryProxyStore.exists(s.room)};
+    const who=(peer,group)=>({peer,label:peer,...(group?{group}:{})});
+    const [b,c]=await s.share(me,[who("bea","g1"),who("cy","g1")],[new File(["plan"],"plan.txt")]);
+    const solo=await s.create(me,"bea",[new File(["plan"],"solo.txt")]);
+    out.after=await m.LibraryProxyStore.exists(s.room);
+    const can=async(row,peer)=>{const r=await s.source(row.proxy.id,peer);return r.ok?r.file.text():r.why;};
+    out.start=[await can(b,"bea"),await can(c,"cy"),await can(c,"bea")];
+    out.stranger=(await s.endGroup("b".repeat(64),"g1",new Set())).length;
+    out.same=(await s.endGroup(me,"g1",new Set(["bea","cy"]))).length;
+    const open=await s.source(b.proxy.id,"bea");
+    out.ended=(await s.endGroup(me,"g1",new Set(["cy"]))).map(r=>r.recipient.label);
+    out.inFlight=await open.check();
+    out.left=[await can(b,"bea"),await can(c,"cy"),await can(solo,"bea")];
+    await s.mutate(me,b.proxy.id,{enabled:true});
+    out.byHand=[(await s.endGroup(me,"g1",new Set(["cy"]))).length,await can(b,"bea")];
+    const d=await s.add(me,c.proxy.id,who("dee","g1"));
+    out.joined=[await can(d,"dee"),d.proxy.id!==c.proxy.id];
+    await s.markSent(me,d.proxy.id);
+    out.sent=(await s.list(me)).filter(r=>r.recipient.sent).map(r=>r.recipient.label);
+    await s.remove(me,c.proxy.id);
+    out.gone=await s.add(me,c.proxy.id,who("eve")).catch(e=>e.message);
+    out.unshared=(await s.endGroup(me,"g1",new Set())).map(r=>r.recipient.label);
+    await s.close();return out;
+  });
+  assert.deepEqual(group,{before:false,after:true,start:["plan","plan","forbidden"],stranger:0,same:0,ended:["bea"],inFlight:"revoked",
+    left:["revoked","plan","plan"],byHand:[0,"plan"],joined:["plan",true],sent:["dee"],gone:"no such proxy of yours",unshared:["dee"]});
+  console.log("PASS: sharing with a group is one proxy per member; leaving ends only theirs, joining reuses the stored bytes");
   await receiverContext.close();
 }finally{await browser.close();}
