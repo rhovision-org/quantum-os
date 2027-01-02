@@ -142,6 +142,19 @@ await runner.test("local ballot emits broadcast with admission metadata", async 
   assertEqual(d.effects[0].payload, { kind: "poll-ballot", pollId: "p1", choices: ["o1"], admission });
 });
 
+await runner.test("a close keeps when it happened, live, stored and for a later joiner", () => {
+  let state = decidePoll(emptyPollState(), open()).state;
+  const closed = decidePoll(state, { type: "close", source: "local", pollId: "p1", actor: "alice", closedAt: 5000 });
+  assertEqual([closed.state.polls.p1.closedAt, closed.effects[0].payload.closedAt], [5000, 5000]);
+  assert(isPollDomainState(JSON.parse(JSON.stringify(closed.state))));
+  const joined = decidePoll(emptyPollState(), { type: "sync", source: "sync", raw: closed.state.polls.p1 });
+  assertEqual(joined.state.polls.p1.closedAt, 5000);
+  const caughtUp = decidePoll(state, { type: "sync", source: "sync", raw: closed.state.polls.p1 });
+  assertEqual(caughtUp.state.polls.p1.closedAt, 5000);
+  const odd = decidePoll(state, { type: "close", source: "remote", pollId: "p1", actor: "alice", closedAt: -1 });
+  assertEqual([odd.state.polls.p1.status, odd.state.polls.p1.closedAt], ["closed", undefined]);
+});
+
 await runner.test("a group vote's record keeps how it was counted, with its weights (#484)", async () => {
   let state = decidePoll(emptyPollState(), open({ options: [opt("o1", "Park", 1)] })).state;
   state = decidePoll(state, { type: "ballot", source: "remote", pollId: "p1", peer: "a", choices: ["o1"], seq: 1 }).state;
@@ -225,6 +238,16 @@ await runner.test("sync merge adds, updates, closes, and preserves the declared 
   const none = decidePoll(updated.state, { type: "sync", source: "sync", raw: updateRaw });
   assertEqual(none.changed, false);
   assertEqual(none.outcome.status, "none");
+});
+
+await runner.test("a poll first heard of by sync keeps ballots that carry a sequence number", async () => {
+  const { state } = decidePoll(emptyPollState(), { type: "sync", source: "sync", raw: {
+    id: "s2", question: "Seq?", method: "approval", creator: "alice", creatorLabel: "Alice", createdAt: 5, status: "closed",
+    options: [opt("o1")], ballots: { bob: ["o1"] }, ballotSeqs: { bob: 6 }, groupWeights: { bob: 1 },
+  } });
+  assertEqual(state.polls.s2.ballots.bob, ["o1"]);
+  assertEqual(state.polls.s2.ballotSeqs.bob, 6);
+  assertEqual(state.polls.s2.result.winners, ["o1"]);
 });
 
 await runner.test("sync closure uses supplied fallback weights when the sender sent none", async () => {

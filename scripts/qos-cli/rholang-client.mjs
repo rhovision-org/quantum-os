@@ -19,6 +19,7 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { blake2b } from "@noble/hashes/blake2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
+import { readDeployDomain } from "../../packages/browser/src/chain/deploy-domain.mjs";
 
 export const DEFAULT_CONFIG = {
   // The public testnet, matching the browser's default
@@ -277,6 +278,7 @@ async function getJson(cfg, path) {
 async function postJson(cfg, path, body) {
   const res = await fetch(base(cfg) + path, {
     method: "POST",
+    ...(path === "/api/deploy" ? { redirect: "error" } : {}),
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -361,14 +363,6 @@ async function readResultsFresh(cfg, minNonce, attempts = 6) {
   return null;
 }
 
-/** The shard's genesis hash when the node advertises one (D-1), else undefined:
- * an older node keeps the legacy signature. Port of rholang.ts's. */
-async function deploySigningGenesis(cfg, shardId) {
-  const topology = await getJson(cfg, "/api/v1/shards").catch(() => null);
-  const hash = topology?.shards?.find((row) => row.shardId === shardId)?.genesisHash;
-  return typeof hash === "string" && /^[a-f0-9]{64}$/i.test(hash) ? hash : undefined;
-}
-
 // A workflow can outlive the process, but the agent restarts rarely and the
 // registry slot is the source of truth anyway — one in-memory nonce per rnode
 // URL, seeded from that node's own slot on first use, mirrors rholang.ts's
@@ -383,7 +377,13 @@ const nonceByUrl = new Map();
  * CLAUDE.md's rholang "Known gaps").
  */
 export async function deployTerm(cfg, term, { waitAttempts = 6, canSubmit = () => true } = {}) {
+  cfg = { ...cfg };
   if (!cfg.key) return { ok: false, message: "no deploy key configured" };
+
+  let domain;
+  try { domain = await readDeployDomain(cfg); }
+  catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+  const { status, shardId, genesisHash } = domain;
 
   // A caller that knows the slot's next nonce (e.g. a wiki anchor's seq) can
   // pass cfg.nonce and skip the read; finality may lag a just-written record.
@@ -394,16 +394,15 @@ export async function deployTerm(cfg, term, { waitAttempts = 6, canSubmit = () =
   }
   nonceByUrl.set(cfg.url, nonce + 1);
 
-  const status = await nodeStatus(cfg).catch(() => ({}));
   const data = {
     term: wrapProgram(term, "deploy", nonce),
     timestamp: Date.now(),
     phloPrice: cfg.phloPrice,
     phloLimit: cfg.phloLimit,
     validAfterBlockNumber: Math.max(0, (status.latestBlockNumber ?? 0) - 1),
-    shardId: status.shardId || cfg.shard,
+    shardId,
   };
-  const { deployer, signature } = signDeployData(data, cfg.key, await deploySigningGenesis(cfg, data.shardId));
+  const { deployer, signature } = signDeployData(data, cfg.key, genesisHash);
   if (!canSubmit()) return { ok: false, message: "Deploy authorization expired or was revoked before submission." };
   const reply = await postJson(cfg, "/api/deploy", { data, deployer, signature, sigAlgorithm: "secp256k1" });
   const text = typeof reply === "string" ? reply : JSON.stringify(reply);

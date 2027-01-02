@@ -50,7 +50,7 @@ if(mode==="publish"){
   const key=pk.split("\n").find(l=>l.startsWith("deployer="))?.split("=")[1]?.trim();
   assert.match(key??"",/^[0-9a-f]{64}$/i);
   configStore.set("qos-signing-authority",JSON.stringify({v:2,kind:"qos.signing-authority",data:{keys:{deploy:{id:"deploy",secretHex:key,createdAt:Date.now()}},reservations:[]}}));
-  const backend=new RholoRegistryMemory(network,{...cfg,key});
+  const backend=new RholoRegistryMemory(network,{...cfg,key,legacyLoopbackFixture:true});
   const bytes=new TextEncoder().encode("QOS #279 immutable disposable CI witness: "+process.env.GITHUB_RUN_ID+":"+process.env.GITHUB_RUN_ATTEMPT);
   const identity=await objectIdentity(bytes);
   const service=new QosMemoryBytes(cache,[backend]);

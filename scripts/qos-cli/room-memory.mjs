@@ -236,6 +236,13 @@ function takeRuleChange(g, v) {
   g.ruleChange = { mode: v.mode, at: v.at, ...(typeof v.byIssue === "string" ? { byIssue: v.byIssue } : {}) };
   return true;
 }
+// How handing over a task or decision starts (docs/delegation.md). Latest `at` wins.
+function takeDelegating(g, v) {
+  if (!v || !["go", "second", "wait", "vote"].includes(v.mode) || (v.mode === "wait") !== (Number.isSafeInteger(v.wait) && v.wait > 0) || typeof v.at !== "number" || !(v.at > 0)) return false;
+  if (g.delegating && typeof g.delegating.at === "number" && v.at <= g.delegating.at) return false;
+  g.delegating = { mode: v.mode, at: v.at, ...(v.mode === "wait" ? { wait: v.wait } : {}), ...(typeof v.byIssue === "string" ? { byIssue: v.byIssue } : {}) };
+  return true;
+}
 // How open the group is to non-members (#484 step 8). Admin-recorded, latest `at` wins.
 const OPENNESS = new Set(["open", "partly", "closed"]);
 function takeOpenness(g, v) {
@@ -347,6 +354,7 @@ function mergeGroup(raw) {
   if (typeof raw.kudos === "string" && !ex.kudos) { ex.kudos = raw.kudos; changed = true; }
   if (takeVoteWeights(ex, raw.voteWeights)) changed = true;
   if (takeRuleChange(ex, raw.ruleChange)) changed = true;
+  if (takeDelegating(ex, raw.delegating)) changed = true;
   if (takeOpenness(ex, raw.openness)) changed = true;
   for (const [to, l] of Object.entries(raw.links && typeof raw.links === "object" ? raw.links : {})) if (takeLink(ex, to, l)) changed = true;
   for (const r of Array.isArray(raw.received) ? raw.received : []) if (takeRelease(ex, r)) changed = true;
@@ -508,6 +516,7 @@ function applyEnvelope(from, d, silent = false) {
       const member = !!g.members?.[from];
       if (admin || (member && typeof d.voteWeights?.byIssue === "string")) takeVoteWeights(g, d.voteWeights);
       if (admin || (member && typeof d.ruleChange?.byIssue === "string")) takeRuleChange(g, d.ruleChange);
+      if ((admin && g.ruleChange?.mode !== "vote") || (member && typeof d.delegating?.byIssue === "string")) takeDelegating(g, d.delegating);
       if (!admin) { persistGroups(); break; }
       if (typeof d.treasury === "string") g.treasury = d.treasury;
       if (typeof d.kudos === "string") g.kudos = d.kudos;
@@ -556,12 +565,12 @@ function applyEnvelope(from, d, silent = false) {
       const iss = d.issue; if (!iss || typeof iss !== "object" || !iss.title) break;
       const iid = String(iss.id ?? ""); if (!iid) break;
       if (!(g.issues ??= []).find((x) => x.id === iid)) { g.issues.push({ id: iid, title: String(iss.title), by: String(iss.by ?? fromName), at: typeof iss.at === "number" ? iss.at : 0, status: iss.status === "closed" ? "closed" : "open", pollId: iss.pollId ? String(iss.pollId) : undefined,
-        ...(iss.membersOnly === true ? { membersOnly: true } : {}), ...(iss.askedBy && typeof iss.askedBy === "object" ? { askedBy: iss.askedBy } : {}) }); persistGroups(); }
+        ...(iss.membersOnly === true ? { membersOnly: true } : {}), ...(typeof iss.delegation === "string" ? { delegation: iss.delegation } : {}), ...(iss.askedBy && typeof iss.askedBy === "object" ? { askedBy: iss.askedBy } : {}) }); persistGroups(); }
       break;
     }
     case "group-vote": {
       const g = groups.get(String(d.groupId ?? "")); if (!g || !g.members?.[from]) break;
-      const iss = (g.issues ?? []).find((x) => x.id === String(d.issueId ?? "")); if (iss) { iss.pollId = String(d.pollId ?? ""); iss.status = "open"; persistGroups(); } break;
+      const iss = (g.issues ?? []).find((x) => x.id === String(d.issueId ?? "")); if (iss && !(iss.delegation && iss.pollId)) { iss.pollId = String(d.pollId ?? ""); iss.status = "open"; persistGroups(); } break;
     }
     case "sync-gov": { let n = 0; for (const raw of d.groups || []) if (mergeGroup(raw)) n++; if (n) { persistGroups(); log(`+${n} group(s) via sync`); } break; }
     case "retract": {

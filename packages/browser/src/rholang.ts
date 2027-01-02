@@ -26,6 +26,7 @@ import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { blake2b } from "@noble/hashes/blake2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { SigningAuthority, normalizeNodeUrl, validateSecretHex } from "./chain/authority.js";
+import { readDeployDomain } from "./chain/deploy-domain.mjs";
 
 // ---------------------------------------------------------------------------
 // Configuration — where rnode is and how a deploy is charged
@@ -46,6 +47,8 @@ export interface NodeConfig {
   channels?: string;
   /** Next nonce for this key's registry slot. insertSigned refuses a stale one. */
   resultNonce?: number;
+  /** Explicit historical test fixture only; never persisted or valid on remote nodes. */
+  legacyLoopbackFixture?: boolean;
 }
 
 const CONFIG_KEY = "qos-rnode-config";
@@ -59,31 +62,11 @@ export const DEFAULT_CONFIG: NodeConfig = {
   // `/rholang rnode <url>` away, as is your own, e.g.
   // http://127.0.0.1:40403 for a localnet.
   url: "https://testnet.rhobot.net",
-  // No default: the shard a deploy must name is whatever `/api/status` reports, because the
-  // chain owns that name (`/root`, `/testnet`, `/playground`, …) and a deploy whose `shardId`
-  // differs is refused by the node. `shardIdFor` below is the one place that decides.
+  // The verified signing domain supplies the shard; this remains a display hint.
   shard: "",
   phloLimit: 500_000,
   phloPrice: 1,
 };
-
-/**
- * The shard id a deploy must carry.
- *
- * The node is the source of truth: `/api/status` reports the full id (`/testnet`, `/playground`,
- * `/root`), and a deploy naming anything else is refused outright by the node's own shard check.
- * `cfg.shard` is only a fallback for a node that does not report one, and an empty answer is an
- * error rather than a guess — sending a bare `root` is exactly the failure this replaces.
- */
-function shardIdFor(status: { shardId?: string }, cfg: NodeConfig): string {
-  const shardId = status.shardId || cfg.shard;
-  if (!shardId) {
-    throw new Error(
-      "the node reported no shardId, so a deploy cannot be built; point /rholang at a node that answers /api/status",
-    );
-  }
-  return shardId;
-}
 
 // One signing authority per browser. The deploy secret lives in the authority's
 // dedicated record (`qos-signing-authority`), never in the preference config;
@@ -120,6 +103,7 @@ export function loadConfig(): NodeConfig {
   }
   const legacyKey: string | undefined = typeof parsed.key === "string" ? parsed.key : undefined;
   const cfg: NodeConfig = { ...DEFAULT_CONFIG, ...(parsed as Partial<NodeConfig>) };
+  delete cfg.legacyLoopbackFixture;
   // The authority record is the source of truth once a key is stored. A legacy
   // plaintext key in the preference config is only a read fallback until
   // migrateLegacyConfig() moves and scrubs it.
@@ -179,7 +163,7 @@ export async function clearDeployKey(): Promise<void> {
 export function saveConfig(cfg: NodeConfig): void {
   const storage = browserStorage();
   if (!storage) throw new Error("localStorage unavailable");
-  const { key: _drop, ...persisted } = cfg;
+  const { key: _drop, legacyLoopbackFixture: _fixture, ...persisted } = cfg;
   storage.setItem(CONFIG_KEY, JSON.stringify(persisted));
 }
 
@@ -384,22 +368,6 @@ export function signDeployData(
   const digest = blake2b(preimage, { dkLen: 32 });
   const sig = secp256k1.sign(digest, unhex(secretHex), { prehash: false, format: "der" });
   return { deployer: publicKeyOf(secretHex), signature: hex(sig) };
-}
-
-/** Query the shard's explicit genesis hash when the node advertises one (D-1).
- * Older nodes omit the field; they keep the legacy signing path. */
-async function deploySigningGenesis(cfg: NodeConfig, shardId: string): Promise<string | null> {
-  try {
-    const topology = await getJson(cfg, "/api/v1/shards") as {
-      shards?: { shardId?: string; genesisHash?: string }[];
-    };
-    const shard = topology?.shards?.find((row) => row.shardId === shardId);
-    return typeof shard?.genesisHash === "string" && /^[a-f0-9]{64}$/i.test(shard.genesisHash)
-      ? shard.genesisHash
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -657,6 +625,7 @@ async function getJson(cfg: NodeConfig, path: string): Promise<unknown> {
 async function postJson(cfg: NodeConfig, path: string, body: unknown): Promise<unknown> {
   const res = await fetch(base(cfg) + path, {
     method: "POST",
+    ...(path === "/api/deploy" ? { redirect: "error" } as const : {}),
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -977,6 +946,7 @@ export async function syncResultNonce(cfg: NodeConfig): Promise<number | null> {
 }
 
 export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployOutcome> {
+  cfg = { ...cfg };
   if (!cfg.key) {
     return { ok: false, message: "no deploy key — /rholang key generate, or /rholang key <hex>" };
   }
@@ -987,10 +957,11 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
-  const [status, priorRecord] = await Promise.all([
-    nodeStatus(cfg).catch(() => ({} as NodeStatus)),
-    readResultRecord(cfg).catch(() => ({ nonce: null as number | null, value: null as string | null })),
-  ]);
+  let domain;
+  try { domain = await readDeployDomain(cfg); }
+  catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+  const { status, shardId, genesisHash } = domain;
+  const priorRecord = await readResultRecord(cfg).catch(() => ({ nonce: null as number | null, value: null as string | null }));
   // The answer goes to this key's registry slot, which only this key can write
   // to. The nonce has to advance on every write there, so it is kept beside the
   // key rather than guessed — but the slot is the truth, not the counter: this
@@ -1005,8 +976,6 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
   // requiring it as a manual recovery step.
   const auth = signingAuthority();
   if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
-  const shardId = shardIdFor(status, cfg);
-  const genesisHash = await deploySigningGenesis(cfg, shardId);
   let signed;
   try {
     signed = await auth.reserveAndSign(
@@ -1021,14 +990,10 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
           // safe. 0 is not: with the expiry horizon it is the one value that can never be
           // included (issue #356).
           validAfterBlockNumber: Math.max(0, (status.latestBlockNumber ?? 0) - 1),
-          // The node's own answer wins over the persisted config: a shard's name is
-          // whatever the node currently reports it as (e.g. rnode grew a leading
-          // "/" on shardId between builds), and a stale cfg.shard otherwise gets a
-          // deploy refused outright ("shardId 'root' is not a member of this
-          // node's shards: [/root]") — the same fallback deployToNode already uses.
+          // The verified domain supplies the shard, never stale configuration.
           shardId,
         };
-        const { deployer, signature } = signDeployData(data, secret, genesisHash ?? undefined);
+        const { deployer, signature } = signDeployData(data, secret, genesisHash);
         return { data, deployer, signature };
       },
     );
@@ -1038,7 +1003,7 @@ export async function deployTerm(cfg: NodeConfig, term: string): Promise<DeployO
   const { opId, nonce, result } = signed;
   // Persist the node's own shard alongside the nonce hint, so a corrected
   // mismatch sticks; nonce allocation itself is owned by the authority record.
-  saveConfig({ ...cfg, resultNonce: nonce + 1, shard: status.shardId || cfg.shard });
+  saveConfig({ ...cfg, resultNonce: nonce + 1, shard: shardId });
   let reply: unknown;
   try {
     reply = await postJson(cfg, "/api/deploy", {
@@ -1088,12 +1053,11 @@ export async function deployToNode(
   const cfg: NodeConfig = { ...baseCfg, url };
   const auth = signingAuthority();
   if (!auth) return { ok: false, message: "signing authority unavailable (browser storage unavailable)" };
-  const [status, slot] = await Promise.all([
-    nodeStatus(cfg).catch(() => ({} as NodeStatus)),
-    readResultRecord(cfg).catch(() => ({ nonce: null as number | null })),
-  ]);
-  const shardId = shardIdFor(status, cfg);
-  const genesisHash = await deploySigningGenesis(cfg, shardId);
+  let domain;
+  try { domain = await readDeployDomain(cfg); }
+  catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+  const { status, shardId, genesisHash } = domain;
+  const slot = await readResultRecord(cfg).catch(() => ({ nonce: null as number | null }));
   let signed;
   try {
     signed = await auth.reserveAndSign(
@@ -1107,7 +1071,7 @@ export async function deployToNode(
           validAfterBlockNumber: Math.max(0, (status.latestBlockNumber ?? 0) - 1),
           shardId,
         };
-        const { deployer, signature } = signDeployData(data, secret, genesisHash ?? undefined);
+        const { deployer, signature } = signDeployData(data, secret, genesisHash);
         return { data, deployer, signature };
       },
     );
