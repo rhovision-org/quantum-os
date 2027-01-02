@@ -9,7 +9,7 @@ import { GroupProxyCaretaker, indexedDbCaretaker, type CaretakerRow, type ProxyC
 import { FETCH_MAX, type ProxySource } from "./library-fetch.js";
 
 const HEX=/^[0-9a-f]{64}$/;
-const MAX_PROXIES=64;
+export const MAX_PROXIES=64;
 const MAX_TARGETS=8;
 const READ=1;
 const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,"0")).join("");
@@ -23,7 +23,6 @@ const complete=(tx:IDBTransaction)=>new Promise<void>((resolve,reject)=>{
   tx.onabort=()=>reject(tx.error??Error("private library transaction aborted"));
   tx.onerror=()=>reject(tx.error??Error("private library transaction failed"));
 });
-type PrivateFile={blob:Blob;name:string;mime:string};
 
 export class LibraryProxyStore {
   private db?:Promise<IDBDatabase>;
@@ -48,27 +47,56 @@ export class LibraryProxyStore {
    * Multiple chosen files are the only possible repoint targets.
    * No arbitrary group roster can provision a group-owned row here.
    */
-  async create(actor:string,peer:string,files:readonly File[]):Promise<CaretakerRow>{
+  async create(actor:string,peer:string,files:readonly File[],label=""):Promise<CaretakerRow>{
     if(!HEX.test(actor)||!peer||peer.length>256||!files.length||files.length>MAX_TARGETS||
       files.some(f=>f.size<=0)||files.reduce((n,f)=>n+f.size,0)>FETCH_MAX)throw Error("choose 1–8 nonempty files, at most 64 MiB total");
     const holder=await holderFor(this.room,peer);
-    const entries=new Map<string,PrivateFile>();
-    for(const file of files)entries.set(await hashBlob(file),{blob:file,name:file.name.slice(0,200),mime:file.type.slice(0,100)});
-    const targets=[...entries.keys()];
+    const blobs=new Map<string,Blob>(),names:NonNullable<CaretakerRow["files"]>={};
+    for(const file of files){
+      const hash=await hashBlob(file);
+      blobs.set(hash,file);names[hash]={name:file.name.slice(0,200),mime:file.type.slice(0,100)};
+    }
+    const targets=[...blobs.keys()];
     const id=token();
     const row:CaretakerRow={revision:0,proxy:{id,owner:{kind:"user",anchor:actor},holder,target:targets[0],
-      rights:READ,ceiling:READ,enabled:true,expires:null,version:0},targets,admission:null,spent:[]};
+      rights:READ,ceiling:READ,enabled:true,expires:null,version:0},targets,admission:null,spent:[],
+      recipient:{peer,label:label.slice(0,100)},files:names};
     const db=await this.open(),tx=db.transaction(["proxy","bytes"],"readwrite");
     const done=complete(tx),rows=tx.objectStore("proxy"),bytes=tx.objectStore("bytes");
     // The quota check and all initial bytes/authority commit together.
+    // Bytes are keyed by content hash, so one file shared with several people
+    // is stored once; remove() drops it with the last proxy that names it.
+    let full=false;
     const count=rows.count();
     count.onsuccess=()=>{
-      if(count.result>=MAX_PROXIES){tx.abort();return;}
+      if(count.result>=MAX_PROXIES){full=true;tx.abort();return;}
       rows.add(row,id);
-      for(const [hash,value] of entries)bytes.add(value,id+":"+hash);
+      for(const [hash,blob] of blobs)bytes.put(blob,hash);
+    };
+    try{await done;}
+    catch(e){throw full?Error("this room already holds "+MAX_PROXIES+" private proxies; delete one first"):e;}
+    return row;
+  }
+
+  /** Forget a proxy for good: its row, and any bytes no other proxy names, in
+   * one transaction. The holder's token then answers "gone". Only the owning
+   * individual; a group-owned row is not one member's to delete. */
+  async remove(actor:string,id:string):Promise<{ok:true}|{ok:false;reason:"gone"|"owner"}>{
+    const db=await this.open(),tx=db.transaction(["proxy","bytes"],"readwrite");
+    const done=complete(tx),rows=tx.objectStore("proxy"),bytes=tx.objectStore("bytes");
+    let result:{ok:true}|{ok:false;reason:"gone"|"owner"}={ok:false,reason:"gone"};
+    const all=rows.getAll();
+    all.onsuccess=()=>{
+      const list=all.result as CaretakerRow[],row=list.find(r=>r?.proxy?.id===id);
+      if(!row)return;
+      if(row.proxy.owner.kind!=="user"||row.proxy.owner.anchor!==actor){result={ok:false,reason:"owner"};return;}
+      const kept=new Set(list.filter(r=>r!==row).flatMap(r=>r?.targets??[]));
+      rows.delete(id);
+      for(const hash of row.targets)if(!kept.has(hash))bytes.delete(hash);
+      result={ok:true};
     };
     await done;
-    return row;
+    return result;
   }
 
   async list(actor:string):Promise<CaretakerRow[]>{
@@ -104,15 +132,16 @@ export class LibraryProxyStore {
     const view=await caretaker.inspectUse(id,holder,READ);
     if(!view.ok)return {ok:false,why:view.reason};
     const {target,revision}=view.value;
-    const value=await request(db.transaction("bytes","readonly").objectStore("bytes").get(id+":"+target)) as PrivateFile|undefined;
-    if(!value||!(value.blob instanceof Blob))return {ok:false,why:"gone"};
-    if(value.blob.size>FETCH_MAX||await hashBlob(value.blob)!==target)return {ok:false,why:"invalid"};
+    const blob=await request(db.transaction("bytes","readonly").objectStore("bytes").get(target)) as Blob|undefined;
+    if(!(blob instanceof Blob))return {ok:false,why:"gone"};
+    if(blob.size>FETCH_MAX||await hashBlob(blob)!==target)return {ok:false,why:"invalid"};
+    const named=(await store.load(id))?.files?.[target];
     const check=async()=>{
       const next=await caretaker.inspectUse(id,holder,READ,revision);
       return next.ok?null:next.reason;
     };
     const refusal=await check();
     if(refusal)return {ok:false,why:refusal};
-    return {ok:true,file:new File([value.blob],value.name,{type:value.mime}),contentHash:target,check};
+    return {ok:true,file:new File([blob],named?.name??"file",{type:named?.mime??""}),contentHash:target,check};
   }
 }

@@ -127,8 +127,12 @@ against the current content hash, never added to the room library or
 announced as a holder.
 
 The owner can use `/file proxy list`, `set <proxy:token> <allowed hash>`,
-`revoke <proxy:token>`, `enable <proxy:token>`, and
-`expire <proxy:token> <minutes>` under the same prefix. The target can only
+`revoke <proxy:token>`, `enable <proxy:token>`,
+`expire <proxy:token> <minutes>`, and `delete <proxy:token>` under the same
+prefix. The list names whom each proxy is for. `delete` removes the proxy and,
+unless another proxy uses the same file, the stored bytes; the holder's token
+then reads as gone. Bytes are stored once per content hash, and a room holds at
+most 64 proxies per browser. The target can only
 be one of the files deliberately selected at creation. Expiry can only
 narrow. Mutations check the local owner's identity and current version;
 the holder's token is unchanged. The resource checks its current caretaker
@@ -151,7 +155,7 @@ group-owned row and consumes the exact quorum receipt. No group row or
 approval set can be provisioned from unverified gossip. Live group genesis,
 membership transitions, kernel-wide group authority, inbox facets, consent
 sync and on-chain parity remain subject to #103, #104, #106 and the authorship
-decision in #388. These are not release claims.
+records from #388. These are not release claims.
 
 ## Layer 5 — the interface
 

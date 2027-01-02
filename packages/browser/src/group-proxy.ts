@@ -26,6 +26,11 @@ export interface CaretakerRow {
   targets:string[];
   admission:AdmissionView|null;
   spent:string[];
+  // The owner's own record of whom this was made for. Shown in the owner's
+  // list and nothing else: access is decided by proxy.holder alone.
+  recipient?:{peer:string;label:string};
+  // Name and type per allowed target. The bytes are stored once by hash.
+  files?:Record<string,{name:string;mime:string}>;
 }
 export interface AtomicCaretakerStore {
   load(id:string):Promise<CaretakerRow|null>;

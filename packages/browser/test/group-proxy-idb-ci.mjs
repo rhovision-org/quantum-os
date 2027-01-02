@@ -199,5 +199,28 @@ try{
   },id);
   assert.deepEqual(afterReload,{result:"revoked",unknown:"gone",version:3});
   console.log("PASS: private resource reload retains stable-token revocation and distinguishes gone");
+
+  // Delete: shared bytes outlive one proxy and go with the last one.
+  const deleted=await page.evaluate(async()=>{
+    const m=globalThis.ProxyWitness,me="a".repeat(64),s=new m.LibraryProxyStore("cap:room:delete-witness");
+    const file=name=>new File(["shared bytes"],name);
+    const b=await s.create(me,"peer-b",[file("for-b.txt")],"Bea"),c=await s.create(me,"peer-c",[file("for-c.txt")],"Cy");
+    const db=await s.open(),stored=()=>new Promise((ok,fail)=>{const r=db.transaction("bytes").objectStore("bytes").getAllKeys();r.onsuccess=()=>ok(r.result.length);r.onerror=()=>fail(r.error);});
+    const out={same:b.proxy.target===c.proxy.target,copies:await stored(),to:(await s.list(me)).map(r=>r.recipient.label).sort()};
+    out.stranger=(await s.remove("b".repeat(64),b.proxy.id)).reason;
+    const open=await s.source(b.proxy.id,"peer-b");out.nameB=open.file.name;
+    out.first=await s.remove(me,b.proxy.id);
+    out.inFlight=await open.check();
+    out.bAfter=(await s.source(b.proxy.id,"peer-b")).why;
+    const cs=await s.source(c.proxy.id,"peer-c");out.cAfter=[cs.file.name,await cs.file.text()];out.kept=await stored();
+    await s.remove(me,c.proxy.id);out.left=await stored();
+    out.again=(await s.remove(me,c.proxy.id)).reason;
+    for(let i=0;i<64;i++)await s.create(me,"peer-b",[file("x")]);
+    out.full=await s.create(me,"peer-b",[file("x")]).catch(e=>e.message);
+    await s.close();return out;
+  });
+  assert.deepEqual(deleted,{same:true,copies:1,to:["Bea","Cy"],stranger:"owner",nameB:"for-b.txt",first:{ok:true},inFlight:"gone",
+    bAfter:"gone",cAfter:["for-c.txt","shared bytes"],kept:1,left:0,again:"gone",full:"this room already holds 64 private proxies; delete one first"});
+  console.log("PASS: delete ends access, keeps bytes another proxy uses, and frees them with the last one");
   await receiverContext.close();
 }finally{await browser.close();}

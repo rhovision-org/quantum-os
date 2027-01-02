@@ -4208,23 +4208,34 @@ function privateLibraryCommand(ctx:RoomContext,arg:string,say:(text:string)=>voi
          ctx.qpeer!==peer||peer.directChannelIdentity(from)!==session){
         report("private library: identity or direct peer changed; select again");return;
       }
-      void service.store.create(actor,from,files).then(row=>{
+      void service.store.create(actor,from,files,ctx.peerNames.get(from)??"").then(row=>{
         report("Private READ proxy created: proxy:"+row.proxy.id+" (local token; not room-published).");
         if(dyncapState?.anchor===actor&&ctx.qpeer===peer&&peer.directChannelIdentity(from)===session){
           peer.send(from,{kind:"lib-proxy-grant",id:row.proxy.id},{bulk:true});
         }else report("Direct recipient changed; no token was sent.");
-      }).catch(fail);
+      }).catch(e=>report("private library: "+(e instanceof Error&&e.message||"operation refused or storage unavailable")));
     });
     input.click();return;
   }
   if(op==="list"&&!args.length){
     void service.store.list(actor).then(rows=>{
       report(rows.length?"Your local private proxies:":"No private proxies owned by this identity.");
-      for(const row of rows)report("proxy:"+row.proxy.id+" · "+(row.proxy.enabled?"enabled":"revoked")+
-        " · version "+row.proxy.version+" · target "+row.proxy.target+" · allowed "+row.targets.join(", "));
+      for(const row of rows){
+        const p=row.proxy,who=row.recipient;
+        const state=!p.enabled?"revoked":p.expires===null?"enabled":p.expires<=Date.now()?"expired":"enabled until "+new Date(p.expires).toLocaleString();
+        report("proxy:"+p.id+" · for "+(who?(who.label||shortId(who.peer)):"unknown")+" · "+(row.files?.[p.target]?.name??"file")+" · "+state+
+        " · version "+p.version+" · target "+p.target+" · allowed "+row.targets.map(h=>h+(row.files?.[h]?" ("+row.files[h].name+")":"")).join(", "));
+      }
     }).catch(fail);return;
   }
   const id=idOf(args[0]);
+  if(id&&op==="delete"&&args.length===1){
+    if(!window.confirm("Delete this private file proxy and its stored copy? This can't be undone."))return;
+    if(dyncapState?.anchor!==actor||rooms.get(ctx.roomId)!==ctx)return;
+    void service.store.remove(actor,id).then(result=>
+      report(result.ok?"Private proxy deleted; its token no longer works.":"Private proxy refused: "+result.reason)).catch(fail);
+    return;
+  }
   if(id&&["set","revoke","enable","expire"].includes(op)){
     const target=args[1];
     if(op==="set"&&(!/^[0-9a-f]{64}$/.test(target??"")||args.length!==2)||
@@ -4241,7 +4252,7 @@ function privateLibraryCommand(ctx:RoomContext,arg:string,say:(text:string)=>voi
       report(result.ok?"Private proxy updated; holder token unchanged.":"Private proxy refused: "+result.reason)).catch(fail);
     return;
   }
-  say("/file proxy create <peer> · list · get <peer> <proxy:token> · set <proxy:token> <allowed hash> · revoke/enable <proxy:token> · expire <proxy:token> <minutes> · cancel");
+  say("/file proxy create <peer> · list · get <peer> <proxy:token> · set <proxy:token> <allowed hash> · revoke/enable/delete <proxy:token> · expire <proxy:token> <minutes> · cancel");
   say("Private bytes are not indexed or announced. Access is bound to the selected direct peer lease, not an independently verified global UID. Previously downloaded bytes cannot be unshared.");
 }
 
