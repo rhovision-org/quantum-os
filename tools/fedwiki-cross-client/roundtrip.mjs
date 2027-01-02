@@ -4,10 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { createRequire } from 'node:module';
 
+// The peer and the fixture are fixed. The QOS parser is what is under test, so its
+// blob is recorded in the receipt, never asserted.
 export const sourcePins = {
-  qosSource: '362402442c7f50fb50dbb70f1ef6169b58d07ff2',
   rhogovSource: '02a09df8a962c5abf68eebf32a384c0a863b2feb',
-  qosBlob: '76ee0762c17d69983b756d74e946c7209bb338ed',
   rhogovBlob: 'e904f790688e27a2ac752eac3626f3f4737a9040',
   fixtureSha256: '5b38bb4908a9a88516e5cd074527410766d8e4c422ace583f52c28034736c7bc',
 };
@@ -18,7 +18,7 @@ export async function prepareRoundtrip() {
   const r = resolve(process.env.RHOGOV_SOURCE_DIR ?? './rhogov-source');
   const qos = join(q,'packages/browser/src/wiki.ts');
   const gov = join(r,'src/fedwiki.ts');
-  assert.equal(blob(await readFile(qos)), sourcePins.qosBlob);
+  const qosBlob = blob(await readFile(qos));
   assert.equal(blob(await readFile(gov)), sourcePins.rhogovBlob);
   const fixtureBytes = await readFile(new URL('./ordinary-wiki-fixture.json', import.meta.url));
   assert.equal(sha('sha256', fixtureBytes), sourcePins.fixtureSha256);
@@ -43,7 +43,7 @@ export async function prepareRoundtrip() {
   `;
   const bundled = await esbuild.build({ stdin: { contents: source, resolveDir: q, loader: 'ts' },
     bundle: true, platform: 'browser', format: 'iife', target: 'es2022', write: false });
-  return { code: bundled.outputFiles[0].text, fixture: JSON.parse(fixtureBytes), loadPlaywright: () => require('@playwright/test') };
+  return { qosBlob, code: bundled.outputFiles[0].text, fixture: JSON.parse(fixtureBytes), loadPlaywright: () => require('@playwright/test') };
 }
 export function checkRoundtrip(result, expected) {
   // Clone browser/VM values to this realm before strict comparison.

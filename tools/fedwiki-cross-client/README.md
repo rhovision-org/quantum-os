@@ -14,7 +14,8 @@ That receipt applies to the isolated candidate; this PR has its own exact-head c
 The path-scoped PR workflow checks the actual head and the peer's exact
 source/lock (RhoGov `02a09df8a962c5abf68eebf32a384c0a863b2feb`,
 lock blob `c241f29e923438bcae20d94c37297665a469522d`).
-It installs that locked dependency set, checks the existing parser blobs,
+It installs that locked dependency set, checks the pinned RhoGov parser blob
+(the QOS parser is under test, so its blob is only recorded in the receipt),
 runs the bundle test and sandboxed Chromium test and retains the receipt.
 The QOS parser has no imports; no parser source or math is duplicated.
 

@@ -4,7 +4,7 @@ import { prepareRoundtrip, checkRoundtrip, sourcePins } from './roundtrip.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 test('actual sandboxed Chromium roundtrip, QOS -> RhoGov -> QOS', async () => {
-  const { code, fixture, loadPlaywright } = await prepareRoundtrip();
+  const { qosBlob, code, fixture, loadPlaywright } = await prepareRoundtrip();
   const browser = await loadPlaywright().chromium.launch({ chromiumSandbox: true });
   try {
     const context = await browser.newContext();
@@ -22,7 +22,7 @@ test('actual sandboxed Chromium roundtrip, QOS -> RhoGov -> QOS', async () => {
     checkRoundtrip(result, fixture);
     assert.deepEqual(unexpected, []);
     if (process.env.RUNNER_TEMP) await writeFile(join(process.env.RUNNER_TEMP, 'fedwiki-cross-client-receipt.json'), JSON.stringify({
-      ...sourcePins, qosCandidate: process.env.QOS_CANDIDATE ?? process.env.GITHUB_SHA ?? null,
+      ...sourcePins, qosBlob, qosCandidate: process.env.QOS_CANDIDATE ?? process.env.GITHUB_SHA ?? null,
       rhogovLockBlob: process.env.RHOGOV_LOCK_BLOB ?? null,
       actualChromiumRoundtrip: 'pass', titleStoryIdsJournalReplay: 'pass',
       unicodeNestedDataUnknownFields: 'pass', externalRequests: 0,

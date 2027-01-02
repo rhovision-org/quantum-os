@@ -39,7 +39,7 @@ jobs:
           cache-dependency-path: rhogov-source/package-lock.json
       - name: Install peer's locked dependencies
         run: npm ci --prefix rhogov-source
-      - name: Verify exact parser blobs and local browser bundle
+      - name: Verify pinned peer parser and local browser bundle
         run: node --test tools/fedwiki-cross-client/roundtrip.bundle.test.mjs
       - name: Install Chromium from peer's locked Playwright
         working-directory: rhogov-source
